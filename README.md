@@ -1,5 +1,7 @@
 # MarketLens — pipeline automat de inteligență financiară
 
+> **Quanonic documentation** (English): start at [`docs/quanonic/README.md`](docs/quanonic/README.md) — architecture, point-in-time methodology, governance, current status and open decisions. Documentația completă a proiectului (Quanonic / MarketLens) se află în `docs/quanonic/`.
+
 Colectează știri financiare din multiple surse (RSS, API, Google News),
 le procesează printr-un pipeline de 25+ module (detectare companii,
 sentiment, impact, încredere), și generează automat un raport
@@ -93,17 +95,32 @@ câte au trecut de fiecare filtru, etc.).
 
 ## Rulare locală (pentru testare/dezvoltare)
 
+> **M02 (QB-210): rulează doar pe o copie, niciodată pe instantaneul protejat.**
+> Pe acest laptop `data/marketlens.db`, `data/marketlens_corpus_v2.db`,
+> `data/capture/` și `research/protected_tests/` sunt date protejate. Niciun
+> script nu mai are o bază de date implicită: `--db` este obligatoriu, iar o
+> cale protejată este refuzată (cod de ieșire 2) fără `--allow-protected-db`,
+> un flag doar pentru proprietar și pentru CI. Scripturile de etapă rulate fără
+> `--apply`, și CLI-urile rulate cu `--dry-run`, deschid baza în citire (`mode=ro`)
+> și nu scriu nimic; atenție: CLI-urile cu `--dry-run` (execuție, paper, backtest,
+> risc) SCRIU dacă `--dry-run` lipsește.
+> **Nu rula suita completă de teste pe o mașină care deține aceste fișiere.**
+
+Procedura sigură este runbook-ul R1 din
+[`docs/quanonic/OPERATIONS_AND_RUNBOOKS.md`](docs/quanonic/OPERATIONS_AND_RUNBOOKS.md):
+
+1. copiezi baza de date într-un loc de unică folosință, cu un nume care NU
+   este `data/marketlens.db` (de exemplu `copie_marketlens.db`, în afara
+   directorului `data/`);
+2. rulezi scriptul cu `--db` pe copie, întâi fără `--apply`;
+3. testele: doar module numite, hermetice, conform
+   [`docs/quanonic/TESTING_AND_QUALITY_ASSURANCE.md`](docs/quanonic/TESTING_AND_QUALITY_ASSURANCE.md).
+
 ```bash
 pip install -r requirements.txt
 
-# Rulează pipeline-ul zilnic
-python run_daily.py
-
-# Rulează backfill-ul săptămânal + pipeline-ul
-python run_weekly_backfill.py
-
-# Rulează toată suita de teste
-PYTHONPATH=src python -m pytest tests/ -q
+# Pipeline-ul zilnic, pe o COPIE (colectează știri din rețea și scrie în copie)
+python run_daily.py --db copie_marketlens.db
 ```
 
 ## Portofoliu și risc (Faza 11)
@@ -125,10 +142,10 @@ fi recalculată identic mai târziu.
 
 ```bash
 # Declară un portofoliu și evaluează-l (fără să scrii nimic)
-python scripts/evaluate_portfolio_risk.py --portfolio meu --create --cash 100000 --dry-run
+python scripts/evaluate_portfolio_risk.py --db copie_marketlens.db --portfolio meu --create --cash 100000 --dry-run
 
 # Evaluează la o ancoră istorică (replay punct-în-timp)
-python scripts/evaluate_portfolio_risk.py --portfolio meu --as-of 2026-08-27T20:00:00+00:00
+python scripts/evaluate_portfolio_risk.py --db copie_marketlens.db --portfolio meu --as-of 2026-08-27T20:00:00+00:00
 ```
 
 Paginile **Portofoliu** și **Risc** din Dashboard afișează rezultatul.
@@ -160,10 +177,10 @@ Garanțiile pe care le impune:
 
 ```bash
 # Rulare pe semnalele reale stocate
-python scripts/run_backtest.py --name prima-rulare
+python scripts/run_backtest.py --db copie_marketlens.db --name prima-rulare
 
 # Exersează mecanismul pe semnale generate (NU este dovadă despre o strategie)
-python scripts/run_backtest.py --synthetic-signals --cost-sensitivity --bootstrap
+python scripts/run_backtest.py --db copie_marketlens.db --synthetic-signals --cost-sensitivity --bootstrap
 ```
 
 **Atenție onestă:** toate semnalele din baza actuală sunt *suprimate*
@@ -224,18 +241,18 @@ Garanțiile pe care le impune:
 
 ```bash
 # Avansează un tick pe semnalele reale stocate
-python scripts/run_paper_session.py --name prima-sesiune --ticks 1
+python scripts/run_paper_session.py --db copie_marketlens.db --name prima-sesiune --ticks 1
 
 # Reia sesiunea după o oprire, apoi avansează
-python scripts/run_paper_session.py --resume --ticks 1
+python scripts/run_paper_session.py --db copie_marketlens.db --resume --ticks 1
 
 # Exersează mecanismul pe semnale generate (NU este dovadă despre o strategie)
-python scripts/run_paper_session.py --replay --days 120 --synthetic-signals
+python scripts/run_paper_session.py --db copie_marketlens.db --replay --days 120 --synthetic-signals
 
 # Controale operaționale
-python scripts/run_paper_session.py --status
-python scripts/run_paper_session.py --pause
-python scripts/run_paper_session.py --emergency-stop
+python scripts/run_paper_session.py --db copie_marketlens.db --status
+python scripts/run_paper_session.py --db copie_marketlens.db --pause
+python scripts/run_paper_session.py --db copie_marketlens.db --emergency-stop
 ```
 
 **Atenție onestă:** ca și la backtesting, toate semnalele din baza
@@ -309,20 +326,20 @@ sistemul sa poata spune ca cineva a setat-o. Nu schimba nimic.
 
 ```bash
 # Stare: brokeri, conturi, comutatoare de siguranta
-python scripts/run_execution.py
+python scripts/run_execution.py --db copie_marketlens.db
 
 # Valideaza un ordin si opreste-te inainte de submisie
-python scripts/run_execution.py --dry-run-order --quantity 25
+python scripts/run_execution.py --db copie_marketlens.db --dry-run-order --quantity 25
 
 # Trimite catre PAPER (nevoie de permisiune explicita)
-python scripts/run_execution.py --submit --allow-paper --assume-risk-approved --fill
+python scripts/run_execution.py --db copie_marketlens.db --submit --allow-paper --decision-id <id> --fill
 
 # Reconciliaza si urmareste lantul complet al unui ordin
-python scripts/run_execution.py --reconcile
-python scripts/run_execution.py --trace <order_id>
+python scripts/run_execution.py --db copie_marketlens.db --reconcile
+python scripts/run_execution.py --db copie_marketlens.db --trace <order_id>
 
 # Oprire de urgenta
-python scripts/run_execution.py --kill-switch on --reason "..." --allow-paper
+python scripts/run_execution.py --db copie_marketlens.db --kill-switch on --reason "..." --allow-paper
 ```
 
 Detaliile complete — masina de stari, cele sase identificatoare,
@@ -404,20 +421,20 @@ IBKR_PAPER_ORDERING_ENABLED=false    # a doua poarta, inchisa implicit
 
 ```bash
 # Totul, fara gateway, fara cont, fara retea
-python scripts/run_ibkr.py --mock
+python scripts/run_ibkr.py --db copie_marketlens.db --mock
 
 # Cu un Client Portal Gateway pornit si autentificat de tine
-python scripts/run_ibkr.py --status
-python scripts/run_ibkr.py --account-info
-python scripts/run_ibkr.py --resolve --symbol AAPL --instrument i-aapl
-python scripts/run_ibkr.py --dry-run-order --instrument i-aapl --quantity 1
+python scripts/run_ibkr.py --db copie_marketlens.db --status
+python scripts/run_ibkr.py --db copie_marketlens.db --account-info
+python scripts/run_ibkr.py --db copie_marketlens.db --resolve --symbol AAPL --instrument i-aapl
+python scripts/run_ibkr.py --db copie_marketlens.db --dry-run-order --instrument i-aapl --quantity 1
 
 # Ordin paper (necesita confirmarea explicita a portii)
-python scripts/run_ibkr.py --submit --instrument i-aapl --quantity 1 \
+python scripts/run_ibkr.py --db copie_marketlens.db --submit --instrument i-aapl --quantity 1 \
     --assume-risk-approved --allow-paper-orders
 
-python scripts/run_ibkr.py --reconcile
-python scripts/run_ibkr.py --resolve-unknown
+python scripts/run_ibkr.py --db copie_marketlens.db --reconcile
+python scripts/run_ibkr.py --db copie_marketlens.db --resolve-unknown
 ```
 
 **Nu a fost validat pe un cont IBKR real.** Nu exista cont, gateway sau
@@ -487,24 +504,24 @@ timp tranzactiile se intampla, pentru ca nu poate fi reconstruit dupa.
 
 ```bash
 # Stare completa: nivel, sanatate, limite, sesiune
-python scripts/run_operations.py --status --mock
+python scripts/run_operations.py --db copie_marketlens.db --status --mock
 
 # Pregatire si porti
-python scripts/run_operations.py --readiness --mock
-python scripts/run_operations.py --gates --level 5 --mock
+python scripts/run_operations.py --db copie_marketlens.db --readiness --mock
+python scripts/run_operations.py --db copie_marketlens.db --gates --level 5 --mock
 
 # Promovare cu patru ochi (actori diferiti)
-python scripts/run_operations.py --request-level 3 --actor alice --reason "..."
-python scripts/run_operations.py --approve <request_id> --actor bob
+python scripts/run_operations.py --db copie_marketlens.db --request-level 3 --actor alice --reason "..."
+python scripts/run_operations.py --db copie_marketlens.db --approve <request_id> --actor bob
 
 # Sesiune
-python scripts/run_operations.py --start-session --actor alice --capital-limit 25000
-python scripts/run_operations.py --pause --actor alice --reason "..."
-python scripts/run_operations.py --emergency-stop --actor alice --reason "..."
+python scripts/run_operations.py --db copie_marketlens.db --start-session --actor alice --capital-limit 25000
+python scripts/run_operations.py --db copie_marketlens.db --pause --actor alice --reason "..."
+python scripts/run_operations.py --db copie_marketlens.db --emergency-stop --actor alice --reason "..."
 
 # Raportare
-python scripts/run_operations.py --daily-report
-python scripts/run_operations.py --compare
+python scripts/run_operations.py --db copie_marketlens.db --daily-report
+python scripts/run_operations.py --db copie_marketlens.db --compare
 ```
 
 Arhitectura si deciziile sunt in

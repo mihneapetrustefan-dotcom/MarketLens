@@ -91,6 +91,14 @@ class PreSubmissionGateway:
 #: actually places a confirmed order.
 TRANSPORT_WRITE_METHODS = ("place_order", "cancel_order", "reply")
 
+#: M02 (QB-161): the only POST endpoints a read-only transport may call
+#: through its public `request()`: session upkeep and contract search. Every
+#: GET is a read. Anything else -- another POST, any DELETE -- is refused.
+READ_ONLY_POST_ENDPOINTS = ("/iserver/auth/status", "/tickle",
+                            "/iserver/secdef/search", "/iserver/auth/ssodh/init")
+#: Attributes that would hand out the raw HTTP session.
+_SEALED_ATTRIBUTES = ("_session", "_ensure_session")
+
 
 class ReadOnlyTransport:
     """
@@ -124,7 +132,17 @@ class ReadOnlyTransport:
     def reply(self, *args, **kwargs):
         self._refuse("reply")
 
+    def request(self, method: str, endpoint: str, payload=None, params=None):
+        """M02 (QB-161): the public escape hatch is allow-listed too."""
+        verb = str(method).upper()
+        path = str(endpoint).split("?", 1)[0]
+        if verb == "GET" or (verb == "POST" and path in READ_ONLY_POST_ENDPOINTS):
+            return self.inner.request(method, endpoint, payload=payload, params=params)
+        self._refuse(f"request {verb} {path}")
+
     def __getattr__(self, name: str) -> Any:
+        if name in _SEALED_ATTRIBUTES:
+            self._refuse(name)
         return getattr(self.inner, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -146,6 +164,12 @@ def capture_only(gateway: Any) -> PreSubmissionGateway:
     if inner_transport is not None and not getattr(
             inner_transport, "submission_forbidden", False):
         gateway.transport = ReadOnlyTransport(inner_transport)
+    # M02 (QB-161): the contract resolver captured the ORIGINAL transport at
+    # construction; it gets the guarded one as well.
+    resolver = getattr(gateway, "resolver", None)
+    if resolver is not None and hasattr(resolver, "transport") and \
+            not getattr(resolver.transport, "submission_forbidden", False):
+        resolver.transport = gateway.transport
     guarded = gateway if getattr(gateway, "submission_forbidden", False) \
         else PreSubmissionGateway(gateway)
     return guarded

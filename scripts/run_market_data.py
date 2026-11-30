@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402  (M02)
 from src.backtest.calendar import MarketCalendar
 from src.data_access.market_data_schema import (
     initialize_market_data_schema, prune as prune_market_data,
@@ -47,7 +48,6 @@ from src.marketdata.service import (
     DEFAULT_INTERVAL_SECONDS, MarketDataService, session_id_for,
 )
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def _exchange_calendar():
@@ -182,7 +182,7 @@ def run_cycles(service, args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--account", help="override IBKR_ACCOUNT_ID")
     parser.add_argument("--mock", action="store_true",
                         help="deterministic double; no venue is contacted")
@@ -207,7 +207,9 @@ def main() -> int:
         print(f"ERROR: database does not exist: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    # M02 (QB-194, J1-16): a dry run works on an in-memory copy of the file
+    # opened read-only; only --apply-equivalent runs write the database.
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args), scratch=True)
     initialize_market_data_schema(conn)
     gateway = build_gateway(conn, args)
     banner(gateway.config)

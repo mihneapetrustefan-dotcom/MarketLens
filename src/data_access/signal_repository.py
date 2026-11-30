@@ -41,6 +41,10 @@ from src.domain.signal_models import (
 )
 
 
+class SignalHistoryConflict(Exception):
+    """A save would replace a stored signal with a different claim."""
+
+
 def compute_identity_hash(strategy_id: str, strategy_version: str,
                           configuration_version: str, instrument_id: str,
                           source_information_cutoff: Optional[datetime]) -> str:
@@ -111,53 +115,131 @@ class SignalRepository:
             (identity_hash,)).fetchone()
         return self.get(row[0]) if row else None
 
-    def save(self, signal: Signal) -> str:
-        """
-        Write a signal and its children. Returns the signal_id.
-
-        Uses INSERT OR REPLACE on signal_id — a caller re-saving the
-        SAME signal object (e.g. after a status transition) updates it,
-        while a genuinely different claim gets a different id. Duplicate
-        prevention happens earlier, via find_by_identity.
-        """
+    def _identity(self, signal: Signal) -> str:
         p = signal.provenance
-        c = signal.context
-        identity = compute_identity_hash(
+        return compute_identity_hash(
             p.strategy_id or "", p.strategy_version or "",
             p.configuration_version or "v1", signal.instrument_id,
             p.source_information_cutoff)
 
-        self.conn.execute("""
-            INSERT OR REPLACE INTO signals (
-                signal_id, signal_identity_hash, instrument_id, security_id, company_id,
-                signal_type, direction, status, strength, confidence, expected_return,
-                expected_return_horizon_days, probability_up, agreement_state,
-                observation_id, event_id, strategy_id, strategy_version,
-                configuration_version, feature_set_version, dataset_version,
-                source_information_cutoff, provenance_inputs_json,
-                market_regime, volatility_percentile, relative_volume, liquidity_note,
-                event_type, event_corroboration_state, independent_source_count,
-                data_quality_level, explanation_summary, explanation_factors_json,
-                explanation_caveats_json, suppression_note, created_at, valid_from,
-                valid_until, superseded_by, metadata_json
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, (
-            signal.signal_id, identity, signal.instrument_id, signal.security_id,
-            signal.company_id, signal.signal_type.value, signal.direction.value,
-            signal.status.value, signal.strength, signal.confidence,
-            signal.expected_return, signal.expected_return_horizon_days,
-            signal.probability_up, signal.agreement_state.value,
-            p.observation_id, p.event_id, p.strategy_id, p.strategy_version,
-            p.configuration_version, p.feature_set_version, p.dataset_version,
-            _iso(p.source_information_cutoff), json.dumps(p.inputs, default=str),
-            c.market_regime, c.volatility_percentile, c.relative_volume, c.liquidity_note,
-            c.event_type, c.event_corroboration_state, c.independent_source_count,
-            c.data_quality_level, signal.explanation.summary,
-            json.dumps(signal.explanation.factors), json.dumps(signal.explanation.caveats),
-            signal.suppression_note, _iso(signal.created_at), _iso(signal.valid_from),
-            _iso(signal.valid_until), signal.superseded_by,
-            json.dumps(signal.metadata, default=str),
-        ))
+    def history_conflict(self, signal: Signal) -> Optional[str]:
+        """
+        The identity hash ALREADY stored under this signal's id, when it is a
+        different claim. `signal_id` and the identity hash are derived from
+        different version fields, so two different claims can share an id;
+        saving the second would silently replace the first.
+        """
+        row = self.conn.execute(
+            "SELECT signal_identity_hash FROM signals WHERE signal_id = ?",
+            (signal.signal_id,)).fetchone()
+        return row[0] if row and row[0] != self._identity(signal) else None
+
+    def save(self, signal: Signal, commit: bool = True) -> str:
+        """
+        Write a signal and its children. Returns the signal_id.
+
+        Uses INSERT OR REPLACE on signal_id: a caller re-saving the
+        SAME signal object (e.g. after a status transition) updates it,
+        while a genuinely different claim gets a different id. Duplicate
+        prevention happens earlier, via find_by_identity.
+
+        A stored signal is never replaced by a DIFFERENT claim: if the id is
+        taken by another identity the write is refused
+        (`SignalHistoryConflict`) rather than erasing a recorded signal.
+
+        `commit=False` leaves the transaction open, so a caller can make the
+        save and a supersession one atomic change.
+        """
+        p = signal.provenance
+        c = signal.context
+        identity = self._identity(signal)
+        stored = self.history_conflict(signal)
+        if stored is not None:
+            raise SignalHistoryConflict(
+                f"signal id {signal.signal_id} already records a different claim "
+                f"(identity {stored}); refusing to overwrite it with identity {identity}")
+
+        try:
+            self.conn.execute("""
+                INSERT INTO signals (
+                    signal_id, signal_identity_hash, instrument_id, security_id, company_id,
+                    signal_type, direction, status, strength, confidence, expected_return,
+                    expected_return_horizon_days, probability_up, agreement_state,
+                    observation_id, event_id, strategy_id, strategy_version,
+                    configuration_version, feature_set_version, dataset_version,
+                    source_information_cutoff, provenance_inputs_json,
+                    market_regime, volatility_percentile, relative_volume, liquidity_note,
+                    event_type, event_corroboration_state, independent_source_count,
+                    data_quality_level, explanation_summary, explanation_factors_json,
+                    explanation_caveats_json, suppression_note, created_at, valid_from,
+                    valid_until, superseded_by, metadata_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                -- M03 (QB-241): an upsert on signal_id. A REPLACE would also resolve a
+                -- conflict on the UNIQUE identity-hash index by DELETING the other row;
+                -- this raises instead (refused as SignalHistoryConflict below).
+                ON CONFLICT (signal_id) DO UPDATE SET
+                    signal_identity_hash = excluded.signal_identity_hash,
+                    instrument_id = excluded.instrument_id,
+                    security_id = excluded.security_id,
+                    company_id = excluded.company_id,
+                    signal_type = excluded.signal_type,
+                    direction = excluded.direction,
+                    status = excluded.status,
+                    strength = excluded.strength,
+                    confidence = excluded.confidence,
+                    expected_return = excluded.expected_return,
+                    expected_return_horizon_days = excluded.expected_return_horizon_days,
+                    probability_up = excluded.probability_up,
+                    agreement_state = excluded.agreement_state,
+                    observation_id = excluded.observation_id,
+                    event_id = excluded.event_id,
+                    strategy_id = excluded.strategy_id,
+                    strategy_version = excluded.strategy_version,
+                    configuration_version = excluded.configuration_version,
+                    feature_set_version = excluded.feature_set_version,
+                    dataset_version = excluded.dataset_version,
+                    source_information_cutoff = excluded.source_information_cutoff,
+                    provenance_inputs_json = excluded.provenance_inputs_json,
+                    market_regime = excluded.market_regime,
+                    volatility_percentile = excluded.volatility_percentile,
+                    relative_volume = excluded.relative_volume,
+                    liquidity_note = excluded.liquidity_note,
+                    event_type = excluded.event_type,
+                    event_corroboration_state = excluded.event_corroboration_state,
+                    independent_source_count = excluded.independent_source_count,
+                    data_quality_level = excluded.data_quality_level,
+                    explanation_summary = excluded.explanation_summary,
+                    explanation_factors_json = excluded.explanation_factors_json,
+                    explanation_caveats_json = excluded.explanation_caveats_json,
+                    suppression_note = excluded.suppression_note,
+                    created_at = excluded.created_at,
+                    valid_from = excluded.valid_from,
+                    valid_until = excluded.valid_until,
+                    superseded_by = excluded.superseded_by,
+                    metadata_json = excluded.metadata_json
+            """, (
+                signal.signal_id, identity, signal.instrument_id, signal.security_id,
+                signal.company_id, signal.signal_type.value, signal.direction.value,
+                signal.status.value, signal.strength, signal.confidence,
+                signal.expected_return, signal.expected_return_horizon_days,
+                signal.probability_up, signal.agreement_state.value,
+                p.observation_id, p.event_id, p.strategy_id, p.strategy_version,
+                p.configuration_version, p.feature_set_version, p.dataset_version,
+                _iso(p.source_information_cutoff), json.dumps(p.inputs, default=str),
+                c.market_regime, c.volatility_percentile, c.relative_volume, c.liquidity_note,
+                c.event_type, c.event_corroboration_state, c.independent_source_count,
+                c.data_quality_level, signal.explanation.summary,
+                json.dumps(signal.explanation.factors), json.dumps(signal.explanation.caveats),
+                signal.suppression_note, _iso(signal.created_at), _iso(signal.valid_from),
+                _iso(signal.valid_until), signal.superseded_by,
+                json.dumps(signal.metadata, default=str),
+            ))
+        except sqlite3.IntegrityError as exc:
+            # M03 (QB-241): the UNIQUE identity-hash index (scripts/migrate_unique_indexes.py)
+            # refused a second row for the same claim: a concurrent writer recorded it first.
+            raise SignalHistoryConflict(
+                f"signal identity {identity} is already recorded under another signal id; "
+                f"refusing to insert {signal.signal_id} ({exc})") from exc
 
         self.conn.execute("DELETE FROM signal_contributions WHERE signal_id = ?", (signal.signal_id,))
         for contribution in signal.contributions:
@@ -178,7 +260,8 @@ class SignalRepository:
                 "INSERT OR REPLACE INTO signal_suppressions (signal_id, reason) VALUES (?,?)",
                 (signal.signal_id, reason.value))
 
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
         return signal.signal_id
 
     def get(self, signal_id: str) -> Optional[Signal]:
@@ -248,15 +331,16 @@ class SignalRepository:
 
         return signal
 
-    def supersede(self, old_signal_id: str, new_signal_id: str) -> None:
+    def supersede(self, old_signal_id: str, new_signal_id: str, commit: bool = True) -> None:
         """
-        Mark an older signal as replaced. Its claim is left intact —
-        only the lifecycle pointer changes (spec §15, §45).
+        Mark an older signal as replaced. Its claim is left intact:
+        only the lifecycle pointer changes (spec 15, 45).
         """
         self.conn.execute(
             "UPDATE signals SET status = ?, superseded_by = ? WHERE signal_id = ?",
             (SignalStatus.SUPERSEDED.value, new_signal_id, old_signal_id))
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def expire_before(self, moment: datetime) -> int:
         """

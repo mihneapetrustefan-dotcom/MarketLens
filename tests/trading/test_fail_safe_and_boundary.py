@@ -300,6 +300,11 @@ class TestTheBoundary(unittest.TestCase):
             "risk_constraints",
             # Phase 16, through `GovernanceRepository.save_outcome`.
             "trade_outcomes",
+            # M02 (G11, QB-155) through src/execution/loss_limit.py: the
+            # durable loss-limit gate records its baseline snapshot at the
+            # first --apply check, and its trip/release events. Added by M03
+            # Phase 0 (intended M02 contract change); nothing else is allowed.
+            "loss_limit_snapshots", "loss_limit_events",
         }
         self.assertEqual(changed - allowed, set(),
                          f"unexpected tables moved: {sorted(changed - allowed)}")

@@ -38,7 +38,10 @@ PACKAGE = os.path.join(ROOT, "src", "attribution")
 
 #: The only tables this layer may write.
 WRITABLE = {"error_attributions", "attribution_evidence",
-            "attribution_review_queue"}
+            "attribution_review_queue",
+            # M03 (QB-120): the attribution layer's own append-only history and the
+            # outcome status each conclusion was made on.
+            "error_attribution_revisions", "attribution_subject_basis"}
 
 #: Writing any of these would let a diagnosis change the thing it
 #: diagnoses, or let the future reach the past.
@@ -531,6 +534,17 @@ def executed_sql(source: str):
                         yield inner.value
 
 
+#: M03: read-only diagnostics that may READ every table because they feed no
+#: stage (they write only report files). Each must open its database through
+#: the guard read-only with `query_only`, checked below, or it is an offender.
+READ_ONLY_REPORTS = {"data_health_report.py"}
+
+
+def _is_read_only_report(body):
+    return ("open_pipeline_db(args.db, apply=False" in body and "PRAGMA query_only = ON" in body
+            and "apply=True" not in body)
+
+
 class TestAttributionChangesNothing(unittest.TestCase):
     """
     §39, §59. Attribution may inspect outcomes. It must never modify a
@@ -556,6 +570,9 @@ class TestAttributionChangesNothing(unittest.TestCase):
         for _, source in package_sources():
             for text in executed_sql(source):
                 upper = " ".join(text.upper().split())
+                # M03: an UPSERT clause ("ON CONFLICT ... DO UPDATE SET") updates the
+                # row being inserted, not another table.
+                upper = upper.replace("DO UPDATE SET", "ON_CONFLICT_UPSERT_SET")
                 for verb in ("INSERT OR REPLACE INTO", "INSERT INTO",
                              "UPDATE", "DELETE FROM"):
                     if verb in upper:
@@ -596,6 +613,8 @@ class TestAttributionChangesNothing(unittest.TestCase):
             with open(os.path.join(scripts, name), encoding="utf-8") as handle:
                 body = handle.read()
             if "error_attributions" in body or "attribution_evidence" in body:
+                if name in READ_ONLY_REPORTS and _is_read_only_report(body):
+                    continue          # M03: a read-only diagnostic feeds no stage
                 offenders.append(name)
         self.assertEqual(offenders, [])
 

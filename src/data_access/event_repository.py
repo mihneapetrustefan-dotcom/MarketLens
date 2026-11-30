@@ -150,7 +150,12 @@ class EventRepository:
 
     # ---------------- write ----------------
 
-    def save(self, event: StructuredEvent) -> None:
+    #: Child tables `save` writes, reconciled in deferred-commit mode.
+    _CHILD_TABLES = ("event_participants", "event_evidence", "event_instruments", "event_sectors")
+    #: M03 (QB-030): the children `save(commit=True)` reconciles.
+    _EXTRACTION_OWNED_TABLES = ("event_participants", "event_instruments", "event_sectors")
+
+    def save(self, event: StructuredEvent, *, commit: bool = True) -> None:
         """
         Persist an event and all of its child records.
 
@@ -158,6 +163,16 @@ class EventRepository:
         with no evidence (spec §9: an untraceable event must never
         exist). The refusal raises rather than silently dropping, so a
         pipeline bug producing evidence-free events is loud.
+
+        `commit=True` (the default) is the original behaviour, unchanged:
+        upsert the row and its children, then commit.
+
+        `commit=False` is the TD-35 Stage 2 deferred-commit mode, used only
+        inside a caller-owned stage transaction: it never commits, and it
+        RECONCILES the child rows -- every existing participant, evidence,
+        instrument and sector row of this event is removed and the fresh
+        set written -- so a child the extraction no longer produces does
+        not survive the re-save.
         """
         problem = event.validate()
         if problem:
@@ -183,6 +198,20 @@ class EventRepository:
             event.version, _iso(event.created_at), _iso(event.updated_at),
         ))
 
+        if not commit:
+            for table in self._CHILD_TABLES:
+                self._conn.execute(f"DELETE FROM {table} WHERE event_id = ?", (event.event_id,))
+        else:
+            # M03 (WP-2, QB-030, partial): the default path reconciles the
+            # child rows the EXTRACTION owns -- participants, instruments and
+            # sectors -- in the same transaction as the event row, so a
+            # participant the re-extraction no longer produces does not
+            # survive the re-save. Evidence is NOT reconciled here: rows
+            # attached by `add_evidence()` belong to another caller and stay.
+            # (D6 immutable report versions remain OG-4.)
+            for table in self._EXTRACTION_OWNED_TABLES:
+                self._conn.execute(f"DELETE FROM {table} WHERE event_id = ?", (event.event_id,))
+
         for p in event.participants:
             self._conn.execute(
                 "INSERT OR REPLACE INTO event_participants (event_id, entity_id, role, entity_type, resolution_confidence) VALUES (?,?,?,?,?)",
@@ -199,10 +228,30 @@ class EventRepository:
         for sector_id in event.sector_ids:
             self._conn.execute("INSERT OR IGNORE INTO event_sectors (event_id, sector_id) VALUES (?,?)",
                                 (event.event_id, sector_id))
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
 
-    def link_article(self, link: ArticleEventLink) -> None:
-        """Record an explicit article -> event relationship (spec §15)."""
+    def link_article(self, link: ArticleEventLink, *, commit: bool = True) -> None:
+        """
+        Record an explicit article -> event relationship (spec §15).
+
+        `commit=True` (the default) is the original behaviour, unchanged:
+        INSERT OR REPLACE (a re-run refreshes `created_at`), then commit.
+
+        `commit=False` (TD-35 Stage 2 deferred mode): no commit, and an
+        existing link with the same natural key (article_id, event_id,
+        relation) is KEPT -- its original `created_at` survives a re-run.
+        The key is the link's whole content, so "unchanged" is exactly
+        "the key already exists".
+        """
+        if not commit:
+            self._conn.execute(
+                "INSERT INTO article_event_links (article_id, event_id, relation, created_at) VALUES (?,?,?,?) "
+                "ON CONFLICT (article_id, event_id, relation) DO NOTHING",
+                (link.article_id, link.event_id, link.relation.value,
+                 _iso(link.created_at or datetime.now(timezone.utc))),
+            )
+            return
         self._conn.execute(
             "INSERT OR REPLACE INTO article_event_links (article_id, event_id, relation, created_at) VALUES (?,?,?,?)",
             (link.article_id, link.event_id, link.relation.value, _iso(link.created_at or datetime.now(timezone.utc))),
@@ -264,20 +313,33 @@ class EventRepository:
     def _hydrate(self, row: sqlite3.Row) -> StructuredEvent:
         event_id = row["event_id"]
 
+        # CHILD-ROW ORDER IS EXPLICIT (TD-35 review finding L-1).
+        # Consumers read these lists positionally: fusion takes
+        # `evidence[0]` for the source category and the excerpt, and the
+        # first PRIMARY participant as the primary entity. The content hash
+        # (`report-content-v1`) deliberately SORTS these lists, so it cannot
+        # see a reordering. Each ORDER BY below is exactly the order the
+        # composite primary key already produced through its index (verified
+        # equal before this change), so no output changes -- but the order
+        # no longer depends on which plan SQLite's planner happens to choose.
         participants = [EventParticipant(
             entity_id=r["entity_id"], role=ParticipationRole(r["role"]),
             entity_type=r["entity_type"], resolution_confidence=r["resolution_confidence"],
-        ) for r in self._conn.execute("SELECT * FROM event_participants WHERE event_id = ?", (event_id,)).fetchall()]
+        ) for r in self._conn.execute("SELECT * FROM event_participants WHERE event_id = ? "
+                                      "ORDER BY entity_id, role", (event_id,)).fetchall()]
 
         evidence = [EventEvidence(
             article_id=r["article_id"], source_id=r["source_id"], source_name=r["source_name"],
             published_at=_parse(r["published_at"]), excerpt=r["excerpt"], is_syndicated=bool(r["is_syndicated"]),
-        ) for r in self._conn.execute("SELECT * FROM event_evidence WHERE event_id = ?", (event_id,)).fetchall()]
+        ) for r in self._conn.execute("SELECT * FROM event_evidence WHERE event_id = ? "
+                                      "ORDER BY article_id", (event_id,)).fetchall()]
 
         instruments = [r["instrument_id"] for r in self._conn.execute(
-            "SELECT instrument_id FROM event_instruments WHERE event_id = ?", (event_id,)).fetchall()]
+            "SELECT instrument_id FROM event_instruments WHERE event_id = ? ORDER BY instrument_id",
+            (event_id,)).fetchall()]
         sectors = [r["sector_id"] for r in self._conn.execute(
-            "SELECT sector_id FROM event_sectors WHERE event_id = ?", (event_id,)).fetchall()]
+            "SELECT sector_id FROM event_sectors WHERE event_id = ? ORDER BY sector_id",
+            (event_id,)).fetchall()]
 
         confidence_data = json.loads(row["confidence_json"] or "{}").get("components", {})
         confidence = EventConfidence(**{name: data["value"] for name, data in confidence_data.items()}) \

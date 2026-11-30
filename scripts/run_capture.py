@@ -45,6 +45,7 @@ from src.capture.runner import (  # noqa: E402
     CaptureConfigError, CaptureRunner, CaptureSafetyViolation,
 )
 from src.capture.stack import build_capture_gateway  # noqa: E402
+from src.safety.protected_paths import allow_from_args, guard_path  # noqa: E402
 from src.capture.universe import (  # noqa: E402
     DEFAULT_UNIVERSE_PATH, UniverseVersionConflict, load_definition,
 )
@@ -52,7 +53,9 @@ from src.trading import leases  # noqa: E402
 from src.trading.clock import WallClock  # noqa: E402
 
 CAPTURE_DIR = os.path.join(ROOT, "data", "capture")
-DEFAULT_DB = os.path.join(CAPTURE_DIR, "intraday_capture.db")
+#: The designated store location. Not an argparse default (M02, QB-194):
+#: the operator names it with --db and --allow-protected-db.
+CAPTURE_STORE = os.path.join(CAPTURE_DIR, "intraday_capture.db")
 DEFAULT_STOP = os.path.join(CAPTURE_DIR, "STOP")
 DEFAULT_LOG_DIR = os.path.join(CAPTURE_DIR, "logs")
 
@@ -101,7 +104,7 @@ def open_store(path: str) -> sqlite3.Connection:
         raise UnsafeStore(f"{absolute} is the research database; capture writes "
                           f"only to its own store")
     parent = os.path.dirname(absolute)
-    if absolute == os.path.abspath(DEFAULT_DB):
+    if absolute == os.path.abspath(CAPTURE_STORE):
         os.makedirs(parent, exist_ok=True)
     elif not os.path.isdir(parent):
         raise UnsafeStore(f"directory {parent} does not exist; refusing to create "
@@ -170,7 +173,11 @@ def supervisor_gone(state_path: str, attempts: int = 3,
 def build_parser() -> argparse.ArgumentParser:
     """The child's command line, as the supervisor must spell it."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--db", default=DEFAULT_DB)
+    # M02 (QB-194): no default store. The capture store under data/capture/
+    # is protected: it needs --db AND the explicit --allow-protected-db.
+    parser.add_argument("--db", required=True, help="capture store (required, no default)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept the protected capture store path (owner only)")
     parser.add_argument("--universe", default=os.path.join(ROOT, DEFAULT_UNIVERSE_PATH))
     parser.add_argument("--owner", default=None,
                         help="lease owner; the supervisor passes its identity")
@@ -183,6 +190,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    guard_path(args.db, allow_protected=["capture"] if allow_from_args(args) else False,
+               purpose="open the capture store")   # M02 (QB-194)
 
     configure_logging(args.log_dir)
     # The gateway serves a self-signed certificate on localhost (TLS

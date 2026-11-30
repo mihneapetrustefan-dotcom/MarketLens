@@ -148,10 +148,24 @@ class MockIBKRTransport(IBKRTransport):
         self.ambiguous_symbols: set = set()
         self.unknown_orders: set = set()
         self.requires_confirmation = False
+        #: M02 (QB-165): the message id the mock's question carries.
+        self.confirmation_message_id = "mock-outside-rth"
+        #: M02 (QB-159): what the mock's session reports about itself.
+        self.reports_paper: object = True
+        self.extra_session_accounts: List[str] = []
         self.duplicate_executions = False
         self.market_data_available = True
 
         # --- venue state ----------------------------------------
+        #: M03 (Phase 0 regression fix): realized P&L as the account reports
+        #: it. M02 (QB-150) compares the broker's realized P&L with ours NET OF
+        #: OUR FEES, i.e. it assumes the venue books commissions as realized;
+        #: the mock reported a constant 0 while debiting commission from cash,
+        #: so every fill looked like a P&L disagreement and blocked the loop.
+        #: The mock now follows the convention the guard implements. Whether
+        #: real IBKR books opening commissions this way is UNVERIFIED (owner
+        #: question; see the M03 OWNER_DECISIONS_TOUCHED.md).
+        self.realized_pnl = 0.0
         self.contracts: Dict[str, MockContract] = {}
         self.orders: Dict[str, MockOrder] = {}
         self.executions_log: List[Dict[str, Any]] = []
@@ -244,6 +258,15 @@ class MockIBKRTransport(IBKRTransport):
         self._guard("/iserver/accounts")
         return [{"accountId": self.account_id, "is_mock": True}]
 
+    def session_account_info(self) -> Dict[str, Any]:
+        """The `/iserver/accounts` shape paper_verification.py expects."""
+        self._guard("/iserver/accounts")
+        info: Dict[str, Any] = {"accounts": [self.account_id] + list(self.extra_session_accounts),
+                                "selectedAccount": self.account_id, "is_mock": True}
+        if self.reports_paper is not None:
+            info["isPaper"] = self.reports_paper
+        return info
+
     def account_summary(self, account_id: str) -> Dict[str, Any]:
         self._guard("/portfolio/summary")
         return {
@@ -254,7 +277,7 @@ class MockIBKRTransport(IBKRTransport):
             "buyingpower": {"amount": self.cash * 4, "currency": "USD"},
             "initmarginreq": {"amount": 0.0, "currency": "USD"},
             "maintmarginreq": {"amount": 0.0, "currency": "USD"},
-            "realizedpnl": {"amount": 0.0, "currency": "USD"},
+            "realizedpnl": {"amount": self.realized_pnl, "currency": "USD"},
             # The sum of the book, as the venue reports it (Phase 25.9E);
             # a constant zero disagreed with any position marked away
             # from its cost.
@@ -394,6 +417,7 @@ class MockIBKRTransport(IBKRTransport):
             return {"id": f"reply-{order_id}",
                     "message": ["This order will be placed outside regular "
                                 "trading hours. Proceed?"],
+                    "messageIds": [self.confirmation_message_id],
                     "is_mock": True}
 
         record.remaining = record.quantity
@@ -476,6 +500,7 @@ class MockIBKRTransport(IBKRTransport):
         self.set_position(order.conid, after, cost, price)
         self.positions_book[order.conid]["unrealizedPnl"] = (price - cost) * after
         self.cash -= signed * price * 1.0 + commission
+        self.realized_pnl -= commission          # M03: see `realized_pnl` above
 
         execution = {
             "execution_id": execution_id or f"ex-{next(self._exec_ids):06d}",

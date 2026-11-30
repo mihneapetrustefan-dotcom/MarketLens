@@ -57,24 +57,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent in desfasurare) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -85,25 +76,37 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Generate signals (dry run first, always logged)
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_MIN_CONFIDENCE: ${{ github.event.inputs.min_confidence }}
+          IN_MIN_STRENGTH: ${{ github.event.inputs.min_strength }}
+          IN_LIMIT: ${{ github.event.inputs.limit }}
+          IN_ALLOW_SMALL_SAMPLE: ${{ github.event.inputs.allow_small_sample }}
         run: |
-          ARGS="--min-confidence ${{ github.event.inputs.min_confidence }}"
-          ARGS="$ARGS --min-strength ${{ github.event.inputs.min_strength }}"
+          ARGS=(--min-confidence "${IN_MIN_CONFIDENCE}")
+          ARGS+=(--min-strength "${IN_MIN_STRENGTH}")
           # Gol SI 0 inseamna amandoua "tot". Fara verificarea
           # de sir gol, stergerea campului trimitea `--limit`
           # fara valoare si rularea cadea pe argparse.
-          LIMIT="${{ github.event.inputs.limit }}"
+          LIMIT="${IN_LIMIT}"
           if [ -n "$LIMIT" ] && [ "$LIMIT" != "0" ]; then
-            ARGS="$ARGS --limit $LIMIT"
+            ARGS+=(--limit "$LIMIT")
           fi
-          if [ "${{ github.event.inputs.allow_small_sample }}" = "true" ]; then
-            ARGS="$ARGS --allow-small-sample"
+          if [ "${IN_ALLOW_SMALL_SAMPLE}" = "true" ]; then
+            ARGS+=(--allow-small-sample)
           fi
           echo "=== DRY RUN ==="
-          python scripts/generate_signals.py $ARGS
+          python scripts/generate_signals.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
           echo "=== APPLY ==="
-          python scripts/generate_signals.py $ARGS --apply
+          python scripts/generate_signals.py "${ARGS[@]}" --apply --db data/marketlens.db --allow-protected-db
 
-      - name: Upload updated database to release
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"

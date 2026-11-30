@@ -891,6 +891,10 @@ class RiskDecision:
     skipped_scopes: Dict[str, str] = field(default_factory=dict)
     provenance: RiskProvenance = field(default_factory=RiskProvenance)
     metrics: Optional[RiskMetrics] = None
+    #: M02 (QB-144): HARD constraints that could not be evaluated. A
+    #: structured record, so the INSUFFICIENT_DATA downgrade no longer
+    #: depends on the wording of a skip message. Not persisted (derived).
+    hard_skipped_scopes: List[str] = field(default_factory=list)
 
     def __post_init__(self):
         _require_utc(self.as_of, "as_of")

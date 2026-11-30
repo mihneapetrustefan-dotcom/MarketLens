@@ -40,6 +40,19 @@ from src.domain.thesis_models import (
 )
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 
 UTC = timezone.utc
@@ -389,7 +402,7 @@ class TestPersistence(unittest.TestCase):
         self.assertIn("adaptive_event_schema.py", modules)
 
 
-@unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store not present")
+@unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestRealCorpus(unittest.TestCase):
     """Section 49 -- measured on real data, with no performance claim."""
 
@@ -468,7 +481,7 @@ class TestShadowScriptIsReadOnly(unittest.TestCase):
         self.assertEqual(report["subscriptions_purchased"], 0)
         self.assertFalse(report["adaptive_layer"]["any_enabled"])
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_script_does_not_write_to_the_research_store(self):
         before = os.path.getmtime(RESEARCH_DB)
         environment = dict(os.environ)
@@ -476,7 +489,7 @@ class TestShadowScriptIsReadOnly(unittest.TestCase):
         subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts",
                                           "adaptive_event_reassessment.py"),
-             "--real", "--limit", "25"],
+             "--real", "--limit", "25", "--db", RESEARCH_DB, "--allow-protected-db"],
             capture_output=True, text=True, env=environment, timeout=300)
         self.assertEqual(before, os.path.getmtime(RESEARCH_DB))
 

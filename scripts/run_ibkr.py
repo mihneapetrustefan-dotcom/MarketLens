@@ -72,10 +72,24 @@ from src.execution.instruments import InstrumentRegistry
 from src.execution.orchestrator import (
     BrokerRegistry, ExecutionOrchestrator, IntentRequest,
 )
-from src.execution.safety import ExecutionSafety
 from src.execution.service import Caller, ExecutionService, PermissionDenied
+# M02 (WP-1): the safety perimeter.
+import dataclasses  # noqa: E402
+from src.data_access.execution_safety_schema import (  # noqa: E402
+    initialize_execution_safety_schema, table_exists,
+)
+from src.execution.adapters.ibkr.config import IBKRConfigurationError as _ConfigRefused  # noqa: E402,F811
+from src.execution.adapters.ibkr.paper_verification import mask_account  # noqa: E402
+from src.execution.approval_binding import (  # noqa: E402
+    ApprovalBindingRefused, ApprovalConsumptionStore, bind_approval,
+)
+from src.execution.loss_limit import LossLimit, durable_gate, exposure_guard  # noqa: E402
+from src.execution.order_guards import (  # noqa: E402
+    CliWriterLease, durable_gate_guard, mock_execution_history, venue_duplicate_guard,
+)
+from src.execution.safety_factory import build_execution_safety  # noqa: E402
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 RULE = "-" * 70
 
 
@@ -102,10 +116,21 @@ def build(conn: sqlite3.Connection, args) -> Dict[str, Any]:
         overrides["account_id"] = args.account or MOCK_ACCOUNT
     if args.account:
         overrides["account_id"] = args.account
-    if args.allow_paper_orders:
+    # M02 (QB-160): the CLI flag no longer opens the environment gate. For a
+    # real gateway BOTH IBKR_PAPER_ORDERING_ENABLED (the ceiling) AND
+    # --allow-paper-orders are required. The mock reaches no venue, so there
+    # the flag alone opens ordering on the double.
+    if args.allow_paper_orders and args.mock:
         overrides["ordering_enabled"] = True
 
     config = IBKRConfig.from_environment(**overrides)
+    if not args.mock:
+        history = mock_execution_history(conn)
+        if history:
+            # M02 (QB-168): mock orders restored as real IBKR orders would be
+            # queried, reconciled and resolved against the real venue.
+            raise _ConfigRefused(f"this database carries mock execution history ({history}); "
+                                 f"a real gateway refuses it. Use a copy without it.")
 
     transport = (MockIBKRTransport(config, account_id=config.account_id
                                    or MOCK_ACCOUNT)
@@ -134,8 +159,21 @@ def build(conn: sqlite3.Connection, args) -> Dict[str, Any]:
     if universe:
         calendar.load(universe)
 
+    def record_verification(result) -> None:
+        # M02 (QB-159): persisted, account masked, only on --apply paths.
+        if args.dry_run:
+            return
+        initialize_execution_safety_schema(conn)
+        conn.execute(
+            "INSERT INTO broker_session_verifications (verification_id, broker_id, "
+            "account_masked, verified, method, detail, verified_at) VALUES (?,?,?,?,?,?,?)",
+            (os.urandom(8).hex(), "ibkr", result.account_masked, int(result.verified),
+             result.method, result.detail, result.verified_at.isoformat()))
+        conn.commit()
+
     gateway = IBKRGateway(config, transport, instruments, calendar=calendar,
-                          exchange_calendar=_exchange_calendar())
+                          exchange_calendar=_exchange_calendar(),
+                          on_verification=record_verification)
     # Establish the session here rather than only in --status. Every
     # command below needs it, and a disconnected gateway would
     # otherwise fail validation for a reason that has nothing to do
@@ -143,7 +181,9 @@ def build(conn: sqlite3.Connection, args) -> Dict[str, Any]:
     gateway.connect()
 
     registry = BrokerRegistry()
-    account_id = config.account_id or MOCK_ACCOUNT
+    # M02 (QB-162): the mock account only for the mock. A real transport
+    # without IBKR_ACCOUNT_ID registers NO account, and --submit refuses.
+    account_id = config.account_id or (MOCK_ACCOUNT if args.mock else "")
     registry.register(
         Broker(broker_id="ibkr",
                name="Interactive Brokers (paper)",
@@ -155,28 +195,52 @@ def build(conn: sqlite3.Connection, args) -> Dict[str, Any]:
         [BrokerAccount(account_id=account_id, broker_id="ibkr",
                        name="IBKR paper account",
                        environment=ExecutionEnvironment.PAPER,
-                       created_at=datetime.now(timezone.utc))])
+                       created_at=datetime.now(timezone.utc))] if account_id else [])
 
-    safety = ExecutionSafety(actor=args.actor)
+    # M02 (QB-155, G11): the durable gate set -- mode PAPER, durable kill
+    # switch off, loss limit not tripped -- re-read on every check.
+    loss_limit = LossLimit(conn, account_id or "(none)")
+    safety = build_execution_safety(conn, actor=args.actor,
+                                    extra_gate=durable_gate(loss_limit))
     orchestrator = ExecutionOrchestrator(registry, instruments, safety,
                                          actor=args.actor)
     repository = ExecutionRepository(conn)
 
+    def broker_equity(at):
+        return gateway.get_account(account_id, at).equity if account_id else None
+
+    def broker_position(instrument_id):
+        return sum(p.quantity for p in gateway.get_positions(account_id, datetime.now(timezone.utc))
+                   if p.instrument_id == instrument_id)
+
+    # M02 (QB-140, QB-170, G11): the last gates, immediately before the venue.
+    orchestrator.pre_submit_guards.extend([
+        durable_gate_guard(safety),
+        venue_duplicate_guard(gateway, account_id),
+        exposure_guard(loss_limit, broker_equity, broker_position, apply=not args.dry_run),
+    ])
+
     # Recovery, every time. A fresh process has an empty idempotency
     # index, and without this a re-run would build a second order
     # carrying a key the database already holds.
-    recovery = repository.restore(orchestrator, broker_id="ibkr")
+    # M02 (QB-157): a dry run reads; on a database without the execution
+    # tables there is nothing to restore and nothing is created.
+    if table_exists(conn, "execution_orders"):
+        recovery = repository.restore(orchestrator, broker_id="ibkr")
+    else:
+        recovery = {"orders": 0, "in_flight": 0, "in_flight_ids": []}
     known = [o for o in orchestrator.orders.values() if o.broker_id == "ibkr"]
     gateway.restore_known_orders(known)
-    gateway.restore_seen_executions(
-        [f.execution_id for f in repository.fills_for(broker_id="ibkr")
-         if f.execution_id])
+    if table_exists(conn, "execution_fills"):
+        gateway.restore_seen_executions(
+            [f.execution_id for f in repository.fills_for(broker_id="ibkr")
+             if f.execution_id])
     if recovery["in_flight"]:
         orchestrator.mark_in_flight_unknown(
             datetime.now(timezone.utc),
             reason="process restarted while the IBKR submission was in flight")
 
-    if not args.dry_run:
+    if not args.dry_run and account_id:
         repository.save_broker(registry.get("ibkr").broker)
         repository.save_account(
             registry.get("ibkr").accounts[account_id])
@@ -187,15 +251,18 @@ def build(conn: sqlite3.Connection, args) -> Dict[str, Any]:
         "config": config, "transport": transport, "gateway": gateway,
         "instruments": instruments, "orchestrator": orchestrator,
         "repository": repository, "calendar": calendar,
-        "service": ExecutionService(orchestrator, repository),
+        # M02 (QB-157): a dry run has NO repository: nothing is written ahead,
+        # persisted or reconciled into the database.
+        "service": ExecutionService(orchestrator, None if args.dry_run else repository),
         "account_id": account_id, "recovery": recovery,
+        "safety": safety, "loss_limit": loss_limit, "conn": conn,
     }
 
 
 def caller_for(args) -> Caller:
     permissions = list(Caller.read_only(args.actor).permissions)
     permissions.append(ExecutionPermission.DRY_RUN_EXECUTION)
-    if args.allow_paper_orders:
+    if args.allow_paper_orders and not args.dry_run:
         permissions.append(ExecutionPermission.PAPER_EXECUTION)
     return Caller(name=args.actor, permissions=tuple(permissions))
 
@@ -209,8 +276,11 @@ def show_status(stack: Dict[str, Any], now: datetime) -> None:
     gateway: IBKRGateway = stack["gateway"]
 
     line("IBKR CONFIGURATION")
-    for key, value in config.describe().items():
+    for key, value in config.describe().items():   # describe() masks the account
         print(f"  {key:<24} {value}")
+    verification = gateway.paper_verification
+    if verification is not None:
+        print(f"  {'paper verified':<24} {verification.verified} ({verification.detail})")
 
     line("SESSION")
     state = gateway.connect()
@@ -243,10 +313,10 @@ def show_account(stack: Dict[str, Any], now: datetime) -> None:
     line("ACCOUNTS")
     try:
         discovered = gateway.discover_accounts()
-        print(f"  discovered: {', '.join(discovered) or 'none'}")
+        print(f"  discovered: {', '.join(mask_account(f) for f in discovered) or 'none'}")
         for found in discovered:
             marker = "PAPER" if found.upper().startswith("DU") else "NOT A DU ACCOUNT"
-            print(f"      {found:<14} {marker}")
+            print(f"      {mask_account(found):<14} {marker}")
         if any(not f.upper().startswith("DU") for f in discovered):
             print()
             print("  WARNING: an account id not beginning with DU is not an")
@@ -396,7 +466,7 @@ def build_request(stack: Dict[str, Any], args, now: datetime) -> IntentRequest:
     risk_approved, risk_detail = risk_verdict_for(
         stack["repository"].conn, args, instrument)
 
-    return IntentRequest(
+    request = IntentRequest(
         intent_id=args.intent_id, broker_id="ibkr",
         account_id=stack["account_id"], instrument_id=instrument,
         side=CanonicalOrderSide(args.side), quantity=args.quantity, now=now,
@@ -408,7 +478,43 @@ def build_request(stack: Dict[str, Any], args, now: datetime) -> IntentRequest:
         strategy_id=args.strategy, portfolio_id=args.portfolio,
         # A CLI order carries no risk verdict of its own, and "not
         # consulted" is deliberately not approval.
-        risk_approved=risk_approved, risk_detail=risk_detail)
+        risk_approved=risk_approved, risk_detail=risk_detail,
+        # M02 (QB-156): the decision is recorded on the order.
+        decision_id=getattr(args, "decision_id", None) or None)
+    stack["binding"] = None
+    if risk_approved:
+        approved, detail, binding = bind_cli_request(stack, args, request, now, quote)
+        request = dataclasses.replace(request, risk_approved=approved, risk_detail=detail)
+        stack["binding"] = binding
+    return request
+
+
+def bind_cli_request(stack: Dict[str, Any], args, request: IntentRequest, now: datetime,
+                     quote) -> tuple:
+    """
+    M02 (G4, QB-156): `risk_verdict_for` says the decision approves the
+    instrument; this binds the whole request to it -- side, quantity,
+    limit price band, portfolio, the broker-verified paper account, age,
+    single use. Returns (risk_approved, detail, binding); None refuses.
+    """
+    from src.data_access.portfolio_repository import PortfolioRepository
+    conn = stack["repository"].conn
+    decision = PortfolioRepository(conn).get_decision(args.decision_id)
+    verification = stack["gateway"].paper_verification
+    session_account = (stack["account_id"] if verification is not None and verification.verified
+                       else None)
+    reference = quote.reference_price if quote is not None else None
+    verified_reference = bool(quote is not None and quote.availability.is_tradeable
+                              and quote.is_fresh(now))
+    try:
+        binding = bind_approval(decision, request, now, session_account_id=session_account,
+                                reference_price=reference,
+                                reference_verified=verified_reference,
+                                consumption=ApprovalConsumptionStore(conn))
+    except ApprovalBindingRefused as refusal:
+        return None, f"risk decision {args.decision_id} does not cover this order: {refusal}", None
+    return True, (f"risk decision {binding.decision_id} binds a {binding.side} of at most "
+                  f"{binding.max_quantity:g} {binding.instrument_id}"), binding
 
 
 def do_dry_run(stack: Dict[str, Any], caller: Caller, args,
@@ -432,11 +538,35 @@ def do_submit(stack: Dict[str, Any], caller: Caller, args,
         print("  PAPER account, then pass --allow-paper-orders.")
         return
 
-    try:
-        result = stack["service"].submit(caller, build_request(stack, args, now))
-    except PermissionDenied as denied:
-        print(f"  {denied}")
+    request = build_request(stack, args, now)
+    binding = stack.get("binding")
+    if request.risk_approved is not True or binding is None:
+        print("  REFUSED before anything was sent.")
+        print(f"      {request.risk_detail}")
         return
+    conn = stack["conn"]
+    now = datetime.now(timezone.utc)   # the wall clock; --as-of is refused with --submit
+    lease = CliWriterLease(conn, "ibkr", stack["account_id"], worker=args.actor)
+    refusal = lease.acquire(now)
+    if refusal:
+        print(f"  REFUSED: {refusal}")
+        return
+    try:
+        try:
+            # Single use (QB-156): consumed BEFORE the venue is contacted, so a
+            # crash cannot leave a decision both used and reusable.
+            ApprovalConsumptionStore(conn).consume(binding, intent_id=request.intent_id,
+                                                   actor=args.actor, at=now)
+        except ApprovalBindingRefused as refused:
+            print(f"  REFUSED: {refused}")
+            return
+        try:
+            result = stack["service"].submit(caller, request)
+        except PermissionDenied as denied:
+            print(f"  {denied}")
+            return
+    finally:
+        lease.release(now)
 
     print(f"  accepted     {result.accepted}")
     print(f"  reason       {result.explanation}")
@@ -515,7 +645,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--actor", default="ibkr-operator")
     parser.add_argument("--account", help="override IBKR_ACCOUNT_ID")
     parser.add_argument("--mock", action="store_true",
@@ -568,15 +698,29 @@ def main() -> int:
                              "time reports every market closed — correct, "
                              "and unhelpful for exercising the path.")
     parser.add_argument("--dry-run", action="store_true",
-                        help="write nothing to the database")
+                        help="read-only: opens the database mode=ro, has no repository, "
+                             "runs no DDL, and cannot be combined with --submit, "
+                             "--reconcile or --resolve-unknown (M02, QB-157)")
     args = parser.parse_args()
+    if args.submit and args.as_of:
+        # M02 (review finding 1): the decision age, intent expiry, loss-limit
+        # windows and the lease are measured on the WALL clock. --as-of only
+        # evaluates the market session and cannot backdate a submission.
+        parser.error("--as-of cannot be combined with --submit")
+    if args.dry_run:
+        clash = [name for name, on in (("--submit", args.submit), ("--reconcile", args.reconcile),
+                                       ("--resolve-unknown", args.resolve_unknown)) if on]
+        if clash:
+            parser.error(f"--dry-run cannot be combined with {', '.join(clash)}")
 
     if not os.path.exists(args.db):
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
-    initialize_execution_schema(conn)
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args))
+    if not args.dry_run:
+        initialize_execution_schema(conn)
+        initialize_execution_safety_schema(conn)
 
     try:
         stack = build(conn, args)

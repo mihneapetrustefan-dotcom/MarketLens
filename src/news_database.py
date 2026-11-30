@@ -43,6 +43,16 @@ if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
 
 
+#: M03 (QB-022): the named reason a URL-less article is refused.
+REFUSAL_MISSING_URL = "missing_url"
+#: M03 (QB-023, QB-027): additive provenance columns of `articles`.
+PROVENANCE_COLUMNS = ("provider", "publisher", "channel")
+
+
+class ArchiveMethodDeprecated(RuntimeError):
+    """M03 (QB-024): the legacy in-class archiver is retired; nothing was touched."""
+
+
 class NewsDatabase:
     """
     SQLite-backed persistence layer for processed MarketLens articles.
@@ -99,6 +109,13 @@ class NewsDatabase:
                 stored_at             TEXT NOT NULL
             )
         """)
+        # M03 (WP-3, QB-023, QB-027): additive provenance columns -- who
+        # delivered the article, who published it, and through which
+        # channel. NULL for legacy rows (unknown, never guessed).
+        existing = {row[1] for row in self._conn.execute("PRAGMA table_info(articles)")}
+        for column in PROVENANCE_COLUMNS:
+            if column not in existing:
+                self._conn.execute(f"ALTER TABLE articles ADD COLUMN {column} TEXT")
         self._conn.commit()
 
     def _article_to_row(self, article: Dict[str, Any]) -> Dict[str, Any]:
@@ -119,6 +136,9 @@ class NewsDatabase:
             "duplicate_group_id": article.get("duplicate_group_id"),
             "duplicate_group_size": article.get("duplicate_group_size"),
             "stored_at": datetime.now(timezone.utc).isoformat(),
+            "provider": article.get("provider"),
+            "publisher": article.get("publisher"),
+            "channel": article.get("channel"),
         }
         for column in self._JSON_COLUMNS:
             row[column] = json.dumps(article.get(column))
@@ -152,31 +172,109 @@ class NewsDatabase:
             return 0
 
         inserted_count = 0
+        refused = 0
         for article in articles:
+            if not str(article.get("url") or "").strip():
+                # M03 (WP-3, QB-022): a URL-less article used to be stored as
+                # url='' once, and every later URL-less article (any source,
+                # any day) hit UNIQUE('') and vanished as "already known".
+                # It is REFUSED with a named reason, and the refusal recorded.
+                self._record_refusal(article, REFUSAL_MISSING_URL)
+                refused += 1
+                continue
             row = self._article_to_row(article)
             cursor = self._conn.execute("""
                 INSERT OR IGNORE INTO articles (
                     article_id, url, title, summary, source, category,
                     published_at, collected_at, duplicate_group_id,
                     duplicate_group_size, companies_mentioned,
-                    tickers_mentioned, sectors, sentiment, impact, stored_at
+                    tickers_mentioned, sectors, sentiment, impact, stored_at,
+                    provider, publisher, channel
                 ) VALUES (
                     :article_id, :url, :title, :summary, :source, :category,
                     :published_at, :collected_at, :duplicate_group_id,
                     :duplicate_group_size, :companies_mentioned,
-                    :tickers_mentioned, :sectors, :sentiment, :impact, :stored_at
+                    :tickers_mentioned, :sectors, :sentiment, :impact, :stored_at,
+                    :provider, :publisher, :channel
                 )
             """, row)
             if cursor.rowcount > 0:
                 inserted_count += 1
 
         self._conn.commit()
-        skipped_count = len(articles) - inserted_count
+        if refused:
+            logger.warning("NewsDatabase: %d article(s) refused (%s)", refused, REFUSAL_MISSING_URL)
+        skipped_count = len(articles) - inserted_count - refused
         logger.info(
             "NewsDatabase: %d article(s) newly stored, %d already known (skipped)",
             inserted_count, skipped_count,
         )
         return inserted_count
+
+    def _record_refusal(self, article: Dict[str, Any], reason: str) -> None:
+        """M03 (QB-022): append one refusal (additive table, created on first use)."""
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS article_ingest_refusals (
+                refused_at   TEXT NOT NULL,
+                reason       TEXT NOT NULL,
+                source       TEXT,
+                provider     TEXT,
+                title        TEXT,
+                published_at TEXT,
+                collected_at TEXT
+            )
+        """)
+        self._conn.execute(
+            "INSERT INTO article_ingest_refusals VALUES (?,?,?,?,?,?,?)",
+            (datetime.now(timezone.utc).isoformat(), reason, article.get("source"),
+             article.get("provider"), (article.get("title") or "")[:500],
+             article.get("published_at"), article.get("collected_at")))
+
+    def load_recent_for_clustering(self, hours: int) -> List[Dict[str, Any]]:
+        """
+        M03 (QB-021, `cluster-v1`, opt-in): stored rows collected in the last
+        `hours`, offered to DuplicateDetector so a later corroborating article
+        joins the stored row's group. Read only.
+        """
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        cursor = self._conn.execute(
+            "SELECT url, title, source, publisher, duplicate_group_id, published_at, collected_at "
+            "FROM articles WHERE collected_at >= ?", (cutoff,))
+        return [dict(row) for row in cursor.fetchall()]
+
+    def record_cluster_members(self, grouped: List[Dict[str, Any]],
+                               stored_links=(), cluster_version: str = "cluster-v1") -> int:
+        """
+        M03 (QB-021): append cross-run group membership to
+        `article_cluster_members` (INSERT OR IGNORE: the first link of a url
+        to a group is kept). The `articles` rows are never rewritten. Only
+        cluster-v1 rows are recorded; `source` holds the source identity
+        cluster-v1 used (the publisher when recorded). Commits.
+        """
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS article_cluster_members (
+                group_id        TEXT NOT NULL,
+                cluster_version TEXT NOT NULL,
+                url             TEXT NOT NULL,
+                source          TEXT,
+                linked_at       TEXT NOT NULL,
+                PRIMARY KEY (group_id, cluster_version, url)
+            )
+        """)
+        stamp = datetime.now(timezone.utc).isoformat()
+        rows = [(a.get("duplicate_group_id"), a.get("url"), a.get("publisher") or a.get("source"))
+                for a in grouped if a.get("duplicate_grouping") == cluster_version]
+        rows.extend(stored_links)
+        written = 0
+        for group_id, url, source in rows:
+            if not group_id or not str(url or "").strip():
+                continue
+            cursor = self._conn.execute(
+                "INSERT OR IGNORE INTO article_cluster_members VALUES (?,?,?,?,?)",
+                (group_id, cluster_version, url, source, stamp))
+            written += cursor.rowcount
+        self._conn.commit()
+        return written
 
     def load_all_articles(self) -> List[Dict[str, Any]]:
         """
@@ -249,8 +347,20 @@ class NewsDatabase:
         Returns:
             The number of articles archived/removed. Never raises for
             an empty result — returns 0 if nothing matched the cutoff.
+
+        M03 (WP-2, QB-024): DEPRECATED -- it now RAISES before reading,
+        writing or deleting anything. On an unreadable archive it started a
+        fresh file holding only the new batch (destroying every article
+        archived there before) and then deleted the rows; its write was not
+        atomic either. Production uses `scripts/archive_old_articles.py`,
+        whose verified hand-off deletes a row only after it is read back from
+        its month file. The body below is kept for reference and never runs.
         """
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
+        raise ArchiveMethodDeprecated(
+            "NewsDatabase.archive_old_articles is deprecated (M03, QB-024): it could destroy an "
+            "archive it could not read. Use scripts/archive_old_articles.py <db> --keep-days N, "
+            "which deletes a row only after verifying it in its archive file.")
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()  # noqa: unreachable
         cursor = self._conn.execute("SELECT * FROM articles WHERE collected_at < ?", (cutoff,))
         old_articles = [self._row_to_article(row) for row in cursor.fetchall()]
 

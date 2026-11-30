@@ -58,6 +58,9 @@ ENV_MAX_RETRIES = "IBKR_MAX_RETRIES"
 ENV_ORDERING = "IBKR_PAPER_ORDERING_ENABLED"
 ENV_VERIFY_TLS = "IBKR_VERIFY_TLS"
 ENV_RATE_LIMIT = "IBKR_MAX_REQUESTS_PER_MINUTE"
+#: M02 (QB-175): the gateway port designated for read-only capture. The
+#: order path refuses it; capture uses it when set.
+ENV_CAPTURE_PORT = "IBKR_CAPTURE_PORT"
 
 #: The Client Portal Gateway's own default. It serves HTTPS on
 #: localhost with a self-signed certificate, which is why
@@ -81,17 +84,40 @@ def _flag(name: str, default: bool = False) -> bool:
 
 
 def _number(name: str, default: float) -> float:
+    """
+    M02 (QB-166): an unparsable value RAISES. It used to fall back to the
+    default silently, so a typo in IBKR_PORT reached a different gateway.
+    """
     raw = (os.environ.get(name) or "").strip()
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
+        raise IBKRConfigurationError(f"{name}={raw!r} is not a number") from None
+    if value != value or value in (float("inf"), float("-inf")):
+        raise IBKRConfigurationError(f"{name}={raw!r} is not a finite number")
+    return value
+
+
+def _integer(name: str, default: int) -> int:
+    """M02 (QB-166): an integer setting; anything else raises."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
         return default
+    try:
+        return int(raw, 10)
+    except ValueError:
+        raise IBKRConfigurationError(f"{name}={raw!r} is not a whole number") from None
 
 
 class IBKRConfigurationError(Exception):
     """Raised when configuration is unsafe or incoherent."""
+
+
+def _mask(account_id):
+    from src.execution.adapters.ibkr.paper_verification import mask_account
+    return mask_account(account_id)
 
 
 @dataclass
@@ -123,6 +149,8 @@ class IBKRConfig:
     ordering_enabled: bool = False
 
     broker_id: str = "ibkr"
+    #: M02 (QB-175): the port designated for capture, or None (undesignated).
+    capture_port: Optional[int] = None
 
     def __post_init__(self):
         if self.environment.is_real_money:
@@ -159,6 +187,20 @@ class IBKRConfig:
         return self.environment is ExecutionEnvironment.PAPER
 
     @property
+    def order_port_conflict(self) -> Optional[str]:
+        """
+        M02 (QB-175): why orders may not use this port, or None. The port
+        designated for capture never carries orders; when capture and orders
+        are configured on the same port the designation is ambiguous and the
+        order path refuses.
+        """
+        if self.capture_port is not None and int(self.capture_port) == int(self.port):
+            return (f"port {self.port} is designated for read-only capture "
+                    f"({ENV_CAPTURE_PORT}); capture and orders on one port is ambiguous, "
+                    f"so no order is sent on it")
+        return None
+
+    @property
     def can_submit_orders(self) -> bool:
         """
         Both gates, and the environment. All three, every time.
@@ -181,7 +223,8 @@ class IBKRConfig:
             "broker_id": self.broker_id,
             "enabled": self.enabled,
             "environment": self.environment.value,
-            "account_id": self.account_id,
+            # M02 (QB-163): masked; this payload is printed and serialised.
+            "account_id": _mask(self.account_id),
             "gateway": f"{self.host}:{self.port}{self.base_path}",
             "verify_tls": self.verify_tls,
             "timeout_seconds": self.timeout_seconds,
@@ -217,15 +260,15 @@ class IBKRConfig:
             environment=environment,
             account_id=(os.environ.get(ENV_ACCOUNT_ID) or "").strip() or None,
             host=host,
-            port=int(_number(ENV_PORT, DEFAULT_PORT)),
+            port=_integer(ENV_PORT, DEFAULT_PORT),
             base_path=(os.environ.get(ENV_BASE_PATH) or DEFAULT_BASE_PATH).strip(),
             timeout_seconds=_number(ENV_TIMEOUT, 15.0),
             verify_tls=_flag(ENV_VERIFY_TLS, False),
             reconnect_enabled=_flag(ENV_RECONNECT, True),
-            max_retries=int(_number(ENV_MAX_RETRIES, 5)),
-            max_requests_per_minute=int(
-                _number(ENV_RATE_LIMIT, DEFAULT_RATE_LIMIT_PER_MINUTE)),
+            max_retries=_integer(ENV_MAX_RETRIES, 5),
+            max_requests_per_minute=_integer(ENV_RATE_LIMIT, DEFAULT_RATE_LIMIT_PER_MINUTE),
             ordering_enabled=_flag(ENV_ORDERING, False),
+            capture_port=(_integer(ENV_CAPTURE_PORT, 0) or None),
         )
         values.update(overrides)
         return cls(**values)

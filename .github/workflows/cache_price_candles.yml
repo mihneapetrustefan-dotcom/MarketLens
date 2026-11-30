@@ -44,33 +44,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          # Reincearca: 'gh release upload --clobber' dintr-un alt
-          # workflow sterge asset-ul vechi INAINTE sa incarce pe cel
-          # nou, deci exista o fereastra scurta (de obicei sub un
-          # minut) in care asset-ul nu exista deloc. O descarcare care
-          # nimereste exact acea fereastra primeste "no assets to
-          # download" si esueaza imediat, desi nu e o eroare reala —
-          # doar o coliziune de timing intre doua workflow-uri care
-          # ruleaza acum in paralel (fiecare in propriul grup de
-          # concurenta). 5 incercari la 15s acopera confortabil golul.
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent in desfasurare) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -82,25 +64,34 @@ jobs:
 
       - name: Cache price candles
         env:
+          IN_LIMIT_INSTRUMENTS: ${{ github.event.inputs.limit_instruments }}
+          IN_SKIP_MINUTE: ${{ github.event.inputs.skip_minute }}
+          IN_DRY_RUN: ${{ github.event.inputs.dry_run }}
           POLYGON_API_KEY: ${{ secrets.POLYGON_API_KEY }}
         run: |
-          ARGS=""
+          ARGS=()
           # GitHub reaplica valoarea 'default' din YAML cand campul e
           # lasat gol in formular (nu trimite un sir gol) — deci "gol
           # = fara limita" nu poate functiona niciodata prin interfata
           # web. 0 este sentinela explicita pentru "fara limita".
-          if [ "${{ github.event.inputs.limit_instruments }}" != "0" ]; then
-            ARGS="$ARGS --limit-instruments ${{ github.event.inputs.limit_instruments }}"
+          if [ "${IN_LIMIT_INSTRUMENTS}" != "0" ]; then
+            ARGS+=(--limit-instruments "${IN_LIMIT_INSTRUMENTS}")
           fi
-          if [ "${{ github.event.inputs.skip_minute }}" = "true" ]; then
-            ARGS="$ARGS --skip-minute"
+          if [ "${IN_SKIP_MINUTE}" = "true" ]; then
+            ARGS+=(--skip-minute)
           fi
-          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
-            ARGS="$ARGS --dry-run"
+          if [ "${IN_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
           fi
-          python scripts/cache_price_candles.py $ARGS
+          python scripts/cache_price_candles.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
 
-      - name: Upload updated database to release
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"

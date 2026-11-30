@@ -258,6 +258,28 @@ def order_view_from_ibkr(payload: Dict[str, Any],
 # Executions and fills
 # ============================================================
 
+def fallback_fill_id(payload: Dict[str, Any]) -> str:
+    """
+    M03 (QB-195): a DETERMINISTIC fill id for an execution report that
+    carries no execution id. It used to be `ibkr-fill-<orderId>` for every
+    such report, so each partial fill of one order overwrote the previous
+    one. The id now digests what identifies the execution (order id, trade
+    time, size, price, side, contract, venue, any sequence number) and NOT
+    the commission fields, which IBKR may send in a later report: the same
+    execution reported twice gets the same id, two different partial fills
+    get two ids. (Two partials identical in every one of these fields remain
+    indistinguishable without an execution id: documented residual.)
+    """
+    import hashlib
+    import json as _json_module
+    identifying = {key: payload.get(key) for key in (
+        "orderId", "trade_time_r", "trade_time", "size", "price", "side", "conid",
+        "exchange", "sequence", "order_ref")}
+    canonical = _json_module.dumps(identifying, sort_keys=True, default=str)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    return f"ibkr-fill-{payload.get('orderId', '')}-{digest}"
+
+
 def fill_from_execution(payload: Dict[str, Any], order: ExecutionOrder,
                         instrument_id: Optional[str] = None) -> ExecutionFill:
     """
@@ -280,7 +302,7 @@ def fill_from_execution(payload: Dict[str, Any], order: ExecutionOrder,
     execution_id = str(payload.get("execution_id")
                        or payload.get("execid") or "")
     return ExecutionFill(
-        fill_id=execution_id or f"ibkr-fill-{payload.get('orderId', '')}",
+        fill_id=execution_id or fallback_fill_id(payload),
         order_id=order.order_id,
         broker_id=order.broker_id,
         account_id=order.account_id,
@@ -419,8 +441,10 @@ FIELD_LAST = "31"
 FIELD_BID = "84"
 FIELD_ASK = "86"
 FIELD_VOLUME = "88"
+#: M02 (QB-173): IBKR's realtime/delayed marker; requested with every snapshot.
+FIELD_MARKET_DATA_STATUS = "6509"
 SNAPSHOT_FIELDS: Tuple[str, ...] = (FIELD_LAST, FIELD_BID, FIELD_ASK,
-                                    FIELD_VOLUME)
+                                    FIELD_VOLUME, FIELD_MARKET_DATA_STATUS)
 
 
 def quote_from_ibkr(payload: Dict[str, Any],

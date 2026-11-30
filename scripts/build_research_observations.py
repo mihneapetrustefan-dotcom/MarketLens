@@ -97,7 +97,12 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.research_schema import initialize_research_schema
+from src.data_access.connection import open_pipeline_db
+from src.research.revisions import (
+    feature_rows, log_feature_revisions, log_label_revisions, new_run_id, stage6_owned_labels,
+)
 from src.domain.impact_models import DEFAULT_WINDOWS
 from src.domain.research_models import (
     DatasetVersion, FeatureNamespace, FeatureValue, LabelValue,
@@ -106,7 +111,11 @@ from src.domain.research_models import (
 )
 from src.impact.engine import EventStudyEngine
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
+
+#: The `research_features.source` of every row this stage writes, and the
+#: only rows (with same-named ones) it may replace. compute_features owns
+#: "phase8_feature_engine"; the two stages share the table, not the rows.
+FEATURE_SOURCE = "phase6_event_study"
 DATASET_VERSION = DatasetVersion(version="v1")
 
 _WINDOW_BY_NAME = {w.name: w for w in DEFAULT_WINDOWS}
@@ -168,7 +177,7 @@ def build_observation(conn: sqlite3.Connection, engine: EventStudyEngine,
         snapshot.add(FeatureValue(
             name=name, namespace=namespace, value=value,
             as_of=(cutoff if as_of is None else as_of),
-            source="phase6_event_study", is_contemporaneous_event_attribute=contemporaneous,
+            source=FEATURE_SOURCE, is_contemporaneous_event_attribute=contemporaneous,
         ))
 
     add_feature("event_type", FeatureNamespace.EVENT, e_type, contemporaneous=True)
@@ -252,7 +261,12 @@ def build_observation(conn: sqlite3.Connection, engine: EventStudyEngine,
     )
 
 
-def persist(conn: sqlite3.Connection, obs: ResearchObservation) -> None:
+#: Writer name recorded on revision rows (M03).
+REVISION_WRITER = "build_research_observations"
+
+
+def persist(conn: sqlite3.Connection, obs: ResearchObservation, run_id: Optional[str] = None) -> None:
+    run_id = run_id or new_run_id(REVISION_WRITER)
     conn.execute("""
         INSERT OR REPLACE INTO research_observations (
             observation_id, event_id, instrument_id, benchmark_id, event_type,
@@ -269,8 +283,32 @@ def persist(conn: sqlite3.Connection, obs: ResearchObservation) -> None:
         obs.dataset_version, obs.label_version, obs.feature_version,
     ))
 
-    conn.execute("DELETE FROM research_features WHERE observation_id = ?", (obs.observation_id,))
-    for feature in (obs.information.features.values() if obs.information else []):
+    # Replace ONLY this stage's own rows. This used to delete every feature
+    # of the observation, whatever stage had written it: the feature-store
+    # rows of compute_features (the next pipeline stage) and any remediation
+    # rows were wiped on every run and existed again only if that later
+    # stage then succeeded. A failed stage 7 therefore left the table gutted
+    # for training, and the database was still published.
+    #
+    # "Own rows" = rows carrying this stage's source, plus any row under a
+    # feature NAME this stage is about to write (the primary key is
+    # (observation_id, qualified_name); a same-named row from an older
+    # source label is superseded, exactly as before). Everything else stays.
+    own_features = list(obs.information.features.values()) if obs.information else []
+    # M03 (QB-191, owner decision Q-M03-2): snapshot the rows about to be
+    # replaced; a changed or removed value is appended to
+    # research_feature_revisions after the write (the old value stays
+    # retrievable). The table key is unchanged.
+    features_before = feature_rows(conn, obs.observation_id,
+                                   names=[f.qualified_name for f in own_features],
+                                   source=FEATURE_SOURCE)
+    conn.execute("DELETE FROM research_features WHERE observation_id = ? AND source = ?",
+                 (obs.observation_id, FEATURE_SOURCE))
+    if own_features:
+        names = [feature.qualified_name for feature in own_features]
+        conn.execute(f"DELETE FROM research_features WHERE observation_id = ? "
+                     f"AND qualified_name IN ({','.join('?' * len(names))})", (obs.observation_id, *names))
+    for feature in own_features:
         conn.execute("""
             INSERT INTO research_features
             (observation_id, qualified_name, namespace, value_json, as_of, source,
@@ -280,14 +318,29 @@ def persist(conn: sqlite3.Connection, obs: ResearchObservation) -> None:
               json.dumps(feature.value), _iso(feature.as_of), feature.source,
               feature.calculation, feature.feature_version, int(feature.is_contemporaneous_event_attribute)))
 
-    conn.execute("DELETE FROM research_labels WHERE observation_id = ?", (obs.observation_id,))
-    for label in (obs.outcomes.labels.values() if obs.outcomes else []):
+    log_feature_revisions(conn, obs.observation_id, features_before,
+                          writer=REVISION_WRITER, run_id=run_id)
+
+    # M03 (QB-192, `research-labels-own-source-v1`): this stage deletes ONLY
+    # its own labels -- the names it writes now, plus its own earlier
+    # `{window}.{metric}` v1 labels it no longer produces. It used to delete
+    # EVERY label of the observation, including other writers' rows (e.g. the
+    # `.anchor-v2` labels). Every changed or removed own label is appended to
+    # research_label_revisions; nothing is replaced silently.
+    labels_now = list(obs.outcomes.labels.values()) if obs.outcomes else []
+    labels_before = stage6_owned_labels(conn, obs.observation_id, [l.name for l in labels_now])
+    if labels_before:
+        owned = sorted(labels_before)
+        conn.execute(f"DELETE FROM research_labels WHERE observation_id = ? "
+                     f"AND name IN ({','.join('?' * len(owned))})", (obs.observation_id, *owned))
+    for label in labels_now:
         conn.execute("""
             INSERT INTO research_labels
             (observation_id, name, value_json, measured_at, window_name, label_version, calculation)
             VALUES (?,?,?,?,?,?,?)
         """, (obs.observation_id, label.name, json.dumps(label.value), _iso(label.measured_at),
               label.window_name, label.label_version, label.calculation))
+    log_label_revisions(conn, obs.observation_id, labels_before, writer=REVISION_WRITER, run_id=run_id)
 
 
 def _iso(value) -> Optional[str]:
@@ -296,7 +349,7 @@ def _iso(value) -> Optional[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--limit", type=int, default=None,
                         help="Max studies to convert, newest first.")
     parser.add_argument("--apply", action="store_true",
@@ -307,7 +360,9 @@ def main() -> int:
         print(f"EROARE: baza nu exista: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    # M03 (QB-189): shared helper over M02's resolve_db (same dry-run semantics).
+    conn = open_pipeline_db(args.db, apply=args.apply, allow_protected=allow_from_args(args),
+                            scratch=True)
     initialize_research_schema(conn)
 
     sql = """
@@ -343,11 +398,18 @@ def main() -> int:
         conn.close()
         return 0
 
+    run_id = new_run_id(REVISION_WRITER)
     for obs in observations:
-        persist(conn, obs)
+        persist(conn, obs, run_id=run_id)
     conn.commit()
+    revisions = {table: conn.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", (run_id,)).fetchone()[0]
+                 for table in ("research_feature_revisions", "research_label_revisions")
+                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                 (table,)).fetchone()}
     conn.close()
     print(f"SCRIS: {len(observations):,} observatii de cercetare")
+    if revisions:
+        print(f"Revizii inregistrate (M03): {revisions}")
     return 0
 
 

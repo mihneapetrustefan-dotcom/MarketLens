@@ -126,6 +126,73 @@ def compute_confidence(model_confidence: Optional[float],
     return round(base * quality * agreement_factor * sample_factor, 6)
 
 
+def directional_view(contribution: ModelContribution) -> Optional[float]:
+    """
+    A number whose SIGN is the direction a contribution argues for.
+
+    A regression model predicts a signed return, so its own value is the
+    view. A probabilistic model predicts P(up) in [0, 1]: every such value
+    is positive, so reading its sign called every classifier "up",
+    whatever it said. Its view is the distance from one half.
+    """
+    if contribution.is_abstention or contribution.predicted_value is None:
+        return None
+    if contribution.probability_up is not None:
+        return contribution.probability_up - 0.5
+    return contribution.predicted_value
+
+
+def current_predictions(predictions: List[Any],
+                        models: Optional[Dict[str, Dict[str, Any]]] = None,
+                        horizon_days: Optional[float] = None):
+    """
+    The predictions that are CURRENT opinions about one observation.
+
+    Every pipeline run trains a new model and scores with it, so one
+    observation accumulates a prediction from every refit of the same
+    specification. They used to be averaged together as if each were an
+    equivalent, current model: a model retired weeks ago weighed as much
+    as today's. Now, per model specification (`model_qualified_id`), only
+    the prediction of the MOST RECENTLY TRAINED model is kept (ties: the
+    latest prediction, then the highest id -- never row order).
+
+    A prediction from a model trained for a different HORIZON than the
+    strategy's is not an opinion about the strategy's question and is left
+    out (`horizon_days`, when both are known).
+
+    `models` maps trained_model_id -> {"trained_at", "label_name"}. Returns
+    (kept, counts) with counts of what was left out and why.
+    """
+    models = models or {}
+    counts = {"superseded_refit": 0, "other_horizon": 0}
+    wanted = f"d{int(horizon_days)}." if horizon_days else None
+    newest: Dict[str, Any] = {}
+    kept: List[Any] = []
+
+    def rank(prediction):
+        model = models.get(prediction.trained_model_id, {})
+        predicted = prediction.predicted_at.isoformat() if getattr(prediction, "predicted_at", None) else ""
+        return (model.get("trained_at") or "", predicted, prediction.prediction_id or "")
+
+    for prediction in predictions:
+        label = (models.get(prediction.trained_model_id, {}).get("label_name") or "")
+        if wanted and label and not label.startswith(wanted):
+            counts["other_horizon"] += 1
+            continue
+        key = prediction.model_qualified_id
+        if not key:
+            kept.append(prediction)             # cannot be shown to duplicate anything
+            continue
+        if key not in newest:
+            newest[key] = prediction
+        else:
+            counts["superseded_refit"] += 1
+            if rank(prediction) > rank(newest[key]):
+                newest[key] = prediction
+    kept.extend(newest[key] for key in sorted(newest))
+    return kept, counts
+
+
 def classify_agreement(contributions: List[ModelContribution]) -> AgreementState:
     """
     Derive the agreement state from contributing model directions
@@ -161,8 +228,10 @@ def classify_agreement(contributions: List[ModelContribution]) -> AgreementState
     if len(distinct_specifications) < 2:
         return AgreementState.INSUFFICIENT_EVIDENCE
 
-    positive = sum(1 for c in usable if c.predicted_value > 0)
-    negative = sum(1 for c in usable if c.predicted_value < 0)
+    # Direction by `directional_view`, not by the raw value: a probability
+    # of 0.3 is a view that the price falls, and it used to count as "up".
+    positive = sum(1 for c in usable if directional_view(c) > 0)
+    negative = sum(1 for c in usable if directional_view(c) < 0)
     if positive == 0 or negative == 0:
         return AgreementState.AGREEMENT
     minority = min(positive, negative)
@@ -304,31 +373,41 @@ class MLDirectionalStrategy(SignalStrategy):
         usable = [c for c in contributions if not c.is_abstention and c.predicted_value is not None]
         agreement = classify_agreement(contributions)
 
-        if usable:
-            #: Equal-weighted mean across contributing models. Spec §9
-            #: forbids blind averaging as the FINAL word, which is why
-            #: the disagreement is separately recorded in
-            #: agreement_state and penalises confidence — the mean is
-            #: the point estimate, not the whole story.
-            combined = sum(c.predicted_value for c in usable) / len(usable)
-            model_confidences = [c.confidence for c in usable if c.confidence is not None]
-            mean_confidence = (sum(model_confidences) / len(model_confidences)
-                               if model_confidences else None)
-        else:
-            combined = None
-            mean_confidence = None
+        #: ONLY RETURN FORECASTS ENTER THE EXPECTED RETURN. A probabilistic
+        #: contribution's value is P(up); averaging it with signed returns
+        #: (0.55 and +0.01 "average" to an expected return of 28%) mixed
+        #: two units into one number. Probabilistic models still vote on
+        #: direction and agreement, through `directional_view`.
+        returns = [c for c in usable if c.probability_up is None]
+        #: Equal-weighted mean across contributing models. The spec forbids
+        #: blind averaging as the FINAL word, which is why the disagreement
+        #: is separately recorded in agreement_state and penalises
+        #: confidence: the mean is the point estimate, not the whole story.
+        combined = (sum(c.predicted_value for c in returns) / len(returns)) if returns else None
+        model_confidences = [c.confidence for c in usable if c.confidence is not None]
+        mean_confidence = (sum(model_confidences) / len(model_confidences)
+                           if model_confidences else None)
 
-        direction = direction_from_value(combined, neutral_band)
+        if combined is None and usable:
+            # Classifiers only: a direction, and no expected return to claim.
+            views = [directional_view(c) for c in usable]
+            direction = direction_from_value(sum(views) / len(views), 0.0)
+        else:
+            direction = direction_from_value(combined, neutral_band)
         strength = normalize_strength(combined, scale)
         confidence = compute_confidence(
             mean_confidence, context.context.data_quality_level,
             agreement, context.small_sample_evidence)
 
         explanation = SignalExplanation()
-        explanation.summary = (
-            f"{direction.value} from {len(usable)} model prediction(s) "
-            f"with mean expected return {combined:.4f}" if combined is not None
-            else "no usable model prediction at this information state")
+        if combined is not None:
+            explanation.summary = (f"{direction.value} from {len(usable)} model prediction(s) "
+                                   f"with mean expected return {combined:.4f}")
+        elif usable:
+            explanation.summary = (f"{direction.value} from {len(usable)} probabilistic model "
+                                   f"prediction(s); no return forecast, so no expected return")
+        else:
+            explanation.summary = "no usable model prediction at this information state"
         for c in usable:
             explanation.add_factor(
                 f"{c.model_qualified_id} predicted {c.predicted_value:+.4f}")

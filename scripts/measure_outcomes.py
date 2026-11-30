@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.outcome_schema import initialize_outcome_schema
 from src.domain.outcome_models import (
     DEFAULT_HORIZONS, OUTCOME_METHOD_VERSION, SubjectKind,
@@ -58,7 +59,6 @@ from src.outcomes.analytics import (
 )
 from src.outcomes.pipeline import run, save
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -67,7 +67,7 @@ def line(title: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--horizons", default=",".join(DEFAULT_HORIZONS),
                         help="Comma-separated, e.g. '1h,1d,5d'. Units: "
                              "m, h, d. A daily horizon counts TRADING bars.")
@@ -83,11 +83,19 @@ def main() -> int:
     parser.add_argument("--rescore", action="store_true",
                         help="Re-measure rows that already hold a settled "
                              "result. PENDING rows are always revisited; this "
-                             "flag additionally rewrites AVAILABLE ones, which "
-                             "is a data correction and not routine.")
+                             "flag additionally RECOMPUTES settled ones. A "
+                             "settled row is never overwritten: a recomputation "
+                             "that differs is appended to "
+                             "outcome_measurement_revisions beside the original.")
+    parser.add_argument("--rescore-reason", default=None, metavar="TEXT",
+                        help="Why the recomputation was made (stored with every "
+                             "revision it produces).")
     parser.add_argument("--method-version", default=OUTCOME_METHOD_VERSION,
-                        help="Bump to record a methodology change as NEW rows "
-                             "beside the old ones rather than over them.")
+                        help="'v1' (default, unchanged) or 'v2' (point-in-time "
+                             "reference, exact session horizon, each forecast "
+                             "scored on its own horizon). A different version "
+                             "writes NEW rows beside the old ones, never over "
+                             "them.")
     parser.add_argument("--no-aggregates", action="store_true",
                         help="Skip the aggregation pass.")
     parser.add_argument("--apply", action="store_true",
@@ -102,7 +110,7 @@ def main() -> int:
     if args.predictions and not args.signals_only:
         kinds.append(SubjectKind.PREDICTION)
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_outcome_schema(conn)
 
     print("=" * 72)
@@ -152,11 +160,18 @@ def main() -> int:
         conn.close()
         return 0
 
-    written = save(conn, outcomes)
+    counts: dict = {}
+    written = save(conn, outcomes, rescore_reason=args.rescore_reason, report=counts)
     line("WRITTEN")
     print(f"  {written:,} measurement(s)")
-    print("  Identity is (subject_kind, subject_id, horizon, method_version),")
-    print("  so a second run over the same subjects replaces rather than adds.")
+    print("  Identity is (subject_kind, subject_id, horizon, method_version).")
+    print("  A settled measurement is immutable: it is never replaced.")
+    if args.rescore:
+        print(f"  recomputed and identical  {counts.get('confirmed', 0):,}")
+        print(f"  recomputed and DIFFERENT  {counts.get('revisions', 0):,}"
+              f"   -> outcome_measurement_revisions (originals unchanged)")
+    if report.forecasts_scored:
+        print(f"  forecasts scored          {report.forecasts_scored:,}")
 
     if not args.no_aggregates:
         started = time.time()

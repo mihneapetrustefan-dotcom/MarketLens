@@ -39,8 +39,8 @@ sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
 from dashboard import DashboardGenerator  # noqa: E402
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 DEFAULT_PAGE = os.path.join(REPO_ROOT, "docs", "index.html")
 WATCHLIST_PATH = os.path.join(REPO_ROOT, "watchlist.txt")
 
@@ -55,7 +55,7 @@ def _load_watchlist():
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--out", default=DEFAULT_PAGE)
     args = parser.parse_args()
 
@@ -63,7 +63,7 @@ def main() -> int:
         print(f"EROARE: baza nu exista: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=False, allow_protected=allow_from_args(args))
     generator = DashboardGenerator()
     page = generator.generate_report(conn=conn, watchlist=_load_watchlist())
     conn.close()

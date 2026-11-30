@@ -40,6 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive import flags as adaptive_flags                    # noqa: E402
 from src.adaptive.admission import AdmissionConfig                  # noqa: E402
 from src.adaptive.allocator import (                                # noqa: E402
@@ -58,7 +59,6 @@ from src.domain.allocation_models import (                          # noqa: E402
     AllocationCandidate, ExistingExposure, PortfolioCapitalState,
 )
 
-DEFAULT_DB = os.path.join(ROOT, "data", "marketlens.db")
 
 
 def build_candidates(selection, history, as_of, *, state, desirability, risk):
@@ -102,7 +102,7 @@ def main(argv=None) -> int:
     parser.add_argument("--equity", type=float, required=True)
     parser.add_argument("--cash", type=float, default=None,
                         help="defaults to equity when omitted")
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--parent", default=DEFAULT_ARTIFACT)
     parser.add_argument("--max-capacity", type=int, default=None)
     parser.add_argument("--pass-threshold", type=float, default=None)
@@ -117,6 +117,8 @@ def main(argv=None) -> int:
     parser.add_argument("--persist", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     raw = args.as_of if "T" in args.as_of else args.as_of + "T13:25:00+00:00"
     as_of = datetime.fromisoformat(raw)

@@ -50,24 +50,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent in desfasurare) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -78,16 +69,27 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Train and evaluate (dry run first, always logged)
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_LABEL: ${{ github.event.inputs.label }}
+          IN_TRAIN_FRACTION: ${{ github.event.inputs.train_fraction }}
+          IN_EMBARGO_DAYS: ${{ github.event.inputs.embargo_days }}
         run: |
-          ARGS="--label ${{ github.event.inputs.label }}"
-          ARGS="$ARGS --train-fraction ${{ github.event.inputs.train_fraction }}"
-          ARGS="$ARGS --embargo-days ${{ github.event.inputs.embargo_days }}"
+          ARGS=(--label "${IN_LABEL}")
+          ARGS+=(--train-fraction "${IN_TRAIN_FRACTION}")
+          ARGS+=(--embargo-days "${IN_EMBARGO_DAYS}")
           echo "=== DRY RUN ==="
-          python scripts/train_models.py $ARGS
+          python scripts/train_models.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
           echo "=== APPLY ==="
-          python scripts/train_models.py $ARGS --apply
+          python scripts/train_models.py "${ARGS[@]}" --apply --db data/marketlens.db --allow-protected-db
 
-      - name: Upload updated database to release
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"

@@ -134,8 +134,11 @@ class PaperRepository:
         if initial_capital is not None:
             account.initial_capital = initial_capital
         self.save_account(account)
+        # M03 (QB-196): one conflict policy for this audit table -- the same
+        # INSERT OR IGNORE `_save_controls` uses; a control action is never
+        # replaced.
         self.conn.execute("""
-            INSERT OR REPLACE INTO paper_control_actions
+            INSERT OR IGNORE INTO paper_control_actions
             (action_id, session_id, action, at, actor, reason,
              previous_value, new_value)
             VALUES (?,?,?,?,?,?,?,?)
@@ -204,6 +207,8 @@ class PaperRepository:
             constraint_set_version=raw.get("constraint_set_version", "v1"),
             sizing_strategy_id=raw.get("sizing_strategy_id", "fixed_fraction"),
             sizing_target_weight=raw.get("sizing_target_weight", 0.05),
+            # M02 (QB-142): a session stored before sizing v2 existed is v1.
+            sizing_version=raw.get("sizing_version", "v1"),
             cost_model_version=raw.get("cost_model_version", "cost-v1"),
             slippage_model_version=raw.get("slippage_model_version", "slip-v1"),
             execution_model_version=raw.get("execution_model_version", "paper-exec-v1"),

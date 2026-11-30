@@ -340,6 +340,17 @@ class BacktestConfiguration:
     constraint_set_version: str = "v1"
     sizing_strategy_id: str = "fixed_fraction"
     sizing_target_weight: float = 0.05
+    #: M02 (QB-142): the sizing version this run uses. v2 (signed SHORT weights)
+    #: for new runs; a stored configuration without the field is v1. In the
+    #: fingerprint only when it is not v1, so every v1 identity is unchanged
+    #: and a v2 run can never share an id with a v1 run.
+    sizing_version: str = "v2"
+    #: M03 (WP-3, QB-067): which bar a valuation reads. `valuation-v1` (the
+    #: default, unchanged) reads the latest bar STAMPED at or before the
+    #: anchor; `valuation-v2` (opt-in) the latest bar whose CLOSE was
+    #: knowable then (close_available_at). In the fingerprint only when not
+    #: v1, like sizing_version: v1 identities are unchanged.
+    valuation_version: str = "valuation-v1"
 
     execution: ExecutionAssumptions = field(default_factory=ExecutionAssumptions)
     costs: CostModel = field(default_factory=CostModel)
@@ -405,6 +416,10 @@ class BacktestConfiguration:
             str(self.exit_when_signal_expires),
             f"{self.risk_free_rate:.6f}", str(self.random_seed),
         ]
+        if self.sizing_version != "v1":
+            parts.append(f"sizing:{self.sizing_version}")
+        if getattr(self, "valuation_version", "valuation-v1") != "valuation-v1":
+            parts.append(f"valuation:{self.valuation_version}")
         return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:20]
 
 

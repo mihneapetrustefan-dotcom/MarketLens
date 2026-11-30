@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402  (M02)
 from src.backtest.calendar import MarketCalendar
 from src.data_access.market_data_schema import initialize_market_data_schema
 from src.execution.adapters.ibkr.config import IBKRConfig
@@ -61,7 +62,6 @@ from src.trading.session_runner import SessionRefused, SessionRunner
 from src.trading.stack import build_stack
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 
 def build_market_data(conn, args):
@@ -95,7 +95,7 @@ def build_market_data(conn, args):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--actor", default="session-runner")
     parser.add_argument("--session", default="sess-paper-loop-1",
                         help="loop session id to advance")
@@ -131,7 +131,9 @@ def main() -> int:
         print(f"ERROR: database does not exist: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    # M02 (QB-194, J1-16): a dry run works on an in-memory copy of the file
+    # opened read-only; only --apply-equivalent runs write the database.
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args), scratch=True)
     initialize_market_data_schema(conn)
     gateway, market_data = build_market_data(conn, args)
 

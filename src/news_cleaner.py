@@ -27,6 +27,60 @@ if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
 
 
+#: M03 (WP-3, QB-023): URL normalisation versions. v1 (the default,
+#: unchanged) strips tracking parameters and the fragment only. v2 (opt-in)
+#: also lower-cases scheme and host, treats http as https, drops a
+#: "www."/"m."/"amp." host prefix, a default port, a trailing slash, an AMP
+#: path suffix or AMP parameter, and sorts the remaining query parameters,
+#: so one story reached through two spellings has ONE url. Redirect URLs
+#: (Google News, feed proxies) cannot be resolved without the network and are
+#: left as they are. Switching a database that already holds v1 spellings
+#: stores a still-listed story once more under its v2 spelling: an owner
+#: decision (OG-1), which is why v2 is not the default.
+URL_NORMALIZATION_V1 = "url-normalization-v1"
+URL_NORMALIZATION_V2 = "url-normalization-v2"
+URL_NORMALIZATION_VERSIONS = (URL_NORMALIZATION_V1, URL_NORMALIZATION_V2)
+#: Host prefixes v2 drops (only when a registrable domain remains).
+URL_V2_HOST_PREFIXES = ("www.", "m.", "amp.")
+#: Parameters v2 drops in addition to the tracking set.
+URL_V2_EXTRA_PARAMS = frozenset({"src", "smid", "amp", "guccounter", "guce_referrer", "guce_referrer_sig"})
+
+
+def canonicalize_url_v2(url: str, tracking_params=frozenset()) -> str:
+    """`url-normalization-v2` (opt-in, QB-023). Never raises; "" stays ""."""
+    if not url:
+        return ""
+    text = url.strip()
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return text
+    if not parts.netloc or not parts.hostname:
+        return text
+    scheme = (parts.scheme or "https").lower()
+    if scheme == "http":
+        scheme = "https"
+    host = parts.hostname.lower()
+    for prefix in URL_V2_HOST_PREFIXES:
+        if host.startswith(prefix) and host.count(".") >= 2:
+            host = host[len(prefix):]
+            break
+    if ":" in host:
+        host = f"[{host}]"
+    if port and port not in (80, 443):
+        host = f"{host}:{port}"
+    path = parts.path or "/"
+    if path.lower().endswith("/amp") or path.lower().endswith("/amp/"):
+        path = path[: path.lower().rfind("/amp")]
+    path = path.rstrip("/") or "/"
+    params = sorted(
+        (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() not in tracking_params and key.lower() not in URL_V2_EXTRA_PARAMS
+        and not (key.lower() == "outputtype" and value.lower() == "amp"))
+    return urlunsplit((scheme, host, path, urlencode(params), ""))
+
+
 class NewsCleaner:
     """
     Cleans and validates standardized news article dictionaries.
@@ -51,6 +105,12 @@ class NewsCleaner:
     # Minimum number of words a cleaned title must have to count as a
     # real headline rather than empty/junk content.
     MIN_TITLE_WORDS = 3
+
+    def __init__(self, url_normalization: str = URL_NORMALIZATION_V1):
+        # M03 (QB-023): the URL rule is explicit; v1 stays the default.
+        if url_normalization not in URL_NORMALIZATION_VERSIONS:
+            raise ValueError(f"unknown url_normalization: {url_normalization!r}")
+        self.url_normalization = url_normalization
 
     def strip_html(self, text: str) -> str:
         """
@@ -112,6 +172,8 @@ class NewsCleaner:
         """
         if not url:
             return ""
+        if getattr(self, "url_normalization", URL_NORMALIZATION_V1) == URL_NORMALIZATION_V2:
+            return canonicalize_url_v2(url, self._TRACKING_PARAMS)
         parts = urlsplit(url)
         # parse_qsl preserves parameter order and handles repeated keys;
         # we drop anything matching our known tracking-param set.

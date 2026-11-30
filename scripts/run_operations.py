@@ -64,13 +64,14 @@ from src.execution.monitoring import (
 )
 from src.execution.orchestrator import BrokerRegistry, ExecutionOrchestrator
 from src.execution.outcomes import ExecutionJournal
-from src.execution.safety import ExecutionSafety
+from src.execution.order_guards import durable_gate_guard  # noqa: E402  (M02)
+from src.execution.safety_factory import build_execution_safety  # noqa: E402  (M02, QB-155)
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402
 from src.execution.session import (
     SessionAction, SessionConfiguration, SessionSummary, SessionTransitionError,
     new_session, standard_preflight,
 )
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 RULE = "-" * 72
 
 
@@ -137,9 +138,12 @@ def build(conn: sqlite3.Connection, args) -> Dict[str, Any]:
                        environment=ExecutionEnvironment.PAPER,
                        created_at=datetime.now(timezone.utc))])
 
-    safety = ExecutionSafety(actor=args.actor)
+    # M02 (QB-155): the durable gate set (mode PAPER, durable kill switch). This
+    # CLI places no order; the loss-limit gate is wired on the order paths.
+    safety = build_execution_safety(conn, actor=args.actor)
     orchestrator = ExecutionOrchestrator(registry, instruments, safety,
                                          actor=args.actor)
+    orchestrator.pre_submit_guards.append(durable_gate_guard(safety))
     execution_repo = ExecutionRepository(conn)
     governance_repo = GovernanceRepository(conn)
     governor = ExecutionGovernor()
@@ -677,7 +681,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--actor", default="operator")
     parser.add_argument("--account")
     parser.add_argument("--mock", action="store_true",
@@ -712,14 +716,17 @@ def main() -> int:
     parser.add_argument("--capital-limit", type=float)
     parser.add_argument("--daily-loss-limit", type=float)
     parser.add_argument("--reason", default="")
-    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="the database file is opened mode=ro and copied to memory; "
+                             "nothing is written to it (M02, QB-157/QB-194)")
     args = parser.parse_args()
 
     if not os.path.exists(args.db):
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args),
+                      scratch=True)
     initialize_execution_schema(conn)
     initialize_governance_schema(conn)
 

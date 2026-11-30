@@ -124,6 +124,8 @@ def main() -> int:
     args = parser.parse_args()
 
     rng = np.random.default_rng(SEED)
+    from src.safety.protected_paths import guard_path   # M02 (QB-194)
+    guard_path(args.db, purpose="open the database")
     conn = sqlite3.connect(args.db)
     ids, cutoffs, features, targets = load(conn)
     names = sorted(features)

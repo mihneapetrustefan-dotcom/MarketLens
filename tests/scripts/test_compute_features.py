@@ -30,6 +30,10 @@ from src.data_access.price_cache_schema import initialize_price_cache_schema
 from src.data_access.research_schema import initialize_research_schema
 from src.news_database import NewsDatabase
 
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from src.marketdata.candle_availability import availability  # noqa: E402
+
 ANCHOR = datetime(2026, 8, 15, 14, 0, tzinfo=timezone.utc)
 
 
@@ -48,15 +52,24 @@ def seed(path, candle_days=120, with_articles=True):
     conn.execute("INSERT OR IGNORE INTO securities (security_id, company_id, instrument_type) "
                  "VALUES ('nvidia-common','nvidia','common_stock')")
     conn.execute("INSERT OR IGNORE INTO instruments (instrument_id, security_id, exchange_id, ticker, asset_class) "
-                 "VALUES ('inst-nvda','nvidia-common','US_AND_INTL','NVDA','stock')")
+                 "VALUES ('us_and_intl-nvda','nvidia-common','US_AND_INTL','NVDA','stock')")
 
-    for i in range(-candle_days, 11):
-        ts = (ANCHOR + timedelta(days=i)).replace(hour=20, minute=0)
+    # REALISTIC DAILY BARS (2026-11-12): stamped at New York midnight of NYSE
+    # sessions, exactly as the price cache stores them. The feature stage now
+    # applies the TD-29 availability rule (pit-availability-v1); the previous
+    # fixture stamped a bar at 20:00 UTC on every calendar day, weekends
+    # included, for an instrument id with no venue -- not candles that rule
+    # can date, so nothing was knowable from them.
+    for i in range(-int(candle_days * 1.6), 11):
+        day = (ANCHOR + timedelta(days=i)).date()
+        ts = datetime(day.year, day.month, day.day, tzinfo=ZoneInfo("America/New_York")).astimezone(timezone.utc)
+        if not availability('us_and_intl-nvda', '1d', ts).resolved:
+            continue                                  # weekend or exchange holiday: no session, no bar
         price = 100.0 + i * 0.15 + (i % 7) * 0.4
         conn.execute("""INSERT INTO price_candle_cache
             (instrument_id, interval, timestamp, open, high, low, close, adjusted_close, volume, source, fetched_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-            ('inst-nvda', '1d', ts.isoformat(), price, price + 1, price - 1, price, price,
+            ('us_and_intl-nvda', '1d', ts.isoformat(), price, price + 1, price - 1, price, price,
              1_000_000 + (i % 5) * 50_000, 'test', 'now'))
 
     for j, off in enumerate([-200, -90, -30, -3, 0]):
@@ -83,7 +96,7 @@ def seed(path, candle_days=120, with_articles=True):
     conn.execute("""INSERT INTO research_observations
         (observation_id, event_id, instrument_id, observation_created_at, information_cutoff,
          event_cluster_id, quality_level, dataset_version, event_type)
-        VALUES ('obs-1','ce-4','inst-nvda',?,?, 'inst-nvda','high','v1','acquisition')""",
+        VALUES ('obs-1','ce-4','us_and_intl-nvda',?,?, 'us_and_intl-nvda','high','v1','acquisition')""",
         (ANCHOR.isoformat(), ANCHOR.isoformat()))
     conn.commit()
     conn.close()
@@ -101,22 +114,22 @@ class TestLoaders(unittest.TestCase):
         os.remove(self.db_path)
 
     def test_candles_expose_price_attribute_for_feature_context(self):
-        candles = load_candles(self.conn, "inst-nvda")
+        candles = load_candles(self.conn, "us_and_intl-nvda")
         self.assertTrue(len(candles) > 0)
         self.assertIsInstance(candles[0], _FeatureCandle)
         self.assertIsNotNone(candles[0].price)
 
     def test_candles_are_sorted_oldest_first(self):
-        candles = load_candles(self.conn, "inst-nvda")
+        candles = load_candles(self.conn, "us_and_intl-nvda")
         timestamps = [c.timestamp for c in candles]
         self.assertEqual(timestamps, sorted(timestamps))
 
     def test_events_loaded_for_the_entity(self):
-        events = load_entity_events(self.conn, "inst-nvda")
+        events = load_entity_events(self.conn, "us_and_intl-nvda")
         self.assertEqual(len(events), 5)
 
     def test_articles_carry_extracted_sentiment_score(self):
-        articles = load_entity_articles(self.conn, "inst-nvda")
+        articles = load_entity_articles(self.conn, "us_and_intl-nvda")
         self.assertTrue(len(articles) > 0)
         self.assertIsNotNone(articles[0].sentiment_score)
 
@@ -127,7 +140,7 @@ class TestLoaders(unittest.TestCase):
         self.conn.execute("INSERT INTO article_entities (article_id, entity_type, entity_id) "
                           "VALUES ('bad','company','nvidia')")
         self.conn.commit()
-        articles = load_entity_articles(self.conn, "inst-nvda")  # must not raise
+        articles = load_entity_articles(self.conn, "us_and_intl-nvda")  # must not raise
         bad = [a for a in articles if a.sentiment_score is None]
         self.assertTrue(len(bad) >= 1)
 
@@ -142,8 +155,12 @@ class TestComputeEndToEnd(unittest.TestCase):
         os.remove(self.db_path)
 
     def _run(self, extra):
+        # M02 (QB-254): --archive-dir is required and must exist; an empty one
+        # reproduces the previous "no archive" behaviour explicitly.
+        archive_dir = tempfile.mkdtemp(prefix="archives_")
+        self.addCleanup(os.rmdir, archive_dir)
         argv = sys.argv
-        sys.argv = ["x", "--db", self.db_path] + extra
+        sys.argv = ["x", "--db", self.db_path, "--archive-dir", archive_dir] + extra
         try:
             return main()
         finally:

@@ -148,8 +148,19 @@ class TestFusionEndToEnd(unittest.TestCase):
 
     def test_dry_run_writes_nothing(self):
         self._run(populate_main, ["--apply"])
+        with open(self.db_path, "rb") as handle:
+            before = handle.read()
         self._run(main, [])
-        self.assertEqual(self._count("canonical_events"), 0)
+        # M02 (QB-194): the dry run works on an in-memory copy of a file opened
+        # read-only, so it no longer even creates the (empty) fusion schema.
+        with open(self.db_path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            present = conn.execute("SELECT 1 FROM sqlite_master WHERE name='canonical_events'").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(self._count("canonical_events") if present else 0, 0)
 
     def test_reports_are_never_deleted_by_fusion(self):
         self._run(populate_main, ["--apply"])

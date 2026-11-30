@@ -45,6 +45,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.memory_schema import initialize_memory_schema
 from src.domain.attribution_models import ATTRIBUTION_METHOD_VERSION
 from src.domain.memory_models import (
@@ -55,7 +56,6 @@ from src.memory import api, patterns as pattern_layer, retrieval
 from src.memory.experience import build_all as build_experiences
 from src.memory.experience import save as save_experiences
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -64,7 +64,7 @@ def line(title: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--memory-version", default=MEMORY_METHOD_VERSION,
                         help="Bump to record a change of meaning as NEW rows "
                              "beside the old ones.")
@@ -92,7 +92,7 @@ def main() -> int:
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_memory_schema(conn)
 
     # ---- read-only: memory as of a moment ---------------------------

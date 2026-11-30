@@ -47,14 +47,15 @@ import re
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from src.research import protected_ledger as L
+from src.safety.protected_paths import (add_db_arguments, RESEARCH_CATEGORIES, allow_from_args, guard_path,
+                                         resolve_db_path)
 
-DEFAULT_DB = os.path.join(ROOT, "data", "marketlens.db")
 D20_TEST_ID = "exp-d20-reversal-anchor-v2-protected"
 
 #: A RUNNING experiment older than this with no run row was abandoned
@@ -232,6 +233,289 @@ def research_writes_outside_scope(root: str = ROOT) -> List[str]:
 
 
 # ======================================================================
+# Canonical event referential integrity (TD-20 / T3)
+# ======================================================================
+#
+# WHY THIS CHECK DID NOT EXIST
+# ----------------------------
+# `canonical_event_id` is stored as a durable key by four consumers and
+# declared as a FOREIGN KEY by none: the fusion and research schemas
+# contain zero FOREIGN KEY clauses (TD-27). Nothing in the system could
+# therefore detect a reference to a canonical event that no longer
+# exists, and on the 2026-11-04 production snapshot 1,166 of 1,303
+# observations, 1,166 of 1,303 event studies and 421 of 545 signals
+# pointed at one. Three weeks of investigation missed it because the
+# signal was one LEFT JOIN away and nobody had written the join.
+#
+# WHAT IT DOES NOT DO
+# -------------------
+# It counts and classifies. It resolves nothing, infers no replacement
+# canonical event, and writes nothing. A dangling reference whose id
+# appears in a preserved snapshot is reported as a RECOVERY CANDIDATE,
+# never as recovered: actual recovery is T6 and is not authorized.
+
+#: The durable consumers of `canonical_events.canonical_event_id`.
+#: `signals.event_id` is nullable while the other two are NOT NULL, so
+#: NULL is counted separately rather than assumed impossible.
+CANONICAL_REFERENCES = (
+    ("research_observations", "event_id"),
+    ("event_studies", "event_id"),
+    ("signals", "event_id"),
+)
+
+#: How many dangling ids to print per relationship. Chosen small
+#: because the point is to give an investigator a starting row, not to
+#: dump 1,166 ids into a report.
+DANGLING_SAMPLE_SIZE = 5
+
+
+def _snapshot_canonical_ids(paths) -> Dict[str, set]:
+    """
+    Canonical ids held by each preserved snapshot, read-only.
+
+    A snapshot that cannot be opened, or has no `canonical_events`, is
+    reported as unreadable rather than silently treated as empty: an
+    unreadable snapshot is not evidence that an id is unrecoverable.
+    """
+    out: Dict[str, set] = {}
+    for path in paths or ():
+        try:
+            conn = sqlite3.connect(
+                "file:%s?mode=ro" % os.path.abspath(path).replace("\\", "/"),
+                uri=True)
+        except sqlite3.Error:
+            out[path] = None
+            continue
+        try:
+            if not _table_exists(conn, "canonical_events"):
+                out[path] = None
+                continue
+            out[path] = {row[0] for row in conn.execute(
+                "SELECT canonical_event_id FROM canonical_events")}
+        except sqlite3.Error:
+            out[path] = None
+        finally:
+            conn.close()
+    return out
+
+
+def _classify_dangling(conn: sqlite3.Connection, dangling_ids: List[str],
+                       snapshots: Dict[str, set]) -> Dict[str, Any]:
+    """
+    Sort dangling ids into the four states the design distinguishes.
+
+    The classes are deliberately not mutually exclusive except for
+    `no_evidence_found`: an id may both appear in a snapshot and carry
+    a lineage transition, and collapsing that would lose information.
+    """
+    with_transition, unresolved_identity, in_snapshot = [], [], []
+    ids = set(dangling_ids)
+
+    # A recorded lineage transition. T2's tables exist but are empty by
+    # design, so this reads zero today; it is here so that once T4
+    # starts recording transitions, an audit distinguishes "renamed,
+    # and we know to what" from "simply gone".
+    if ids and _table_exists(conn, "canonical_event_aliases"):
+        for (old_id,) in conn.execute(
+                "SELECT DISTINCT old_canonical_event_id "
+                "FROM canonical_event_aliases"):
+            if old_id in ids:
+                with_transition.append(old_id)
+
+    # An identity row that explicitly says the identity is unresolved.
+    if ids and _table_exists(conn, "canonical_event_identity"):
+        for (identity_id,) in conn.execute(
+                "SELECT canonical_event_id FROM canonical_event_identity "
+                "WHERE resolution_state <> 'resolved'"):
+            if identity_id in ids:
+                unresolved_identity.append(identity_id)
+
+    # Present in a preserved snapshot. A CANDIDATE for recovery, which
+    # is not the same claim as recoverable, and nothing like recovered.
+    snapshot_hits: Dict[str, int] = {}
+    readable = {path: held for path, held in snapshots.items() if held is not None}
+    for path, held in readable.items():
+        matched = sorted(ids & held)
+        snapshot_hits[path] = len(matched)
+        in_snapshot.extend(matched)
+
+    assessed = bool(readable)
+    accounted = set(with_transition) | set(unresolved_identity) | set(in_snapshot)
+    return {
+        "with_recorded_lineage_transition": len(set(with_transition)),
+        "with_explicitly_unresolved_identity": len(set(unresolved_identity)),
+        # None, not 0: "not assessed" and "assessed, none found" are
+        # different facts and must not print the same way.
+        "recovery_candidates_in_snapshots":
+            len(set(in_snapshot)) if assessed else None,
+        "snapshots_assessed": sorted(readable),
+        "snapshots_unreadable": sorted(p for p, h in snapshots.items() if h is None),
+        "per_snapshot_matches": snapshot_hits if assessed else None,
+        "no_evidence_found": len(ids - accounted) if assessed else None,
+    }
+
+
+def canonical_reference_integrity(conn: sqlite3.Connection, *,
+                                  snapshot_paths=()) -> Dict[str, Any]:
+    """
+    Every stored reference to a canonical event, checked by anti-join.
+
+    Read-only. Reports per relationship: total rows, NULL references,
+    matched rows, dangling rows, dangling distinct ids, the dangling
+    percentage, and a deterministic sample.
+    """
+    snapshots = _snapshot_canonical_ids(snapshot_paths)
+    canonical_present = _table_exists(conn, "canonical_events")
+    relationships: Dict[str, Any] = {}
+
+    for table, column in CANONICAL_REFERENCES:
+        key = "%s.%s" % (table, column)
+        if not _table_exists(conn, table):
+            relationships[key] = {
+                "table_present": False, "canonical_events_present": canonical_present,
+                "note": "table absent from this database; nothing to check",
+            }
+            continue
+        if column not in _columns(conn, table):
+            relationships[key] = {
+                "table_present": True, "column_present": False,
+                "canonical_events_present": canonical_present,
+                "note": "column absent from this database; nothing to check",
+            }
+            continue
+
+        total = _scalar(conn, "SELECT COUNT(*) FROM %s" % table)
+        nulls = _scalar(conn, "SELECT COUNT(*) FROM %s WHERE %s IS NULL"
+                        % (table, column))
+        non_null = total - nulls
+
+        if not canonical_present:
+            # Without `canonical_events` every non-NULL reference is
+            # unresolvable, but calling that "dangling" would blame the
+            # data for a missing table. Reported as its own state.
+            relationships[key] = {
+                "table_present": True, "column_present": True,
+                "canonical_events_present": False,
+                "total_rows": total, "null_references": nulls,
+                "non_null_references": non_null,
+                "note": "canonical_events absent; integrity not assessable",
+            }
+            continue
+
+        # The anti-join. NULL is excluded explicitly: a NULL reference
+        # is an absent reference, not a broken one.
+        dangling_rows = _scalar(conn, """
+            SELECT COUNT(*) FROM %s r
+            LEFT JOIN canonical_events c ON c.canonical_event_id = r.%s
+            WHERE r.%s IS NOT NULL AND c.canonical_event_id IS NULL
+        """ % (table, column, column))
+        dangling_ids = [row[0] for row in conn.execute("""
+            SELECT DISTINCT r.%s FROM %s r
+            LEFT JOIN canonical_events c ON c.canonical_event_id = r.%s
+            WHERE r.%s IS NOT NULL AND c.canonical_event_id IS NULL
+            ORDER BY r.%s
+        """ % (column, table, column, column, column))]
+
+        relationships[key] = {
+            "table_present": True, "column_present": True,
+            "canonical_events_present": True,
+            "total_rows": total,
+            "null_references": nulls,
+            "non_null_references": non_null,
+            "matched_rows": non_null - dangling_rows,
+            "dangling_rows": dangling_rows,
+            "dangling_distinct_ids": len(dangling_ids),
+            "dangling_percent_of_non_null":
+                round(100.0 * dangling_rows / non_null, 2) if non_null else 0.0,
+            "dangling_percent_of_total":
+                round(100.0 * dangling_rows / total, 2) if total else 0.0,
+            # Lowest ids first, so two runs over one database print the
+            # same sample and a report is reproducible.
+            "dangling_sample": dangling_ids[:DANGLING_SAMPLE_SIZE],
+            "classification": _classify_dangling(conn, dangling_ids, snapshots),
+        }
+
+    assessable = [r for r in relationships.values() if r.get("canonical_events_present")
+                  and r.get("table_present") and r.get("column_present")]
+    return {
+        "canonical_events_present": canonical_present,
+        "canonical_event_count": _scalar(
+            conn, "SELECT COUNT(*) FROM canonical_events") if canonical_present else 0,
+        "relationships": relationships,
+        "total_dangling_rows": sum(r.get("dangling_rows", 0) for r in assessable),
+        "total_null_references": sum(r.get("null_references", 0) for r in assessable),
+        "relationships_assessed": len(assessable),
+        "relationships_skipped": len(relationships) - len(assessable),
+    }
+
+
+def dangling_reference_notice(canonical: Dict[str, Any]) -> str:
+    """
+    The clause appended to the summary line.
+
+    Without this, a database carrying 2,753 dangling references prints
+    "RESEARCH INTEGRITY: CLEAN", which is true of what the audit gates
+    on and badly misleading about the research record. The orphans stay
+    out of the exit code and inside the headline.
+    """
+    dangling = canonical.get("total_dangling_rows", 0)
+    if not dangling:
+        return ""
+    return ("  [+%d DANGLING canonical reference(s) across %d relationship(s)"
+            " -- reported, not gated; pass --fail-on-dangling-references to gate]"
+            % (dangling, sum(1 for r in canonical["relationships"].values()
+                             if r.get("dangling_rows"))))
+
+
+def print_canonical_references(canonical: Dict[str, Any]) -> None:
+    """The canonical-reference section, in the existing column layout."""
+    print("%-13s %-55s %s" % ("canonical", "canonical_events_present",
+                              canonical["canonical_events_present"]))
+    print("%-13s %-55s %s" % ("canonical", "canonical_event_count",
+                              canonical["canonical_event_count"]))
+    for key, entry in canonical["relationships"].items():
+        if not entry.get("table_present"):
+            print("%-13s %-55s %s" % ("canonical", "%s [SKIPPED]" % key,
+                                      entry["note"]))
+            continue
+        if not entry.get("column_present", True) or \
+                not entry.get("canonical_events_present"):
+            print("%-13s %-55s %s" % ("canonical", "%s [SKIPPED]" % key,
+                                      entry["note"]))
+            continue
+        print("%-13s %-55s %s" % ("canonical", "%s total_rows" % key,
+                                  entry["total_rows"]))
+        print("%-13s %-55s %s" % ("canonical", "%s matched_rows" % key,
+                                  entry["matched_rows"]))
+        print("%-13s %-55s %s" % ("canonical", "%s null_references" % key,
+                                  entry["null_references"]))
+        print("%-13s %-55s %s (%s%% of non-null)"
+              % ("canonical", "%s dangling_rows" % key, entry["dangling_rows"],
+                 entry["dangling_percent_of_non_null"]))
+        print("%-13s %-55s %s" % ("canonical", "%s dangling_distinct_ids" % key,
+                                  entry["dangling_distinct_ids"]))
+        if entry["dangling_sample"]:
+            print("%-13s %-55s %s" % ("canonical", "%s dangling_sample" % key,
+                                      ", ".join(entry["dangling_sample"])))
+        classification = entry["classification"]
+        print("%-13s %-55s %s" % ("canonical", "%s with_lineage_transition" % key,
+                                  classification["with_recorded_lineage_transition"]))
+        print("%-13s %-55s %s" % ("canonical", "%s explicitly_unresolved" % key,
+                                  classification["with_explicitly_unresolved_identity"]))
+        candidates = classification["recovery_candidates_in_snapshots"]
+        print("%-13s %-55s %s"
+              % ("canonical", "%s recovery_candidates_in_snapshots" % key,
+                 "NOT ASSESSED (no --snapshot given)" if candidates is None
+                 else candidates))
+        if classification["no_evidence_found"] is not None:
+            print("%-13s %-55s %s" % ("canonical", "%s no_evidence_found" % key,
+                                      classification["no_evidence_found"]))
+        for path in classification["snapshots_unreadable"]:
+            print("%-13s %-55s %s" % ("canonical", "%s snapshot_unreadable" % key,
+                                      path))
+
+
+# ======================================================================
 # The ledger
 # ======================================================================
 
@@ -275,11 +559,29 @@ def phase_checks(conn: sqlite3.Connection, now: datetime) -> Dict[str, int]:
 
 
 def audit(conn: sqlite3.Connection, *, now: datetime,
-          ledger_path: str = L.DEFAULT_LEDGER, root: str = ROOT) -> Dict[str, Any]:
-    """Every check on `conn`, which the caller guarantees is a copy."""
+          ledger_path: Optional[str] = None, root: str = ROOT,
+          snapshot_paths=(), fail_on_dangling_references: bool = False
+          ) -> Dict[str, Any]:
+    """
+    Every check on `conn`, which the caller guarantees is a copy.
+
+    `fail_on_dangling_references` is OFF by default, deliberately. The
+    1,166 + 1,166 + 421 dangling references on the 2026-11-04 snapshot
+    are known, recorded, and not fixable before T6; promoting them to
+    findings by default would turn this command permanently red and
+    change the exit code every existing caller relies on. They are
+    instead reported in their own section AND named in the summary
+    line, so a CLEAN verdict cannot be read as "no orphans". Pass the
+    flag to gate on them -- which is what T8 will want once recovery
+    has brought the count down to the explicitly unresolved remainder.
+    """
     # Phase checks first: the subsystem checks initialise their schemas
     # on the copy, and must not be what makes a check find a table.
     phase = phase_checks(conn, now)
+    # Canonical reference checks also run before the subsystem checks,
+    # for the same reason: they must observe the tables the audited
+    # database really has.
+    canonical = canonical_reference_integrity(conn, snapshot_paths=snapshot_paths)
     subsystems = subsystem_checks(conn)
     boundary = research_writes_outside_scope(root)
     ledger = ledger_state(ledger_path)
@@ -294,8 +596,14 @@ def audit(conn: sqlite3.Connection, *, now: datetime,
         findings.append(("ledger.chain", ledger["error"]))
     if ledger["d20_state"] != "NOT_CONSUMED":
         findings.append(("ledger.d20_state", ledger["d20_state"]))
+    if fail_on_dangling_references:
+        for key, entry in canonical["relationships"].items():
+            if entry.get("dangling_rows"):
+                findings.append(("canonical_references.%s" % key,
+                                 entry["dangling_rows"]))
 
     return {"subsystems": subsystems, "phase_25_9d": phase,
+            "canonical_references": canonical,
             "write_boundary_offenders": boundary, "ledger": ledger,
             "findings": findings, "clean": not findings}
 
@@ -381,7 +689,63 @@ def _defects() -> List[Tuple[str, Callable[[sqlite3.Connection], None]]]:
     ]
 
 
-def negative_controls(now: datetime, ledger_path: str = L.DEFAULT_LEDGER
+def _canonical_database() -> sqlite3.Connection:
+    """
+    A database with `canonical_events` and all three referencing tables,
+    for exercising the canonical-reference checks.
+
+    Built from the real schema initializers, so a schema change that
+    renames a column breaks the control rather than quietly making it
+    test nothing.
+    """
+    from src.data_access.fusion_schema import initialize_fusion_schema
+    from src.data_access.impact_schema import initialize_impact_schema
+    from src.data_access.research_schema import initialize_research_schema
+    from src.data_access.signal_schema import initialize_signal_schema
+    conn = sqlite3.connect(":memory:")
+    initialize_fusion_schema(conn)
+    initialize_impact_schema(conn)
+    initialize_research_schema(conn)
+    initialize_signal_schema(conn)
+    conn.execute("""
+        INSERT INTO canonical_events (canonical_event_id, event_type, category,
+            attributes_json, lifecycle_state, corroboration_state)
+        VALUES ('ce-live','earnings','corporate','{}','confirmed','single_source')
+    """)
+    return conn
+
+
+def _reference_row(conn: sqlite3.Connection, table: str, event_id, suffix: str
+                   ) -> None:
+    """One row in `table` pointing at `event_id` (which may be None)."""
+    if table == "research_observations":
+        conn.execute("""
+            INSERT INTO research_observations (observation_id, event_id,
+                instrument_id, observation_created_at, information_cutoff,
+                quality_level, dataset_version)
+            VALUES (?,?,?,?,?,?,?)
+        """, ("obs-%s" % suffix, event_id, "inst-1",
+              "2026-08-01T00:00:00+00:00", "2026-08-01T00:00:00+00:00",
+              "high", "v1"))
+    elif table == "event_studies":
+        conn.execute("""
+            INSERT INTO event_studies (study_id, event_id, instrument_id,
+                quality_level, computed_at)
+            VALUES (?,?,?,?,?)
+        """, ("st-%s" % suffix, event_id, "inst-1", "high",
+              "2026-08-01T00:00:00+00:00"))
+    elif table == "signals":
+        conn.execute("""
+            INSERT INTO signals (signal_id, signal_identity_hash, instrument_id,
+                signal_type, direction, status, agreement_state, event_id)
+            VALUES (?,?,?,?,?,?,?,?)
+        """, ("sig-%s" % suffix, "hash-%s" % suffix, "inst-1", "event_driven",
+              "long", "active", "single_model", event_id))
+    else:
+        raise ValueError(table)
+
+
+def negative_controls(now: datetime, ledger_path: Optional[str] = None
                       ) -> List[Dict[str, Any]]:
     """Every check silent on clean data, and firing on its own defect."""
     import shutil
@@ -434,6 +798,108 @@ def negative_controls(now: datetime, ledger_path: str = L.DEFAULT_LEDGER
     finally:
         shutil.rmtree(fake)
 
+    # The canonical-reference checks. Each relationship must see its own
+    # dangling reference and leave the other two at zero, or a single
+    # orphan anywhere would light up all three and locate nothing.
+    for table, column in CANONICAL_REFERENCES:
+        conn = _canonical_database()
+        _reference_row(conn, table, "ce-live", "ok")
+        _reference_row(conn, table, "ce-vanished", "bad")
+        conn.commit()
+        result = canonical_reference_integrity(conn)
+        mine = result["relationships"]["%s.%s" % (table, column)]
+        others = [key for key, entry in result["relationships"].items()
+                  if key != "%s.%s" % (table, column) and entry.get("dangling_rows")]
+        outcomes.append({
+            "control": "detects a dangling %s.%s" % (table, column),
+            "passed": (mine.get("dangling_rows") == 1
+                       and mine.get("dangling_distinct_ids") == 1
+                       and mine.get("matched_rows") == 1
+                       and mine.get("dangling_sample") == ["ce-vanished"]
+                       and not others),
+            "detail": {"mine": mine.get("dangling_rows"),
+                       "matched": mine.get("matched_rows"),
+                       "sample": mine.get("dangling_sample"),
+                       "others_firing": others},
+        })
+        conn.close()
+
+    # A NULL reference is an absent reference, not a broken one. Counting
+    # it as an orphan would inflate every report and send an investigator
+    # looking for an event that was never claimed to exist.
+    conn = _canonical_database()
+    _reference_row(conn, "signals", None, "null")
+    conn.commit()
+    nulls = canonical_reference_integrity(conn)["relationships"]["signals.event_id"]
+    outcomes.append({
+        "control": "counts a NULL reference as NULL, not as dangling",
+        "passed": nulls.get("null_references") == 1
+                  and nulls.get("dangling_rows") == 0,
+        "detail": {"null_references": nulls.get("null_references"),
+                   "dangling_rows": nulls.get("dangling_rows")},
+    })
+    conn.close()
+
+    # A clean canonical database must read zero, or the check is simply
+    # reporting the row count under another name.
+    conn = _canonical_database()
+    for table, _column in CANONICAL_REFERENCES:
+        _reference_row(conn, table, "ce-live", "ok")
+    conn.commit()
+    clean_canonical = canonical_reference_integrity(conn)
+    outcomes.append({
+        "control": "valid canonical references read zero dangling",
+        "passed": clean_canonical["total_dangling_rows"] == 0
+                  and clean_canonical["relationships_assessed"] == 3,
+        "detail": {"total_dangling": clean_canonical["total_dangling_rows"],
+                   "assessed": clean_canonical["relationships_assessed"]},
+    })
+    conn.close()
+
+    # A snapshot match must be reported as a CANDIDATE and must not make
+    # the dangling count go down: nothing has been recovered.
+    folder = tempfile.mkdtemp()
+    try:
+        snapshot_path = os.path.join(folder, "snapshot.db")
+        snapshot = _canonical_database()
+        snapshot.execute("""
+            INSERT INTO canonical_events (canonical_event_id, event_type, category,
+                attributes_json, lifecycle_state, corroboration_state)
+            VALUES ('ce-vanished','earnings','corporate','{}','confirmed','single_source')
+        """)
+        snapshot.commit()
+        disk = sqlite3.connect(snapshot_path)
+        snapshot.backup(disk)
+        disk.close()
+        snapshot.close()
+
+        conn = _canonical_database()
+        _reference_row(conn, "signals", "ce-vanished", "bad")
+        conn.commit()
+        with_snapshot = canonical_reference_integrity(
+            conn, snapshot_paths=[snapshot_path])["relationships"]["signals.event_id"]
+        classification = with_snapshot["classification"]
+        outcomes.append({
+            "control": "a snapshot match is a recovery candidate, still dangling",
+            "passed": (with_snapshot["dangling_rows"] == 1
+                       and classification["recovery_candidates_in_snapshots"] == 1
+                       and classification["no_evidence_found"] == 0),
+            "detail": classification,
+        })
+        # Without a snapshot the same database must say NOT ASSESSED
+        # rather than zero: "we did not look" is not "we found none".
+        without = canonical_reference_integrity(
+            conn)["relationships"]["signals.event_id"]["classification"]
+        outcomes.append({
+            "control": "no snapshot given reports not-assessed, not zero",
+            "passed": without["recovery_candidates_in_snapshots"] is None
+                      and without["no_evidence_found"] is None,
+            "detail": without,
+        })
+        conn.close()
+    finally:
+        shutil.rmtree(folder)
+
     # The ledger checks must see a tampered chain and a consumed test.
     fake = tempfile.mkdtemp()
     try:
@@ -462,15 +928,34 @@ def negative_controls(now: datetime, ledger_path: str = L.DEFAULT_LEDGER
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--db", default=DEFAULT_DB)
-    parser.add_argument("--ledger", default=L.DEFAULT_LEDGER)
+    add_db_arguments(parser, required=False,
+                     help_text="database to audit (required unless --negative-controls); no default")
+    parser.add_argument("--ledger", default=None,
+                        help="protected-test ledger to check (required, no default: M02, "
+                             "QB-202); always refused under MARKETLENS_TEST_HERMETIC=1")
     parser.add_argument("--negative-controls", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--snapshot", action="append", default=[], metavar="PATH",
+        help="A preserved historical database to check dangling canonical ids "
+             "against. Repeatable. Opened READ-ONLY. A match marks the id a "
+             "RECOVERY CANDIDATE -- not recovered, and not recoverable.")
+    parser.add_argument(
+        "--fail-on-dangling-references", action="store_true",
+        help="Promote dangling canonical references to findings, so the exit "
+             "code reflects them. Off by default: the known historical "
+             "orphans are not fixable before T6 and would make this command "
+             "permanently red.")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc)
 
+    if not args.ledger:
+        parser.error("--ledger is required (no default path: M02, QB-202)")
+    ledger_path = guard_path(args.ledger, allow_protected=["ledger"],
+                             purpose="read the protected-test ledger")
+
     if args.negative_controls:
-        outcomes = negative_controls(now, args.ledger)
+        outcomes = negative_controls(now, ledger_path)
         for item in outcomes:
             print("%-4s %s" % ("PASS" if item["passed"] else "FAIL", item["control"]))
         failed = [o for o in outcomes if not o["passed"]]
@@ -478,7 +963,13 @@ def main(argv=None) -> int:
                                                     len(outcomes)))
         return 2 if failed else 0
 
-    report = audit(open_copy(args.db), now=now, ledger_path=args.ledger)
+    allow = allow_from_args(args, RESEARCH_CATEGORIES)
+    db_path = resolve_db_path(args.db, apply=False, allow_protected=allow)
+    snapshots = [guard_path(p, allow_protected=allow, purpose="open the snapshot")
+                 for p in args.snapshot]
+    report = audit(open_copy(db_path), now=now, ledger_path=ledger_path,
+                   snapshot_paths=snapshots,
+                   fail_on_dangling_references=args.fail_on_dangling_references)
     if args.json:
         print(json.dumps(report, indent=2, default=str))
     else:
@@ -487,12 +978,15 @@ def main(argv=None) -> int:
                 print("%-13s %-55s %s" % (group, key, value))
         for key, value in report["phase_25_9d"].items():
             print("%-13s %-55s %s" % ("phase_25_9d", key, value))
+        print_canonical_references(report["canonical_references"])
         print("%-13s %-55s %s" % ("boundary", "research_writes_outside_scope",
                                   len(report["write_boundary_offenders"])))
         print("%-13s %-55s %s" % ("ledger", "chain_intact", report["ledger"]["intact"]))
         print("%-13s %-55s %s" % ("ledger", "d20_state", report["ledger"]["d20_state"]))
-        print("RESEARCH INTEGRITY: %s" % ("CLEAN" if report["clean"] else
-                                          "%d FINDING(S)" % len(report["findings"])))
+        print("RESEARCH INTEGRITY: %s%s"
+              % ("CLEAN" if report["clean"] else
+                 "%d FINDING(S)" % len(report["findings"]),
+                 dangling_reference_notice(report["canonical_references"])))
     return 0 if report["clean"] else 1
 
 

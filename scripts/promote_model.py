@@ -36,6 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.model_promotion_schema import (
     initialize_model_promotion_schema,
 )
@@ -43,7 +44,6 @@ from src.data_access.model_schema import initialize_model_schema
 from src.modeling.promotion import PromotionRefused, demote, history, promote
 from src.modeling.selection import candidates
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -85,7 +85,7 @@ def show_candidates(conn, label_name) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--label", default=None,
                         help="Restrict to models fitted against this label.")
     parser.add_argument("--list", action="store_true",
@@ -108,7 +108,7 @@ def main() -> int:
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_model_schema(conn)
     initialize_model_promotion_schema(conn)
 

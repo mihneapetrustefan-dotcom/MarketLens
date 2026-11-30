@@ -72,7 +72,6 @@ from src.domain.thesis_models import (                               # noqa: E40
     ExpectedHorizon, InvalidationZone, PositionDirection, TargetZone,
 )
 
-RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 
 UTC = timezone.utc
 ENTRY_AT = datetime(2026, 9, 26, 13, 30, tzinfo=UTC)
@@ -410,7 +409,10 @@ def main() -> int:
                         choices=sorted(SCENARIOS) + ["all"], default="all")
     parser.add_argument("--real", action="store_true",
                         help="run over this repository's real canonical events")
-    parser.add_argument("--db", default=RESEARCH_DB)
+    # M02 (QB-194): no default; --real needs an explicit --db.
+    parser.add_argument("--db", default=None, help="database for --real (required with --real)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept a protected or historical database path (owner only)")
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--persist", action="store_true",
                         help="write assessments to --store (never the "
@@ -418,6 +420,11 @@ def main() -> int:
     parser.add_argument("--store", default=":memory:")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.real:
+        if not args.db:
+            parser.error("--real needs --db (no default database: M02, QB-194)")
+        from src.safety.protected_paths import allow_from_args, guard_path
+        guard_path(args.db, allow_protected=allow_from_args(args), purpose="open the database")
 
     flags = adaptive_flags.resolve()
     suppressed = suppression_reason(flags)

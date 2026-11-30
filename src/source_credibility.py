@@ -16,12 +16,19 @@ what proportion comes from official/major sources versus more
 specialized or unclassified ones — real, verifiable information about
 WHERE a story came from, not a verdict on whether it's true.
 
-CURRENT SCOPE: informational/transparency only. This is NOT wired into
-ConfidenceEngine or RecommendationEngine — it doesn't change any
-recommendation. That's a deliberate, separate decision to make later,
-not an oversight — folding source tier into the confidence formula
-would need its own careful calibration and testing, same as every
-other scoring change in this project.
+CURRENT SCOPE (corrected by M03, WP-3, QB-039): the legacy dashboard uses
+it for transparency, AND `get_source_tier` IS WIRED INTO EVENT CONFIDENCE:
+scripts/populate_events.py passes it as `source_tier`, and `source_quality`
+is 20% of every event's confidence (src/domain/event_models.py). It is not
+wired into the legacy ConfidenceEngine/RecommendationEngine.
+
+VERSIONING. The table below is `source-tiers-v1` and is FROZEN: any edit
+changes the report-content-v1 hash of every event whose source moves tier
+and resets its D8 first-seen clock (QB-031). Improvements live in
+`SOURCE_TIERS_V2` / `get_source_tier_v2` (`source-tiers-v2`, opt-in), which
+classify by the PUBLISHER when one is recorded (M03: Google News `<source>`,
+Finnhub / Alpha Vantage publisher fields) and normalise spelling variants.
+Promotion is an owner decision (OG-1 / TD-18).
 """
 
 from collections import Counter
@@ -113,6 +120,58 @@ def get_source_tier(source_name: Optional[str]) -> str:
     for prefix, tier in CHANNEL_TIERS:
         if source_name.startswith(prefix):
             return tier
+    return "unclassified"
+
+
+SOURCE_TIER_TABLE_V1 = "source-tiers-v1"
+SOURCE_TIER_TABLE_V2 = "source-tiers-v2"
+
+#: `source-tiers-v2` (opt-in): keyed by a NORMALISED publisher name
+#: (lower case, punctuation and a trailing "news"/"top stories" stripped),
+#: so "Reuters", "Reuters.com" and "REUTERS" are one publisher.
+SOURCE_TIERS_V2: Dict[str, str] = {
+    "sec": "official", "sec press releases": "official",
+    "federal reserve": "official", "federal reserve press releases": "official",
+    "european central bank": "official",
+    "reuters": "wire_and_major_press", "cnbc": "wire_and_major_press",
+    "bloomberg": "wire_and_major_press", "marketwatch": "wire_and_major_press",
+    "yahoo finance": "wire_and_major_press", "yahoo": "wire_and_major_press",
+    "the wall street journal": "wire_and_major_press", "wall street journal": "wire_and_major_press",
+    "financial times": "wire_and_major_press", "barron s": "wire_and_major_press",
+    "associated press": "wire_and_major_press", "ap": "wire_and_major_press",
+    "ziarul financiar": "wire_and_major_press", "profit ro": "wire_and_major_press",
+    "investing": "specialized_or_aggregator", "economedia": "specialized_or_aggregator",
+    "coindesk": "specialized_or_aggregator", "cointelegraph": "specialized_or_aggregator",
+    "decrypt": "specialized_or_aggregator", "seeking alpha": "specialized_or_aggregator",
+    "benzinga": "specialized_or_aggregator", "the motley fool": "specialized_or_aggregator",
+}
+
+
+def _normalize_publisher(name: str) -> str:
+    import re
+    lowered = re.sub(r"[^\w\s]", " ", (name or "").lower())
+    lowered = re.sub(r"\b(top stories|stock market news|news|press releases)\s*$", "", lowered.strip())
+    lowered = re.sub(r"\bcom\s*$", "", lowered.strip())
+    return " ".join(lowered.split())
+
+
+def get_source_tier_v2(source_name: Optional[str], publisher: Optional[str] = None) -> str:
+    """
+    `source-tiers-v2` (opt-in, M03 QB-039): the PUBLISHER, when recorded,
+    decides; otherwise the source name, normalised. An aggregator channel
+    without a publisher stays at the aggregator ceiling; anything unknown is
+    "unclassified" -- never guessed.
+    """
+    for name in (publisher, source_name):
+        if not name:
+            continue
+        tier = SOURCE_TIERS_V2.get(_normalize_publisher(name))
+        if tier:
+            return tier
+    if source_name:
+        for prefix, tier in CHANNEL_TIERS:
+            if source_name.startswith(prefix):
+                return tier
     return "unclassified"
 
 

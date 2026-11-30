@@ -74,24 +74,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -102,22 +93,33 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run backtest
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_NAME: ${{ inputs.name }}
+          IN_UNIVERSE_LIMIT: ${{ inputs.universe_limit }}
+          IN_COMMISSION_BPS: ${{ inputs.commission_bps }}
+          IN_SLIPPAGE_BPS: ${{ inputs.slippage_bps }}
+          IN_TIMING: ${{ inputs.timing }}
+          IN_SYNTHETIC_SIGNALS: ${{ inputs.synthetic_signals }}
+          IN_COST_SENSITIVITY: ${{ inputs.cost_sensitivity }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS="--name '${{ inputs.name }}'"
-          ARGS="$ARGS --universe-limit ${{ inputs.universe_limit }}"
-          ARGS="$ARGS --commission-bps ${{ inputs.commission_bps }}"
-          ARGS="$ARGS --slippage-bps ${{ inputs.slippage_bps }}"
-          ARGS="$ARGS --timing ${{ inputs.timing }}"
-          if [ "${{ inputs.synthetic_signals }}" = "true" ]; then
-            ARGS="$ARGS --synthetic-signals"
+          ARGS=(--name "${IN_NAME}")
+          ARGS+=(--universe-limit "${IN_UNIVERSE_LIMIT}")
+          ARGS+=(--commission-bps "${IN_COMMISSION_BPS}")
+          ARGS+=(--slippage-bps "${IN_SLIPPAGE_BPS}")
+          ARGS+=(--timing "${IN_TIMING}")
+          if [ "${IN_SYNTHETIC_SIGNALS}" = "true" ]; then
+            ARGS+=(--synthetic-signals)
           fi
-          if [ "${{ inputs.cost_sensitivity }}" = "true" ]; then
-            ARGS="$ARGS --cost-sensitivity"
+          if [ "${IN_COST_SENSITIVITY}" = "true" ]; then
+            ARGS+=(--cost-sensitivity)
           fi
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            ARGS="$ARGS --dry-run"
+          if [ "${IN_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
           fi
-          eval python scripts/run_backtest.py $ARGS
+          # M02 (QB-009): no eval; the arguments are an array of literal values.
+          python scripts/run_backtest.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
 
       # Deliberat FARA upload al bazei inapoi in release: publicarea
       # rezultatelor ramane o actiune explicita, nu un efect secundar

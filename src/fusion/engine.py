@@ -51,10 +51,17 @@ class FusionEngine:
         same_threshold: float = scoring.SAME_EVENT_THRESHOLD,
         possible_threshold: float = scoring.POSSIBLE_SAME_THRESHOLD,
         max_candidates: int = 50,
+        denial_markers_version: str = corr.DENIAL_MARKERS_V1,
     ):
         self.same_threshold = same_threshold
         self.possible_threshold = possible_threshold
         self.max_candidates = max_candidates
+        # M03 (QB-047): the denial recipe. v1 (the default) is unchanged.
+        # Under v2 the markers use word boundaries and a negation window AND
+        # a detected denial no longer forces a merge on a marginal score.
+        if denial_markers_version not in corr.DENIAL_MARKER_VERSIONS:
+            raise ValueError(f"unknown denial marker version {denial_markers_version!r}")
+        self.denial_markers_version = denial_markers_version
 
         self.index = BlockingIndex()
         self.canonical_events: Dict[str, CanonicalEvent] = {}
@@ -152,7 +159,8 @@ class FusionEngine:
         # Contradictions must be detected BEFORE the new values are
         # added, while the prior state is still intact.
         attribute_conflicts = corr.detect_attribute_contradictions(event, report, now)
-        denial = corr.detect_denial_contradiction(event, report, now)
+        denial = corr.detect_denial_contradiction(event, report, now,
+                                                  markers_version=self.denial_markers_version)
         new_contradictions = attribute_conflicts + ([denial] if denial else [])
         self.contradictions.extend(new_contradictions)
 
@@ -294,7 +302,8 @@ class FusionEngine:
             # CASE 4 forbids ("preserve BOTH the reported event and the
             # denial"). The attachment is recorded as a contradiction, never
             # as agreement, and the decision is still logged for review.
-            if corr.detect_denial(report) is not None:
+            if (self.denial_markers_version == corr.DENIAL_MARKERS_V1
+                    and corr.detect_denial(report) is not None):
                 event = self._merge_report_into_event(report, match)
                 decision.canonical_event_id = event.canonical_event_id
                 self._add_timeline(event.canonical_event_id, TimelineEntryType.FUSION_DECISION,

@@ -61,6 +61,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 #: every primary key, so a change writes new rows beside the old ones.
 MEMORY_METHOD_VERSION = "v1"
 
+#: M03 (WP-2, QB-123): the experience identity also includes the outcome and
+#: attribution method versions, so an experience built from outcome v2 never
+#: replaces the one built from v1; and an 'unknown' primary error whose
+#: attribution was made on a NOT-SETTLED outcome is INCOMPLETE. A new version
+#: beside v1 (opt-in: `build_memory.py --memory-version memory-v2`).
+MEMORY_METHOD_VERSION_V2 = "memory-v2"
+
 #: Bump when the decision-time CONTEXT captured changes shape (§9).
 #: Kept separate from the memory version because context definitions and
 #: aggregation rules change for different reasons and at different
@@ -335,16 +342,22 @@ class TradingExperience:
 
 
 def experience_id_for(subject_kind: str, subject_id: str, horizon: str,
-                      memory_version: str) -> str:
+                      memory_version: str, outcome_method_version: str = "",
+                      attribution_method_version: str = "") -> str:
     """
     A deterministic id (§54).
 
     Derived from the natural key rather than a UUID, so a rebuild
     produces the same ids and a re-run cannot duplicate an experience
     even if the identity check is bypassed.
+
+    M03 (QB-123): under `memory-v2` the outcome and attribution method
+    versions are part of the key. v1 ids are byte-identical to before.
     """
-    digest = hashlib.sha256("|".join([
-        subject_kind, subject_id, horizon, memory_version]).encode())
+    parts = [subject_kind, subject_id, horizon, memory_version]
+    if memory_version == MEMORY_METHOD_VERSION_V2:
+        parts += [outcome_method_version or "", attribution_method_version or ""]
+    digest = hashlib.sha256("|".join(parts).encode())
     return f"exp-{digest.hexdigest()[:24]}"
 
 

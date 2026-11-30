@@ -31,6 +31,12 @@ from src.marketdata.calendar import USEquityCalendar
 def build_capture_gateway(conn: sqlite3.Connection, *, mock: bool = False,
                           transport: Optional[Any] = None) -> Any:
     config = IBKRConfig.from_environment(enabled=True, ordering_enabled=False)
+    if config.capture_port is not None:
+        # M02 (QB-175): capture talks to its designated port only. On that
+        # port `order_port_conflict` holds, so even this gateway could not
+        # send an order if every other guard were removed.
+        import dataclasses
+        config = dataclasses.replace(config, port=config.capture_port)
     if transport is None:
         if mock:
             from src.execution.adapters.ibkr.mock_transport import MockIBKRTransport

@@ -57,6 +57,9 @@ from src.domain.broker_models import CanonicalOrderSide, CanonicalTimeInForce
 from src.domain.portfolio_models import (
     OrderIntent, RiskDecision, RiskDecisionState,
 )
+from src.execution.approval_binding import (
+    DEFAULT_APPROVAL_POLICY, ApprovalBindingRefused, ApprovalPolicy, bind_approval,
+)
 from src.execution.orchestrator import IntentRequest
 
 
@@ -166,7 +169,8 @@ def from_decision(decision: RiskDecision,
                   policy: str = "market",
                   data_is_stale: bool = False,
                   freshness_detail: str = "",
-                  require_lineage: bool = True) -> IntakeResult:
+                  require_lineage: bool = True,
+                  approval_policy: ApprovalPolicy = DEFAULT_APPROVAL_POLICY) -> IntakeResult:
     """
     Turn an approved risk decision and its intents into execution
     requests.
@@ -212,6 +216,9 @@ def from_decision(decision: RiskDecision,
         raise ValueError("now must be timezone-aware (UTC)")
 
     prices = prices or {}
+    # M02 (QB-137): a supplied map is authoritative. None means "no deltas
+    # were computed" (legacy callers); {} means "nothing is actionable".
+    quantities_supplied = quantities is not None
     quantities = quantities or {}
     predictions = predictions or {}
     model_versions = model_versions or {}
@@ -229,7 +236,32 @@ def from_decision(decision: RiskDecision,
         except ValueError as error:
             raise RiskNotApproved(str(error)) from error
 
+        # M02 (QB-138): an intent belongs to exactly one decision. An intent
+        # from decision X never rides on approved decision Y.
+        if intent.decision_id and intent.decision_id != decision.decision_id:
+            raise RiskNotApproved(
+                f"Intent {intent.intent_id} belongs to decision {intent.decision_id}, "
+                f"not to {decision.decision_id}; an approval binds only its own intents.")
+
+        _side(intent.side)   # an unparseable side raises, as it always has
+        if intent.valid_until is not None and now > intent.valid_until:
+            rejected.append(IntakeRejection(
+                intent_id=intent.intent_id, instrument_id=intent.instrument_id,
+                reason="intent_expired",
+                detail=f"the intent expired at {intent.valid_until.isoformat()}"))
+            continue
+
         quantity = quantities.get(intent.instrument_id)
+        if quantity is None and quantities_supplied:
+            # M02 (QB-137): the delta computation left this instrument out
+            # (already held or already working). Falling back to the full
+            # TARGET quantity would re-order a position that is in place.
+            rejected.append(IntakeRejection(
+                intent_id=intent.intent_id, instrument_id=intent.instrument_id,
+                reason="no_actionable_delta",
+                detail="no outstanding quantity was computed for this instrument; "
+                       "the target quantity is never used as an order size"))
+            continue
         if quantity is None:
             quantity = intent.target_quantity
         if quantity is None or quantity <= 0:
@@ -268,7 +300,7 @@ def from_decision(decision: RiskDecision,
                     f"already broken at submission cannot be repaired "
                     f"afterwards (spec §51).")
 
-        requests.append(IntentRequest(
+        request = IntentRequest(
             intent_id=intent.intent_id,
             broker_id=broker_id,
             account_id=account_id,
@@ -294,7 +326,24 @@ def from_decision(decision: RiskDecision,
             strategy_id=strategy_ids.get(intent.instrument_id, strategy_id),
             portfolio_id=portfolio_id,
             decision_id=decision_id,
-            expires_at=intent.valid_until))
+            expires_at=intent.valid_until)
+
+        # M02 (G4, QB-138, QB-156): the same binding rule as the CLIs. The
+        # instrument and side must be an approved change of THIS decision,
+        # the size within it, the portfolio and account the approved ones,
+        # and the decision fresh. With a delta map the size is bounded by
+        # the caller's holdings-based delta when the approval itself
+        # records no current quantity (sizing never does for a held line).
+        try:
+            bind_approval(decision, request, now, policy=approval_policy,
+                          session_account_id=account_id,
+                          quantity_bound_by_caller=quantities_supplied)
+        except ApprovalBindingRefused as refusal:
+            rejected.append(IntakeRejection(
+                intent_id=intent.intent_id, instrument_id=intent.instrument_id,
+                reason=refusal.code, detail=refusal.detail))
+            continue
+        requests.append(request)
 
     return IntakeResult(requests=requests, rejected=rejected,
                         decision_id=decision.decision_id,

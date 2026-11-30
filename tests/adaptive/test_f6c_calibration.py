@@ -40,6 +40,19 @@ from src.domain.model_models import ModelEvaluation
 from src.modeling import calibration as cal
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 V1_DB = os.path.join(ROOT, "data", "marketlens.db")
 V2_DB = os.path.join(ROOT, "data", "marketlens_corpus_v2.db")
 PREREG = os.path.join(ROOT, "docs", "PHASE_25_9I_F6C_PREREGISTRATION.md")
@@ -281,7 +294,7 @@ class TestScenarioEmptyHoldout(unittest.TestCase):
         for horizon in ("d5", "d10"):
             self.assertNotIn(horizon, f6c.HORIZONS)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_both_researched_horizons_have_a_usable_holdout(self):
         plan = f6c.build_plan(V2_DB)
         for item in plan["per_horizon"]:
@@ -485,7 +498,7 @@ class TestFrozenPlan(unittest.TestCase):
         self.assertEqual(f6c.MIN_CALIBRATION_ROWS, 30)
         self.assertEqual(f6c.MIN_TEST_ROWS, 20)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_holdout_is_inherited_and_unchanged(self):
         context = f6c.preflight(V2_DB)
         self.assertEqual(context["holdout_boundary"], FROZEN_HOLDOUT)
@@ -495,7 +508,7 @@ class TestFrozenPlan(unittest.TestCase):
             FROZEN_PURGE)
         self.assertEqual(context["embargo_days"], FROZEN_EMBARGO)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_exactly_twelve_cells_are_enumerated(self):
         context = f6c.preflight(V2_DB)
         cells = f6c.enumerate_cells(context)
@@ -504,7 +517,7 @@ class TestFrozenPlan(unittest.TestCase):
                     for c in FROZEN_CONFIGS for m in FROZEN_METHODS}
         self.assertEqual({c["cell_id"] for c in cells}, expected)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_adding_a_horizon_or_method_breaks_the_budget_check(self):
         context = f6c.preflight(V2_DB)
         for key, extra in (("horizons", "d5"),
@@ -517,14 +530,14 @@ class TestFrozenPlan(unittest.TestCase):
             with self.assertRaises(f6c.FrozenPlanViolation, msg=key):
                 f6c.enumerate_cells(tampered)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_cell_list_hash_is_stable(self):
         context = f6c.preflight(V2_DB)
         cells = f6c.enumerate_cells(context)
         self.assertEqual(f6c.cell_list_hash(cells),
                          f6c.cell_list_hash(f6c.enumerate_cells(context)))
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_a_completed_execution_refuses_a_second_run(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -538,7 +551,7 @@ class TestFrozenPlan(unittest.TestCase):
         with self.assertRaises(f6c.FrozenPlanViolation):
             f6c.run(V2_DB, verbose=False)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_an_invalidated_run_is_kept_on_the_record_not_deleted(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -580,7 +593,7 @@ class TestF6BPreserved(unittest.TestCase):
         self.assertEqual(f6b["frozen_plan"]["holdout_boundary"],
                          FROZEN_HOLDOUT)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_f6bs_candidate_rows_are_unchanged(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -592,7 +605,7 @@ class TestF6BPreserved(unittest.TestCase):
             conn.close()
         self.assertEqual(row, (16, 0))
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_preflight_refuses_if_f6b_changed(self):
         context = f6c.preflight(V2_DB)
         self.assertEqual(context["f6b_preserved"]["status"], "complete")
@@ -605,7 +618,7 @@ class TestF6BPreserved(unittest.TestCase):
 # Leakage, the protected horizon, and the production boundary
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestTemporalSeparation(unittest.TestCase):
 
     @classmethod
@@ -740,7 +753,7 @@ class TestProtectedAndProduction(unittest.TestCase):
         self.assertTrue(imported <= {"math", "dataclasses", "typing",
                                      "__future__"}, imported)
 
-    @unittest.skipUnless(os.path.exists(V1_DB), "production snapshot absent")
+    @unittest.skipUnless(_protected_present(V1_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_production_snapshot_is_untouched(self):
         conn = sqlite3.connect(f"file:{V1_DB}?mode=ro", uri=True)
         try:

@@ -37,12 +37,31 @@ anything to the model's own prediction" a single query rather than a
 join between two schemas that will drift.
 
 SAFE TO RUN REPEATEDLY: every statement is CREATE TABLE / CREATE INDEX
-IF NOT EXISTS. Nothing here alters or drops an existing table.
+IF NOT EXISTS, plus ADD COLUMN for the method-`v2` fields when they are
+missing. No existing row is rewritten and nothing is dropped.
 """
 
 from __future__ import annotations
 
 import sqlite3
+
+
+#: Added for method `v2` (2026-11-13). See `OutcomeMeasurement` for what
+#: each one means. Order is the order they are appended to the table.
+V2_COLUMNS = (
+    ("benchmark_id", "TEXT"),
+    ("benchmark_return", "REAL"),
+    ("abnormal_return", "REAL"),
+    ("forecast_horizon", "TEXT"),
+    ("forecast_target", "TEXT"),
+    ("forecast_label_version", "TEXT"),
+    ("forecast_realized", "REAL"),
+    ("error_basis", "TEXT"),
+    ("decision_at", "TEXT"),
+    ("decision_timing", "TEXT"),
+    ("inputs_digest", "TEXT"),
+    ("measurement_origin", "TEXT NOT NULL DEFAULT 'original'"),
+)
 
 
 def initialize_outcome_schema(conn: sqlite3.Connection) -> None:
@@ -190,6 +209,49 @@ def initialize_outcome_schema(conn: sqlite3.Connection) -> None:
 
             notes_json          TEXT NOT NULL DEFAULT '[]',
             computed_at         TEXT NOT NULL
+        )
+    """)
+
+    # 2026-11-13. Columns of the point-in-time method (`v2`). ADDITIVE:
+    # existing rows are not rewritten and read NULL for every one of them
+    # (`measurement_origin` reads 'original', which is what they are).
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(outcome_measurements)")}
+    for name, kind in V2_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE outcome_measurements ADD COLUMN {name} {kind}")
+
+    # A RECOMPUTED result never replaces the row it recomputes. It is
+    # appended here, numbered, with the reason it was made, beside the
+    # original it disagrees with. `outcome_measurements` therefore holds,
+    # for each (subject, horizon, method), the first settled result and
+    # only that -- which is what "immutable" has to mean for a research
+    # record somebody may already have read.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS outcome_measurement_revisions (
+            subject_kind        TEXT NOT NULL,
+            subject_id          TEXT NOT NULL,
+            horizon             TEXT NOT NULL,
+            method_version      TEXT NOT NULL,
+            revision            INTEGER NOT NULL,   -- 1, 2, ... per identity
+            measurement_origin  TEXT NOT NULL,      -- 'recomputed'
+            reason              TEXT NOT NULL,
+            status              TEXT NOT NULL,
+            simple_return       REAL,
+            abnormal_return     REAL,
+            reference_price     REAL,
+            reference_at        TEXT,
+            end_price           REAL,
+            end_at              TEXT,
+            error               REAL,
+            inputs_digest       TEXT,
+            -- What the original said when this revision was made.
+            original_status         TEXT,
+            original_simple_return  REAL,
+            original_inputs_digest  TEXT,
+            original_computed_at    TEXT,
+            measurement_json    TEXT NOT NULL,      -- the full recomputed measurement
+            computed_at         TEXT NOT NULL,
+            PRIMARY KEY (subject_kind, subject_id, horizon, method_version, revision)
         )
     """)
 

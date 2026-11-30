@@ -42,7 +42,9 @@ ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 PACKAGE = os.path.join(ROOT, "src", "memory")
 
 WRITABLE = {"trading_experiences", "memory_patterns",
-            "memory_pattern_evidence", "memory_snapshots"}
+            "memory_pattern_evidence", "memory_snapshots",
+            # M03 (QB-123): memory's own rebuild history and the memory-v2 store.
+            "trading_experience_revisions", "trading_experiences_v2"}
 
 FORBIDDEN = {
     "research_features", "research_labels", "research_observations",
@@ -602,6 +604,9 @@ class TestMemoryChangesNothing(unittest.TestCase):
         for _, source in package_sources():
             for text in executed_sql(source):
                 upper = " ".join(text.upper().split())
+                # M03: an UPSERT clause ("ON CONFLICT ... DO UPDATE SET") updates the
+                # row being inserted, not another table.
+                upper = upper.replace("DO UPDATE SET", "ON_CONFLICT_UPSERT_SET")
                 for verb in ("INSERT OR REPLACE INTO", "INSERT INTO",
                              "UPDATE", "DELETE FROM"):
                     if verb in upper:

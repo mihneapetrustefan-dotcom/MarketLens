@@ -161,7 +161,7 @@ def assess_health(cycle_id: str, now: datetime, *,
                   risk_known: Optional[bool],
                   execution_ready: Optional[bool],
                   reconciliation_clean: Optional[bool],
-                  database_ok: bool = True,
+                  database_ok: Optional[bool] = True,
                   scheduler_age_seconds: Optional[float] = None,
                   max_account_age_seconds: float = DEFAULT_MAX_ACCOUNT_AGE_SECONDS,
                   max_price_age_days: float = DEFAULT_MAX_PRICE_AGE_DAYS,
@@ -259,9 +259,12 @@ def assess_health(cycle_id: str, now: datetime, *,
         report.add("reconciliation", LoopHealth.BLOCKED,
                    "unresolved discrepancies stand")
 
-    report.add("database",
-               LoopHealth.HEALTHY if database_ok else LoopHealth.BLOCKED,
-               "ok" if database_ok else "the database is not writable")
+    if database_ok is None:   # M02 (QB-141): reported, never assumed
+        report.add("database", LoopHealth.DEGRADED, "not assessed")
+    else:
+        report.add("database",
+                   LoopHealth.HEALTHY if database_ok else LoopHealth.BLOCKED,
+                   "ok" if database_ok else "the database is not writable")
 
     if scheduler_age_seconds is None:
         report.add("scheduler", LoopHealth.DEGRADED,

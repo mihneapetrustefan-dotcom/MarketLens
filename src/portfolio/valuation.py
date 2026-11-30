@@ -103,10 +103,15 @@ class PriceRepository:
 
     def __init__(self, conn: sqlite3.Connection,
                  max_price_age_days: float = DEFAULT_MAX_PRICE_AGE_DAYS,
-                 interval: str = DAILY_INTERVAL):
+                 interval: str = DAILY_INTERVAL,
+                 valuation_version: str = "valuation-v1"):
         self.conn = conn
         self.max_price_age_days = max_price_age_days
         self.interval = interval
+        #: M03 (WP-3, QB-067): `valuation-v1` (default, unchanged) reads the
+        #: latest bar STAMPED at or before the anchor; `valuation-v2` (opt-in)
+        #: the latest bar whose close was KNOWABLE then.
+        self.valuation_version = valuation_version
 
     # ---------------- availability ----------------
 
@@ -138,6 +143,8 @@ class PriceRepository:
         unique = sorted({i for i in instrument_ids if i})
         if not unique or not self._table_available():
             return {}
+        if self.valuation_version == "valuation-v2":
+            return self._prices_known_as_of(unique, as_of)
 
         placeholders = ",".join("?" for _ in unique)
         anchor = as_of.isoformat()
@@ -183,6 +190,36 @@ class PriceRepository:
                 price=price_value, volume=finite_or_none(volume))
         return found
 
+    #: M03 (QB-067): bars looked back per instrument for a KNOWN close.
+    KNOWN_CLOSE_LOOKBACK = 5
+
+    def _prices_known_as_of(self, unique: Sequence[str], as_of: datetime) -> Dict[str, PricePoint]:
+        """
+        `valuation-v2`: per instrument, the most recent bar whose CLOSE was
+        knowable at `as_of` (src/marketdata/candle_availability.py). A bar
+        whose availability cannot be resolved is never used (fail closed).
+        """
+        from src.marketdata.candle_availability import availability
+        found: Dict[str, PricePoint] = {}
+        for instrument_id in unique:
+            rows = self.conn.execute(
+                "SELECT timestamp, COALESCE(adjusted_close, close), volume FROM price_candle_cache "
+                "WHERE interval = ? AND instrument_id = ? AND timestamp <= ? "
+                "AND COALESCE(adjusted_close, close) IS NOT NULL ORDER BY timestamp DESC LIMIT ?",
+                (self.interval, instrument_id, as_of.isoformat(), self.KNOWN_CLOSE_LOOKBACK)).fetchall()
+            for ts, price, volume in rows:
+                timestamp = datetime.fromisoformat(ts)
+                av = availability(instrument_id, self.interval, timestamp)
+                if av.close_available_at is None or av.close_available_at > as_of:
+                    continue
+                price_value = finite_or_none(price)
+                if price_value is None or price_value <= 0:
+                    break
+                found[instrument_id] = PricePoint(instrument_id=instrument_id, timestamp=timestamp,
+                                                  price=price_value, volume=finite_or_none(volume))
+                break
+        return found
+
     def price_as_of(self, instrument_id: str, as_of: datetime) -> Optional[PricePoint]:
         """Single-instrument convenience wrapper around `prices_as_of`."""
         return self.prices_as_of([instrument_id], as_of).get(instrument_id)
@@ -220,10 +257,19 @@ class PriceRepository:
         params = [self.interval, as_of.isoformat(), start, *unique]
 
         series: Dict[str, List[PricePoint]] = {}
+        known_only = self.valuation_version == "valuation-v2"
+        if known_only:
+            from src.marketdata.candle_availability import availability
         for instrument_id, ts, price, volume in self.conn.execute(sql, params):
             price_value = finite_or_none(price)
             if price_value is None or price_value <= 0:
                 continue
+            if known_only:
+                # M03 (QB-067): risk history under valuation-v2 uses only closes
+                # that were knowable at `as_of` (unresolved: never used).
+                av = availability(instrument_id, self.interval, datetime.fromisoformat(ts))
+                if av.close_available_at is None or av.close_available_at > as_of:
+                    continue
             series.setdefault(instrument_id, []).append(PricePoint(
                 instrument_id=instrument_id, timestamp=datetime.fromisoformat(ts),
                 price=price_value, volume=finite_or_none(volume)))

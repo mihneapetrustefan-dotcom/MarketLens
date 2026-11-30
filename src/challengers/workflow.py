@@ -74,11 +74,13 @@ def audit(conn: sqlite3.Connection, *, actor: Actor, action: str,
     audit_id = "cha-" + _digest({"a": action, "c": challenger_id,
                                  "v": challenger_version, "r": run_id,
                                  "t": utcnow()})[:20]
+    # M03 (QB-196): append-only audit; a duplicate id never replaces a row.
     conn.execute("""
-        INSERT OR REPLACE INTO challenger_audit (
+        INSERT INTO challenger_audit (
             audit_id, method_version, actor, action, challenger_id,
             challenger_version, run_id, decision, reason, occurred_at
         ) VALUES (?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT DO NOTHING
     """, (audit_id, CHALLENGER_METHOD_VERSION, actor.value, action,
           challenger_id, challenger_version, run_id, decision,
           (reason or "")[:1000], utcnow()))

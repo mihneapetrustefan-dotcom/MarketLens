@@ -5,7 +5,11 @@ The single-use protected-test ledger and the open-once sequence
 (Phase 25.9C, §12, §13).
 
 EVERY TEST USES A TEMPORARY LEDGER. The real ledger at
-research/protected_tests/ledger.jsonl is asserted untouched at the end.
+research/protected_tests/ledger.jsonl is never opened (M02, QB-202):
+protected_ledger.DEFAULT_LEDGER points at a synthetic file for the
+duration of each test, and under MARKETLENS_TEST_HERMETIC=1 the guard
+refuses the real path outright. The checks that need the real ledger
+moved to the owner-run command scripts/audit_protected_ledger.py.
 """
 
 import json
@@ -16,28 +20,30 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import scripts.validate_d20_reversal as V
 from src.data_access.experiment_schema import initialize_experiment_schema
 from src.research import protected_ledger as L
+from src.safety.protected_paths import ProtectedPathError, hermetic
+from tests.research.synthetic_ledger import D20_TEST_ID, SyntheticLedger
 
-REAL_LEDGER = L.DEFAULT_LEDGER
+#: Captured before any patch; never opened, only handed to the guard.
+REAL_LEDGER_PATH = L.DEFAULT_LEDGER
 
 
 class LedgerCase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.path = os.path.join(self.dir, "ledger.jsonl")
-        with open(REAL_LEDGER, "rb") as handle:
-            self.real_before = handle.read()
+        self.synthetic_ledger = SyntheticLedger()
+        self.synthetic_ledger.start()
+        self.addCleanup(self.synthetic_ledger.stop)
 
     def tearDown(self):
         shutil.rmtree(self.dir)
-        with open(REAL_LEDGER, "rb") as handle:
-            self.assertEqual(handle.read(), self.real_before,
-                             "a test modified the REAL protected-test ledger")
 
 
 class TestLedgerIntegrity(LedgerCase):
@@ -172,14 +178,35 @@ class TestOpenOnce(LedgerCase):
         self.assertNotIn("mean_ic", consumed)
 
 
-class TestTheRealLedger(unittest.TestCase):
+class TestTheRealLedgerIsOutsideTheSuite(unittest.TestCase):
+    """
+    §13 (the real D20 test stays registered and unconsumed) is checked by the
+    owner-run command scripts/audit_protected_ledger.py, never by unittest
+    (M02, QB-202; D-NEW-CI-LEDGER option (a)).
+    """
 
-    def test_the_real_d20_test_is_registered_and_unconsumed(self):
-        """§13: the actual protected test must remain unconsumed."""
+    def test_the_synthetic_default_reads_d20_unconsumed(self):
+        synthetic = SyntheticLedger(fingerprint=V.fingerprint())
+        synthetic.start()
+        self.addCleanup(synthetic.stop)
+        self.assertEqual(V.EXPERIMENT_ID, D20_TEST_ID)
         status = L.status(V.EXPERIMENT_ID)
         self.assertEqual(status["state"], "NOT_CONSUMED")
         self.assertEqual(status["registration"]["spec_fingerprint"], V.fingerprint())
-        self.assertEqual(status["registration"]["preregistration_commit"], "754a7bd")
+
+    @unittest.skipUnless(hermetic(), "the guard raises only under MARKETLENS_TEST_HERMETIC=1")
+    def test_every_ledger_operation_refuses_the_real_path(self):
+        for call in (lambda: L.read(REAL_LEDGER_PATH), lambda: L.verify(REAL_LEDGER_PATH),
+                     lambda: L.status(V.EXPERIMENT_ID, REAL_LEDGER_PATH),
+                     lambda: L.append("t", L.REGISTERED, {}, REAL_LEDGER_PATH)):
+            with self.assertRaises(ProtectedPathError):
+                call()
+
+    @unittest.skipUnless(hermetic(), "the guard raises only under MARKETLENS_TEST_HERMETIC=1")
+    def test_the_unpatched_default_is_refused(self):
+        with mock.patch.object(L, "DEFAULT_LEDGER", REAL_LEDGER_PATH):
+            with self.assertRaises(ProtectedPathError):
+                L.status(V.EXPERIMENT_ID)
 
 
 if __name__ == "__main__":

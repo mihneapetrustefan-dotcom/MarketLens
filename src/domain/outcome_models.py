@@ -68,6 +68,32 @@ from typing import Any, Dict, List, Optional
 #: a research record that is not reproducible is an anecdote.
 OUTCOME_METHOD_VERSION = "v1"
 
+#: The point-in-time methodology (2026-11-13). OPT-IN: `v1` stays the
+#: default, and every `v1` row stays exactly as it was written. `v2`
+#: differs from `v1` in meaning, which is why it is a new version and
+#: not a patch:
+#:
+#:   * the reference price of a daily horizon is the first official
+#:     session close PUBLISHED at or after the cutoff. `v1` took the first
+#:     bar STAMPED at or after it; a US day bar is stamped at New York
+#:     midnight, so for a pre-market or intraday cutoff `v1` skipped the
+#:     session the claim was actually made in;
+#:   * a daily horizon ends N SESSIONS of the venue's calendar after the
+#:     reference session. `v1` counted the bars that happened to be in the
+#:     cache, so a missing bar silently moved the window;
+#:   * excursions use only sessions AFTER the reference close;
+#:   * a forecast is scored only against its OWN horizon and target, and
+#:     the benchmark leg is measured over exactly the same sessions;
+#:   * a bar fetched before its close was published, and prices from two
+#:     split-adjustment vintages, are never used.
+OUTCOME_METHOD_VERSION_PIT = "v2"
+
+#: How a stored measurement came to exist. `original` is the first
+#: settled result under its method version; a `recomputed` result lives
+#: only in `outcome_measurement_revisions` and never replaces it.
+ORIGIN_ORIGINAL = "original"
+ORIGIN_RECOMPUTED = "recomputed"
+
 
 class OutcomeStatus(str, Enum):
     """
@@ -125,6 +151,10 @@ class ReferencePriceRule(str, Enum):
     must not depend on whether anyone traded it (§8, §37).
     """
     FIRST_CLOSE_AT_OR_AFTER_CUTOFF = "first_close_at_or_after_cutoff"
+    #: Method `v2`. The first official session close PUBLISHED at or after
+    #: the cutoff, resolved from the venue calendar and the candle
+    #: availability rule rather than from the bar's start stamp.
+    FIRST_PUBLISHED_SESSION_CLOSE_AT_OR_AFTER_CUTOFF = "first_published_session_close_at_or_after_cutoff"
 
 
 class SubjectKind(str, Enum):
@@ -306,6 +336,35 @@ class OutcomeMeasurement:
     confidence: Optional[float] = None
     strength: Optional[float] = None
     signal_status: Optional[str] = None
+
+    # ---- method v2: the benchmark leg, over the same sessions ----
+    benchmark_id: Optional[str] = None
+    benchmark_return: Optional[float] = None
+    abnormal_return: Optional[float] = None
+
+    # ---- method v2: the forecast this subject made, and what it is scored against ----
+    #: The horizon and target the forecast was MADE for (from the model's
+    #: label), e.g. '5d' / 'abnormal_return'. `error` exists only on the
+    #: row whose horizon equals it.
+    forecast_horizon: Optional[str] = None
+    forecast_target: Optional[str] = None
+    forecast_label_version: Optional[str] = None
+    #: The realized value the forecast is compared with, and how it was
+    #: obtained (the label's own sessions, or the outcome window).
+    forecast_realized: Optional[float] = None
+    error_basis: Optional[str] = None
+
+    # ---- method v2: when the claim was actually made ----
+    decision_at: Optional[datetime] = None
+    #: 'before_window' | 'during_window' | 'after_window' | 'unknown',
+    #: relative to the measured window. A claim made after the window
+    #: ended is hindsight, not a forecast, and can be filtered as such.
+    decision_timing: Optional[str] = None
+
+    # ---- reproducibility ----
+    #: sha256 over the method, the cutoff, the horizon and every bar used.
+    inputs_digest: Optional[str] = None
+    measurement_origin: str = ORIGIN_ORIGINAL
 
     notes: List[str] = field(default_factory=list)
     computed_at: Optional[datetime] = None

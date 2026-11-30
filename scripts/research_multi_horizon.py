@@ -65,13 +65,13 @@ if ROOT not in sys.path:
 
 from scripts import research_model_quality as rmq                  # noqa: E402
 from scripts.train_models import load_dataset                      # noqa: E402
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive.horizon_inventory import is_protected            # noqa: E402
 from src.adaptive.sample_adequacy import (                         # noqa: E402
     MIN_EFFECTIVE_SAMPLE, MIN_VALID_FOLDS, assess_all,
 )
 from src.modeling.splits import embargo, purge                     # noqa: E402
 
-RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 
 #: Pre-registration §4. Frozen where Phase 25.9 put it, deliberately not
 #: recomputed against the rebuilt corpus.
@@ -299,12 +299,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Phase 25.9I-F.6 multi-horizon research. Read-only; "
                     "promotes nothing and never opens the holdout.")
-    parser.add_argument("--db", default=RESEARCH_DB)
+    add_db_arguments(parser)
     parser.add_argument("--plan", action="store_true",
                         help="print the plan and sample adequacy; run nothing")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     try:

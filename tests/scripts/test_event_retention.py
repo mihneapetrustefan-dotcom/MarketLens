@@ -77,12 +77,19 @@ def insert_event(conn, event_id, event_type="acquisition", *, article_id=None,
                  status="detected", supersedes=None, with_link=True,
                  with_evidence=True):
     """One `events` row, plus the provenance rows the policy reads."""
+    # Category 'corporate' and extraction tier 'deterministic_rule' (real
+    # EventCategory / ExtractionTier values). This fixture used
+    # 'corporate_action' and 'deterministic', which no version of either enum
+    # ever defined: the row could not be hydrated, so fusion could never load
+    # it (committed fuse_events raises ValueError on it). TD-35 manifest-v2
+    # hashes every retained row inside T1 and refuses an unreadable one, so
+    # the retention tests below need a row that is actually a valid report.
     conn.execute("""
         INSERT INTO events (event_id, event_type, category, title, publication_time,
                             confidence_json, confidence_score, status, extraction_tier,
                             attributes_json, version, supersedes_event_id)
-        VALUES (?,?,'corporate_action','T','2026-07-01T10:00:00+00:00',
-                '{}', 0.7, ?, 'deterministic', '{}', 1, ?)
+        VALUES (?,?,'corporate','T','2026-07-01T10:00:00+00:00',
+                '{}', 0.7, ?, 'deterministic_rule', '{}', 1, ?)
     """, (event_id, event_type, status, supersedes))
     if article_id and with_link:
         conn.execute("INSERT INTO article_event_links (article_id, event_id, relation, created_at) "

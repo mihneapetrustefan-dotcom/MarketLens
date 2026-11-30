@@ -48,6 +48,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.data_access.autoresearch_schema import initialize_autoresearch_schema
+from src.data_access.governance_history import record_revision, row_as_dict
 from src.domain.autoresearch_models import _digest, utcnow
 
 
@@ -152,13 +153,37 @@ def declare_window(conn: sqlite3.Connection, *, label: str,
     initialize_autoresearch_schema(conn)
     window_id = "win-" + _digest({"label": label, "starts": starts_at,
                                   "ends": ends_at})[:16]
+    # M03 (QB-196): a declaration is history. A `protected` window can NEVER
+    # be downgraded (re-declaring it `monitored` used to silently make it
+    # evaluable and erase the original reason and created_at). Re-declaring
+    # with the same policy keeps the original row; upgrading `monitored` to
+    # `protected` records the previous declaration in governance_revisions.
+    stored = row_as_dict(conn, "autoresearch_protected_windows", "window_id = ?", (window_id,))
+    if stored is not None:
+        if stored["policy"] == "protected" and policy != "protected":
+            raise WindowDowngradeRefused(
+                f"window {label!r} ({window_id}) is protected; a protected window is never "
+                f"downgraded to {policy!r}")
+        if stored["policy"] == policy:
+            return window_id                              # unchanged: original kept
+        record_revision(conn, "autoresearch_protected_windows", window_id, stored,
+                        {**stored, "policy": policy, "reason": reason},
+                        reason=f"policy {stored['policy']} -> {policy}")
+        conn.execute("UPDATE autoresearch_protected_windows SET policy = ?, reason = ? "
+                     "WHERE window_id = ?", (policy, reason, window_id))
+        conn.commit()
+        return window_id
     conn.execute("""
-        INSERT OR REPLACE INTO autoresearch_protected_windows (
+        INSERT INTO autoresearch_protected_windows (
             window_id, label, starts_at, ends_at, policy, reason, created_at
         ) VALUES (?,?,?,?,?,?,?)
     """, (window_id, label, starts_at, ends_at, policy, reason, utcnow()))
     conn.commit()
     return window_id
+
+
+class WindowDowngradeRefused(ValueError):
+    """M03 (QB-196): a protected autoresearch window cannot be downgraded."""
 
 
 def protected_windows(conn: sqlite3.Connection) -> List[Dict[str, Any]]:

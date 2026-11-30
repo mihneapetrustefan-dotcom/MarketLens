@@ -44,6 +44,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive.horizon_intelligence import (                    # noqa: E402
     HorizonIntelligence, HorizonPolicy, horizon_answer_for_request,
 )
@@ -60,7 +61,6 @@ from src.domain.signal_availability_models import (                 # noqa: E402
 )
 from src.domain.signal_models import SignalDirection                # noqa: E402
 
-RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 UTC = timezone.utc
 
 
@@ -182,7 +182,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Signal and horizon availability diagnostics. Read-only; "
                     "changes no threshold and promotes no model.")
-    parser.add_argument("--db", default=RESEARCH_DB)
+    add_db_arguments(parser)
     parser.add_argument("--instrument", default=None,
                         help="show one instrument in full")
     parser.add_argument("--limit", type=int, default=12,
@@ -195,6 +195,8 @@ def main() -> int:
     parser.add_argument("--stale-after-days", type=float, default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     now = datetime.now(UTC)
 

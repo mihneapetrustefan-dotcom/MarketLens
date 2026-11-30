@@ -104,6 +104,89 @@ def detect_denial(report: EventReport) -> Optional[ContradictionType]:
     return None
 
 
+#: Version of the v1 marker recipe above (substring matching), named so the
+#: v2 recipe below can be stored beside it.
+DENIAL_MARKERS_V1 = "denial-markers-v1"
+DENIAL_MARKERS_V2 = "denial-markers-v2"
+DENIAL_MARKER_VERSIONS = (DENIAL_MARKERS_V1, DENIAL_MARKERS_V2)
+
+# ---------------------------------------------------------------- v2 recipe
+# M03 (WP-3, QB-047): word boundaries, a negation window, and an OBJECT that
+# makes the phrase about a report or a deal. A NEW VERSION beside v1 -- v1
+# (above) is unchanged and remains the default everywhere.
+#: Words that, within NEGATION_WINDOW words before a marker, invert it
+#: ("did not deny the report", "never denied").
+_NEGATIONS = {"not", "never", "no", "didn't", "doesn't", "won't", "hasn't", "haven't",
+              "wasn't", "isn't", "nor"}
+#: Owner-configurable: words looked back for a negation.
+NEGATION_WINDOW = 3
+_OBJECT_GAP = r"(?:\s+\w+){0,3}?\s+"            # up to three words between verb and object
+_REPORT_OBJECTS = (r"(?:reports?|claims?|rumou?rs?|speculation|allegations?|stor(?:y|ies)|"
+                   r"article|plans?|talks|discussions|intentions?)")
+_DEAL_OBJECTS = (r"(?:deal|merger|acquisition|takeover|offer|bid|plans?|ipo|listing|"
+                 r"agreement|talks|transaction|spin-?off)")
+_V2_RETRACTION = [
+    re.compile(r"^\s*correction\s*:", re.I),                       # a newswire correction notice
+    re.compile(r"\b(?:retracts?|retracted|withdraws?|withdrew)\s+(?:the|its|a|this|our)\s+"
+               r"(?:report|story|article)\b", re.I),
+    re.compile(r"\bwe regret the error\b", re.I),
+]
+_V2_CANCELLATION = [
+    re.compile(r"\b(?:calls?|called|calling)\s+off" + _OBJECT_GAP + _DEAL_OBJECTS + r"\b", re.I),
+    re.compile(r"\b(?:cancels?|cancell?ed|abandons?|abandoned|terminates?|terminated|scraps?|"
+               r"scrapped)" + _OBJECT_GAP + _DEAL_OBJECTS + r"\b", re.I),
+    re.compile(r"\bwalks?\s+away\s+from" + _OBJECT_GAP + _DEAL_OBJECTS + r"\b", re.I),
+    re.compile(r"\b" + _DEAL_OBJECTS + r"\s+(?:was|has been|is)\s+(?:called off|cancell?ed|"
+               r"terminated|scrapped|abandoned)\b", re.I),
+]
+_V2_DENIAL = [
+    re.compile(r"\b(?:denies|denied|deny|refutes|refuted|rejects|rejected|dismisses|dismissed)"
+               + _OBJECT_GAP + _REPORT_OBJECTS + r"\b", re.I),
+    re.compile(r"\bno such (?:discussions|talks|plans?)\b", re.I),
+]
+
+
+def _negated(text: str, start: int) -> bool:
+    before = re.findall(r"[\w']+", text[:start].lower())[-NEGATION_WINDOW:]
+    return any(word in _NEGATIONS or word.endswith("n't") for word in before)
+
+
+def _first_unnegated(patterns, text: str) -> bool:
+    for pattern in patterns:
+        for match in pattern.finditer(text):
+            if not _negated(text, match.start()):
+                return True
+    return False
+
+
+def detect_denial_v2(report: EventReport) -> Optional[ContradictionType]:
+    """
+    `denial-markers-v2` (QB-047). The title is checked for a correction
+    notice at its start; the full text (title, description, first excerpt)
+    for the other markers. Deterministic; no model call.
+    """
+    ev = report.structured_event
+    title = ev.title or ""
+    text = _text_of(report)
+    if _V2_RETRACTION[0].search(title) or _first_unnegated(_V2_RETRACTION[1:], text):
+        return ContradictionType.RETRACTION
+    if _first_unnegated(_V2_CANCELLATION, text):
+        return ContradictionType.CANCELLATION
+    if _first_unnegated(_V2_DENIAL, text):
+        return ContradictionType.DIRECT_DENIAL
+    return None
+
+
+def detect_denial_versioned(report: EventReport,
+                            version: str = DENIAL_MARKERS_V1) -> Optional[ContradictionType]:
+    """The denial classification under an explicit marker version."""
+    if version == DENIAL_MARKERS_V1:
+        return detect_denial(report)
+    if version == DENIAL_MARKERS_V2:
+        return detect_denial_v2(report)
+    raise ValueError(f"unknown denial marker version {version!r}")
+
+
 def detect_attribute_contradictions(
     canonical_event: CanonicalEvent,
     report: EventReport,
@@ -152,9 +235,10 @@ def detect_denial_contradiction(
     canonical_event: CanonicalEvent,
     report: EventReport,
     now: Optional[datetime] = None,
+    markers_version: str = DENIAL_MARKERS_V1,
 ) -> Optional[ContradictionRecord]:
     """Build a contradiction record when a report denies/cancels/retracts an event (spec §39 CASE 4)."""
-    denial_type = detect_denial(report)
+    denial_type = detect_denial_versioned(report, markers_version)
     if not denial_type:
         return None
     now = now or datetime.now(timezone.utc)
@@ -211,6 +295,20 @@ def determine_corroboration_state(
     if distinct == 1:
         return CorroborationState.SINGLE_SOURCE
     return CorroborationState.UNCONFIRMED
+
+
+def determine_corroboration_state_v2(
+    reports: List[EventReport],
+    contradictions: Optional[List[ContradictionRecord]] = None,
+) -> CorroborationState:
+    """
+    `corroboration-v2` (M03, QB-046): the v1 recipe with RESOLVED
+    contradictions filtered out, so a denial a person has resolved no longer
+    forces CONTRADICTED/RETRACTED. A new derivation version stored beside v1
+    (src/fusion/resolutions.py); v1 above is unchanged.
+    """
+    unresolved = [c for c in (contradictions or []) if not c.resolved]
+    return determine_corroboration_state(reports, unresolved)
 
 
 def compute_quality_confidence(

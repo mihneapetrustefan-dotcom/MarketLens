@@ -52,24 +52,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -77,15 +68,22 @@ jobs:
           python-version: '3.12'
 
       - name: Evaluate portfolio risk
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_PORTFOLIO: ${{ inputs.portfolio }}
+          IN_SIZING: ${{ inputs.sizing }}
+          IN_AS_OF: ${{ inputs.as_of }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS="--portfolio '${{ inputs.portfolio }}' --sizing '${{ inputs.sizing }}'"
-          if [ -n "${{ inputs.as_of }}" ]; then
-            ARGS="$ARGS --as-of '${{ inputs.as_of }}'"
+          ARGS=(--portfolio "${IN_PORTFOLIO}" --sizing "${IN_SIZING}")
+          if [ -n "${IN_AS_OF}" ]; then
+            ARGS+=(--as-of "${IN_AS_OF}")
           fi
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            ARGS="$ARGS --dry-run"
+          if [ "${IN_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
           fi
-          eval python scripts/evaluate_portfolio_risk.py $ARGS
+          # M02 (QB-009): no eval; the arguments are an array of literal values.
+          python scripts/evaluate_portfolio_risk.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
 
       # Deliberat FARA pas de upload al bazei: o evaluare care nu e
       # dry-run scrie local, dar publicarea inapoi in release ramane o

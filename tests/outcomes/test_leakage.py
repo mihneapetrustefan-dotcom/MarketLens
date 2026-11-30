@@ -51,7 +51,10 @@ OUTCOME_PACKAGE = os.path.join(ROOT, "src", "outcomes")
 
 #: Tables the outcome layer is allowed to write. Anything else is a
 #: leak, by definition.
-WRITABLE = {"outcome_measurements", "outcome_aggregates"}
+#: `outcome_measurement_revisions` (2026-11-13) is the append-only log of
+#: recomputed results: a third OUTCOME table, written so that a settled
+#: row in `outcome_measurements` never has to be overwritten.
+WRITABLE = {"outcome_measurements", "outcome_aggregates", "outcome_measurement_revisions"}
 
 #: Tables that carry model inputs. A write to any of these from the
 #: outcome layer would put the future into the past.
@@ -358,6 +361,11 @@ class TestThePipelineStaysLastInTheChain(unittest.TestCase):
             with open(os.path.join(scripts, name), "r", encoding="utf-8") as handle:
                 body = handle.read()
             if "outcome_measurements" in body or "outcome_aggregates" in body:
+                # M03: the read-only data-health report feeds no stage; it must
+                # open its database read-only with query_only, or it is an offender.
+                if name == "data_health_report.py" and "open_pipeline_db(args.db, apply=False" in body \
+                        and "PRAGMA query_only = ON" in body and "apply=True" not in body:
+                    continue
                 offenders.append(name)
         self.assertEqual(offenders, [],
                          "a non-outcome script reads the outcome tables")

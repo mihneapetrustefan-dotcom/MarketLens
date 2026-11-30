@@ -42,6 +42,19 @@ from src.domain.adaptive_models import (
 UTC = timezone.utc
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
+
 
 def at(day=27, hour=13, minute=25, month=8):
     return datetime(2026, month, day, hour, minute, tzinfo=UTC)
@@ -596,7 +609,8 @@ class TestBenchmarkSemantics(_Case):
         self.assertIn("benchmark-spy", selection.benchmarks)
 
     @unittest.skipUnless(
-        market_fixture.has_real_corpus(ROOT),
+        protected_tests_allowed() and market_fixture.has_real_corpus(ROOT),
+        "M02 (QB-216): " + PROTECTED_TESTS_SKIP_REASON + "; also "
         "needs data/marketlens.db, the local research corpus (gitignored, "
         "~196 MB); this test is evidence ABOUT that corpus, so a fixture "
         "cannot stand in for it -- asserting that a database this suite "

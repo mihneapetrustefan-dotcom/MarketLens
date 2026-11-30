@@ -30,8 +30,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from src.domain.broker_models import CanonicalOrderSide
 from src.domain.portfolio_models import (
-    OrderIntent, RiskDecision, RiskDecisionState, RiskViolation,
+    AllocationChange, OrderIntent, RiskDecision, RiskDecisionState, RiskViolation,
 )
+from src.execution.adapters.ibkr.mock_transport import MOCK_ACCOUNT
 from src.execution import intake
 from src.execution.intake import (
     IntakeResult, LineageIncomplete, RiskNotApproved, from_decision,
@@ -41,8 +42,15 @@ AT = datetime(2026, 9, 4, 14, 0, tzinfo=timezone.utc)
 
 
 def decision(state=RiskDecisionState.APPROVED, **overrides):
+    # M02 (G4): intake now binds every intent to an approved change of its
+    # decision, so the fixture decision approves the instruments it is used for.
     base = dict(decision_id="dec-1", portfolio_id="pf-1", state=state,
-                as_of=AT, summary="test")
+                as_of=AT, summary="test",
+                approved_changes=[
+                    AllocationChange(instrument_id="i-aapl", current_weight=0.0, target_weight=0.1,
+                                     current_quantity=0.0, target_quantity=10.0),
+                    AllocationChange(instrument_id="i-msft", current_weight=0.0, target_weight=0.1,
+                                     current_quantity=0.0, target_quantity=10.0)])
     base.update(overrides)
     return RiskDecision(**base)
 
@@ -56,7 +64,7 @@ def intent(**overrides):
 
 
 def convert(dec=None, intents=None, **overrides):
-    base = dict(broker_id="ibkr", account_id="DU1234567", now=AT,
+    base = dict(broker_id="ibkr", account_id=MOCK_ACCOUNT, now=AT,
                 prices={"i-aapl": 100.0})
     base.update(overrides)
     return from_decision(dec or decision(), intents or [intent()], **base)
@@ -107,7 +115,7 @@ class TestOnlyApprovedRiskReachesExecution(unittest.TestCase):
     def test_no_decision_at_all_raises(self):
         with self.assertRaises(RiskNotApproved):
             from_decision(None, [intent()], broker_id="ibkr",
-                          account_id="DU1", now=AT)
+                          account_id=MOCK_ACCOUNT, now=AT)
 
     def test_there_is_no_override_parameter(self):
         """
@@ -223,9 +231,11 @@ class TestItReachesTheRealExecutionStack(unittest.TestCase):
 
         stack = build_ibkr()
         result = convert(
+            # M02 (G4): the decision must be fresh (<= 15 minutes) at intake.
+            dec=decision(as_of=datetime(2026, 8, 27, 19, 55, tzinfo=timezone.utc)),
             intents=[intent(instrument_id=INSTRUMENT)],
             prices={INSTRUMENT: 100.0},
-            account_id="DU1234567",
+            account_id=MOCK_ACCOUNT,
             now=datetime(2026, 8, 27, 20, 0, tzinfo=timezone.utc))
 
         outcome = stack["orchestrator"].execute(result.requests[0])

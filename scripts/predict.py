@@ -62,13 +62,13 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.model_schema import initialize_model_schema
 from src.modeling.inference import (
     FeatureContractBroken, NoUsableModel, save_predictions, score,
 )
 from src.modeling.selection import NoValidatedModel, SelectionPolicy
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -77,7 +77,7 @@ def line(title: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--model", default=None, metavar="TRAINED_MODEL_ID",
                         help="Pin a specific model. Default: the most "
                              "recently trained one for --label.")
@@ -112,7 +112,7 @@ def main() -> int:
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_model_schema(conn)
 
     print("=" * 72)
@@ -172,6 +172,11 @@ def main() -> int:
     print(f"  scored                   {report.scored:,}")
     print(f"  abstained                {report.abstained:,}")
     print(f"  skipped, thin features   {report.skipped_no_features:,}")
+    if report.skipped_in_sample:
+        # Rows inside the model's own training window. Scoring them would
+        # report in-sample fit as a forecast (see inference.candidates).
+        print(f"  skipped, in training window {report.skipped_in_sample:,}"
+              f"   <-- never scored: the model was fitted on this period")
     if report.skipped_leaky_features:
         print(f"  skipped, LEAKY features  {report.skipped_leaky_features:,}"
               f"   <-- computed after their own cutoff")

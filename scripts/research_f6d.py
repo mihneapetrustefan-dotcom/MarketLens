@@ -65,6 +65,7 @@ from scripts.research_f6b import (                                   # noqa: E40
 )
 from scripts.research_multi_horizon import build_folds               # noqa: E402
 from scripts.train_models import load_dataset                        # noqa: E402
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive import research_snapshot as rs                     # noqa: E402
 from src.adaptive.corpus_versioning import (                         # noqa: E402
     current_commit, file_digest, initialize_recovery_schema,
@@ -1142,7 +1143,7 @@ def _print_result(result: Dict[str, Any]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=TARGET_DB)
+    add_db_arguments(parser)
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--show", action="store_true")
@@ -1151,6 +1152,8 @@ def main() -> int:
                              "this reason. The marker and its rows are kept.")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     try:
         if args.invalidate:

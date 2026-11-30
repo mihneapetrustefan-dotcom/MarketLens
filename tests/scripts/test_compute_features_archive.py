@@ -163,9 +163,14 @@ class ArchiveFeatureFixture(unittest.TestCase):
                 score=None if score is None else score + k * 0.05))
         return self.write_archive(records)
 
-    def run_features(self, extra=()):
+    def run_features(self, extra=(), archive_dir=None):
+        # M02 (QB-254): --archive-dir is explicit and must exist. The fixture's
+        # directory is created empty when a test has not seeded it.
+        if archive_dir is None:
+            archive_dir = self.archive_dir
+            os.makedirs(archive_dir, exist_ok=True)
         argv = sys.argv
-        sys.argv = ["compute_features.py", "--db", self.db_path] + list(extra)
+        sys.argv = ["compute_features.py", "--db", self.db_path, "--archive-dir", archive_dir] + list(extra)
         try:
             return main()
         finally:

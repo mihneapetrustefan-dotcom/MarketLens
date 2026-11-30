@@ -37,6 +37,19 @@ from src.domain.model_models import ModelEvaluation
 from src.domain.research_models import DatasetVersion
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 SOURCE_DB = os.path.join(ROOT, "data", "marketlens.db")
 V2_DB = os.path.join(ROOT, "data", "marketlens_corpus_v2.db")
 PREREG = os.path.join(ROOT, "docs", "PHASE_25_9I_F6B_PREREGISTRATION.md")
@@ -104,7 +117,7 @@ class TestSnapshotIdentity(unittest.TestCase):
         with self.assertRaises(ValueError):
             a_snapshot(observation_count=10, cluster_count=20)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_real_snapshots_are_distinct_and_both_recorded(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -117,7 +130,7 @@ class TestSnapshotIdentity(unittest.TestCase):
         self.assertFalse(new.masquerades_as(old))
         self.assertNotEqual(new.content_hash, old.content_hash)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_feature_and_label_rows_belong_to_observations_of_this_snapshot(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -141,7 +154,7 @@ class TestSnapshotIdentity(unittest.TestCase):
 # 14-15, 19. The old snapshot survives intact
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(SOURCE_DB), "source corpus absent")
+@unittest.skipUnless(_protected_present(SOURCE_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestOldSnapshotPreserved(unittest.TestCase):
 
     def test_the_old_snapshot_is_still_readable(self):
@@ -180,7 +193,7 @@ class TestOldSnapshotPreserved(unittest.TestCase):
         for sample, clusters, effective in rows:
             self.assertEqual((sample, clusters, effective), (5, 4, 4))
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered corpus absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_recorded_v1_hashes_still_match_the_untouched_database(self):
         """
         The registry lives in the new file and describes the old one, so
@@ -198,7 +211,7 @@ class TestOldSnapshotPreserved(unittest.TestCase):
             registry.close()
             source.close()
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered corpus absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_two_snapshots_live_in_different_files(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -213,7 +226,7 @@ class TestOldSnapshotPreserved(unittest.TestCase):
 # 24, 27-28. Maturity and effective sample, recomputed
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestEffectiveSampleRecomputed(unittest.TestCase):
 
     @classmethod
@@ -334,7 +347,7 @@ class TestProtectedHorizonSealed(unittest.TestCase):
         finally:
             conn.close()
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_recovery_quality_was_not_assessed_using_the_protected_horizon(self):
         """
         The modules that judge the recovery contain no reference to the
@@ -354,7 +367,7 @@ class TestProtectedHorizonSealed(unittest.TestCase):
             self.assertNotIn("anchor_v2", source, path)
             self.assertNotIn("d20.abnormal_return", source, path)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_frozen_handoff_excludes_it(self):
         with open(HANDOFF, encoding="utf-8") as handle:
             payload = json.load(handle)
@@ -451,7 +464,7 @@ class TestHoldoutDiscipline(unittest.TestCase):
         finally:
             conn.close()
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_old_holdout_boundary_is_not_the_new_one(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -462,7 +475,7 @@ class TestHoldoutDiscipline(unittest.TestCase):
         self.assertNotEqual(holdout.boundary, OLD_HOLDOUT)
         self.assertGreater(holdout.boundary, OLD_HOLDOUT)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_new_design_is_adequate_and_says_so_explicitly(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -477,7 +490,7 @@ class TestHoldoutDiscipline(unittest.TestCase):
         self.assertTrue(adequacy["non_empty_fold_design"])
         self.assertEqual(adequacy["horizons_not_viable"], [])
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_a_horizon_that_fails_its_threshold_cannot_be_pre_registered(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -585,7 +598,7 @@ class TestFrozenHandoff(unittest.TestCase):
 # F.6B has not been run
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(V2_DB), "recovered snapshot absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestF6BNotRun(unittest.TestCase):
     """F.7 freezes the environment. It does not do the research."""
 

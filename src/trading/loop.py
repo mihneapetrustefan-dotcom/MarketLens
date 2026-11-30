@@ -558,7 +558,8 @@ class TradingLoop:
             market_data_age_days=newest_age,
             signals_available=len(signals),
             portfolio_known=account is not None and account.is_known,
-            risk_known=True,
+            # M02 (QB-141): derived, no longer hard-coded True.
+            risk_known=self._risk_inputs_known(service),
             # Readiness is not permission (Phase 25.9E, §77). A cycle
             # that cannot send -- dry run, pre-submission mode -- needs a
             # usable broker to reach the boundary, not an open ordering
@@ -572,7 +573,7 @@ class TradingLoop:
                                   or getattr(self.stack.gateway,
                                              "submission_forbidden", False))),
             reconciliation_clean=context.get("reconciliation_clean"),
-            database_ok=True,
+            database_ok=self._database_probe(),
             scheduler_age_seconds=((now - last_finished).total_seconds()
                                    if last_finished else None))
         result.health = report.overall
@@ -1276,6 +1277,40 @@ class TradingLoop:
 
         return {"strategies": strategies, "model_versions": model_versions,
                 "predictions": predictions, "trained_models": trained_models}
+
+    def _risk_inputs_known(self, service: PortfolioService) -> Optional[bool]:
+        """
+        M02 (QB-141): is the risk state knowable? True when the constraint set
+        the risk engine will use loads; False when loading it fails. Risk
+        itself is still enforced later, by intake and the validator.
+        """
+        try:
+            constraint_set = service.constraints.load_or_default(service.constraint_version)
+        except Exception:                                   # noqa: BLE001
+            return False
+        return constraint_set is not None
+
+    def _database_probe(self) -> Optional[bool]:
+        """
+        M02 (QB-141): a real probe instead of a hard-coded True. Readable
+        always; writable checked (BEGIN IMMEDIATE, then rolled back -- nothing
+        is written) only when this cycle will persist. None when it cannot
+        be assessed without disturbing an open transaction.
+        """
+        try:
+            self.conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        except Exception:                                   # noqa: BLE001
+            return False
+        if self.config.dry_run:
+            return True
+        if self.conn.in_transaction:
+            return None
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.rollback()
+        except Exception:                                   # noqa: BLE001
+            return False
+        return True
 
     def _confidence_floor(self, service: PortfolioService) -> Optional[float]:
         """

@@ -42,8 +42,13 @@ import os
 import sqlite3
 import argparse
 from datetime import datetime, timezone, timedelta
+from typing import Optional
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from src.safety.protected_paths import allow_from_args, is_protected, refuse, resolve_db  # noqa: E402  (M02, QB-194)
 
 
 def human_mb(byte_count: float) -> str:
@@ -85,12 +90,30 @@ def report_table_sizes(conn: sqlite3.Connection) -> dict:
     return sizes
 
 
-def prune_raw_articles(conn: sqlite3.Connection, keep_days: int) -> int:
+#: M03 (QB-025): archive file name of raw payloads. They live in their OWN
+#: directory, never in the article archive directory (the T7 rebuild counts
+#: every *.jsonl.gz there against its manifest).
+RAW_ARCHIVE_PATTERN = "raw_articles_{month}.jsonl.gz"
+#: An article archive month file; a directory holding one is refused for raw payloads.
+ARTICLE_ARCHIVE_PREFIX = "articles_"
+
+
+def prune_raw_articles(conn: sqlite3.Connection, keep_days: int,
+                       archive_dir: Optional[str] = None) -> int:
     """
-    Delete raw_articles rows older than `keep_days`, keyed on
-    fetched_at. Returns the number of rows deleted. A no-op (returns 0)
+    ARCHIVE, THEN prune raw_articles rows older than `keep_days` (keyed on
+    fetched_at). Returns the number of rows deleted. A no-op (returns 0)
     if the table does not exist — this script must not fail on a
     database that never had Phase 2 installed.
+
+    M03 (WP-2, QB-025, owner decision Q-M03-3 "archive before prune"): a raw
+    payload is the original provider response; it used to be hard-deleted
+    after 14 days with no copy. Every old row is now handed to the SAME
+    verified hand-off as `scripts/archive_old_articles.py` (month file
+    rebuilt beside the real one, fsynced, read back, atomically replaced) as
+    `raw_articles_YYYY-MM.jsonl.gz`, and a row is deleted ONLY once it is
+    verified present there. No archive directory, or a month file that
+    cannot be read to its end -> nothing of that month is deleted.
     """
     exists = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='raw_articles'"
@@ -98,14 +121,56 @@ def prune_raw_articles(conn: sqlite3.Connection, keep_days: int) -> int:
     if not exists:
         print("Tabelul 'raw_articles' nu exista in aceasta baza de date — nimic de curatat aici.")
         return 0
+    if not archive_dir:
+        print("REFUZ (M03, QB-025): niciun director de arhiva — raw_articles NU se sterge fara arhivare.")
+        return 0
+    if os.path.isdir(archive_dir) and any(
+            name.startswith(ARTICLE_ARCHIVE_PREFIX) and name.endswith(".jsonl.gz")
+            for name in os.listdir(archive_dir)):
+        print(f"REFUZ (M03, QB-025): {archive_dir} contine arhive de articole; raw_articles se arhiveaza "
+              f"intr-un director separat — nimic sters.")
+        return 0
+
+    from scripts.archive_old_articles import (  # same verified hand-off (QB-025)
+        DELETE_CHUNK, ArchiveDamaged, _remove_stale_temporaries, append_verified,
+    )
 
     cutoff = (datetime.now(timezone.utc) - timedelta(days=keep_days)).isoformat()
-    before = conn.execute("SELECT COUNT(*) FROM raw_articles").fetchone()[0]
-    conn.execute("DELETE FROM raw_articles WHERE fetched_at < ?", (cutoff,))
-    conn.commit()
-    after = conn.execute("SELECT COUNT(*) FROM raw_articles").fetchone()[0]
-    deleted = before - after
-    print(f"raw_articles: {before} randuri -> {after} randuri (sterse {deleted}, pastrate ultimele {keep_days} zile)")
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("SELECT * FROM raw_articles WHERE fetched_at < ?", (cutoff,)).fetchall()
+    conn.row_factory = None
+    if not rows:
+        print(f"raw_articles: nimic mai vechi de {keep_days} zile.")
+        return 0
+    by_month = {}
+    for row in rows:
+        by_month.setdefault(str(row["fetched_at"])[:7] or "unknown", []).append(dict(row))
+    os.makedirs(archive_dir, exist_ok=True)
+    _remove_stale_temporaries(archive_dir)
+    verified, damaged = [], []
+    for month, records in sorted(by_month.items()):
+        path = os.path.join(archive_dir, RAW_ARCHIVE_PATTERN.format(month=month))
+        try:
+            append_verified(path, records, "raw_id")
+        except ArchiveDamaged as exc:
+            damaged.append(month)
+            print(f"::warning title=Arhiva raw deteriorata::{path}: {exc}. {len(records)} randuri raman.")
+            continue
+        verified.extend(r["raw_id"] for r in records)
+    deleted = 0
+    if verified:
+        try:
+            for offset in range(0, len(verified), DELETE_CHUNK):
+                chunk = verified[offset:offset + DELETE_CHUNK]
+                conn.execute(f"DELETE FROM raw_articles WHERE raw_id IN ({','.join('?' * len(chunk))})",
+                             chunk)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        deleted = len(verified)
+    print(f"raw_articles: {len(rows)} randuri vechi; arhivate si verificate {deleted}, sterse {deleted}"
+          + (f"; luni cu arhiva deteriorata (nimic sters): {damaged}" if damaged else ""))
     return deleted
 
 
@@ -123,9 +188,18 @@ def vacuum(conn: sqlite3.Connection) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Diagnose and reduce MarketLens database file size.")
-    parser.add_argument("db_path", nargs="?", default=os.path.join(REPO_ROOT, "data", "marketlens.db"))
+    # M02 (QB-194): the database is required (no default); the protected
+    # snapshot additionally needs the explicit --allow-protected-db.
+    parser.add_argument("db_path", help="database to modify (required, no default)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept a protected database path (owner or CI only)")
     parser.add_argument("--keep-days", type=int, default=14,
                          help="Days of raw_articles payloads to retain (default: 14).")
+    parser.add_argument("--archive-dir", default=None,
+                        help="Where old raw payloads are archived before they are pruned "
+                             "(M03, QB-025). No default: without it NOTHING is pruned. It must be "
+                             "its own directory (not the article archive) and must be preserved "
+                             "(e.g. committed) before the database is published.")
     args = parser.parse_args()
 
     if not os.path.exists(args.db_path):
@@ -135,10 +209,16 @@ def main() -> int:
     size_before = os.path.getsize(args.db_path)
     print(f"Dimensiune fisier INAINTE: {human_mb(size_before)}")
 
-    conn = sqlite3.connect(args.db_path)
+    conn = resolve_db(args.db_path, apply=True, allow_protected=allow_from_args(args))
     report_table_sizes(conn)
 
-    prune_raw_articles(conn, args.keep_days)
+    # M03 (QB-025, review finding): no implicit archive location. A default
+    # beside the database meant a CI runner "verified" raw payloads on a
+    # disposable disk, deleted them and published the database without them.
+    archive_dir = args.archive_dir
+    if archive_dir and is_protected(os.path.join(os.path.abspath(archive_dir), RAW_ARCHIVE_PATTERN)):
+        refuse(f"refusing a protected location as the raw archive directory: {archive_dir}")
+    prune_raw_articles(conn, args.keep_days, archive_dir)
     vacuum(conn)
     conn.close()
 

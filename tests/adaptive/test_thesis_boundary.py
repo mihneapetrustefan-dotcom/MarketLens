@@ -39,6 +39,19 @@ from tests.adaptive.test_position_thesis import (
 
 UTC = timezone.utc
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 THESIS_MODULES = ("thesis.py", "thesis_repository.py")
 
 
@@ -256,9 +269,11 @@ class TestPersistence(unittest.TestCase):
                 index += 1
 
     def test_production_databases_hold_no_thesis_tables(self):
+        if not protected_tests_allowed():   # M02 (QB-216): explicit opt-in only
+            self.skipTest(PROTECTED_TESTS_SKIP_REASON)
         for db in ("data/marketlens.db", "data/capture/intraday_capture.db"):
             path = os.path.join(ROOT, db)
-            if not os.path.exists(path):
+            if not _protected_present(path):
                 continue
             conn = sqlite3.connect("file:%s?mode=ro" % path.replace("\\", "/"),
                                    uri=True)

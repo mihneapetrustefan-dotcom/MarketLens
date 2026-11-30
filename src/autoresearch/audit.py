@@ -53,12 +53,15 @@ def record(conn: sqlite3.Connection, *, actor: Actor, action: str,
     audit_id = "aud-" + _digest({
         "a": action, "h": hypothesis_id, "q": question_id,
         "e": experiment_id, "t": utcnow()})[:20]
+    # M03 (QB-196): an audit table is append-only; a duplicate id is ignored,
+    # never allowed to replace an earlier audit row.
     conn.execute("""
-        INSERT OR REPLACE INTO autoresearch_audit (
+        INSERT INTO autoresearch_audit (
             audit_id, method_version, actor, action, question_id,
             hypothesis_id, experiment_id, cycle_id, decision, reason,
             evidence_json, occurred_at
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT DO NOTHING
     """, (audit_id, RESEARCH_METHOD_VERSION, actor.value, action,
           question_id, hypothesis_id, experiment_id, cycle_id, decision,
           (reason or "")[:MAX_REASON],

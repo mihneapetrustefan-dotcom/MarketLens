@@ -71,6 +71,13 @@ class GenerationReport:
     signals_suppressed: int = 0
     duplicates_skipped: int = 0
     signals_superseded: int = 0
+    #: Signals stored already SUPERSEDED because a newer ACTIVE signal for
+    #: the same strategy and instrument existed when they arrived (they are
+    #: included in `signals_created`: the claim is recorded, never active).
+    stale_on_arrival: int = 0
+    #: Candidates whose signal id was already taken by a DIFFERENT recorded
+    #: claim. Not written (included in `duplicates_skipped`).
+    history_conflicts: int = 0
     strategies_run: int = 0
     suppression_reasons: Dict[str, int] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
@@ -127,6 +134,31 @@ class SignalEngine:
               SignalStatus.ACTIVE.value, cutoff.isoformat())).fetchall()
         return self.repository.get(rows[0][0]) if rows else None
 
+    def _find_newer_active(self, signal: Signal) -> Optional[str]:
+        """
+        The id of an ACTIVE signal from the same strategy for the same
+        instrument built from NEWER information, if one exists.
+
+        `_find_superseded` only looks backwards, so a signal arriving out
+        of chronological order -- contexts are not processed oldest first --
+        used to be stored ACTIVE next to the newer one: two live views of
+        one instrument, possibly in opposite directions, until one expired.
+        A signal that is already out of date when it arrives is recorded
+        (its claim is history) but is never active.
+        """
+        cutoff = signal.provenance.source_information_cutoff
+        if cutoff is None:
+            return None
+        row = self.repository.conn.execute("""
+            SELECT signal_id FROM signals
+            WHERE instrument_id = ? AND strategy_id = ? AND status = ?
+              AND source_information_cutoff IS NOT NULL
+              AND source_information_cutoff > ?
+            ORDER BY source_information_cutoff ASC LIMIT 1
+        """, (signal.instrument_id, signal.provenance.strategy_id,
+              SignalStatus.ACTIVE.value, cutoff.isoformat())).fetchone()
+        return row[0] if row else None
+
     def process_candidate(self, candidate: SignalCandidate,
                           report: GenerationReport,
                           now: Optional[datetime] = None,
@@ -146,6 +178,16 @@ class SignalEngine:
             report.duplicates_skipped += 1
             return existing
 
+        if apply and self.repository.history_conflict(signal) is not None:
+            # The id is taken by a DIFFERENT recorded claim. Writing would
+            # erase that signal; it is kept and this one is not stored.
+            report.duplicates_skipped += 1
+            report.history_conflicts += 1
+            report.notes.append(
+                f"signal id {signal.signal_id} already records a different claim for "
+                f"{signal.instrument_id}; the stored signal was kept, the new one not written")
+            return self.repository.get(signal.signal_id)
+
         is_suppressed = signal.status == SignalStatus.SUPPRESSED
         if is_suppressed:
             report.signals_suppressed += 1
@@ -164,10 +206,28 @@ class SignalEngine:
         # suppressed signal represents the system declining to speak,
         # which must not silence a previous, valid view.
         superseded = None if is_suppressed else self._find_superseded(signal)
+        newer_active = None if is_suppressed else self._find_newer_active(signal)
 
-        self.repository.save(signal)
+        # ONE TRANSACTION. The save and the supersession used to be two
+        # commits; a failure between them left two ACTIVE signals for one
+        # strategy and instrument, with nothing to say which was current.
+        conn = self.repository.conn
+        try:
+            self.repository.save(signal, commit=False)
+            if newer_active is not None:
+                # Out of date on arrival: recorded, pointing at the view that
+                # replaced it, and never active. It supersedes nothing.
+                self.repository.supersede(signal.signal_id, newer_active, commit=False)
+            elif superseded is not None:
+                self.repository.supersede(superseded.signal_id, signal.signal_id, commit=False)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        if newer_active is not None:
+            report.stale_on_arrival += 1
+            return self.repository.get(signal.signal_id) or signal
         if superseded is not None:
-            self.repository.supersede(superseded.signal_id, signal.signal_id)
             report.signals_superseded += 1
 
         return signal

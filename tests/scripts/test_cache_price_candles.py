@@ -186,6 +186,11 @@ class TestMainDryRun(unittest.TestCase):
         os.remove(self.db_path)
 
     def test_dry_run_makes_no_network_call_and_writes_nothing(self):
+        # M03 (Phase 0, intended M02 contract change): the dry run works on a
+        # read-only in-memory copy and creates nothing in the file; the file
+        # is asserted byte-identical rather than "has an empty table".
+        with open(self.db_path, "rb") as handle:
+            before = handle.read()
         argv = sys.argv
         sys.argv = ["x", "--db", self.db_path, "--dry-run"]
         try:
@@ -197,9 +202,15 @@ class TestMainDryRun(unittest.TestCase):
         finally:
             sys.argv = argv
         self.assertEqual(result, 0)
+        with open(self.db_path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
         conn = sqlite3.connect(self.db_path)
-        self.assertEqual(conn.execute("SELECT COUNT(*) FROM price_candle_cache").fetchone()[0], 0)
-        conn.close()
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "price_candle_cache" in tables:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM price_candle_cache").fetchone()[0], 0)
+        finally:
+            conn.close()
 
     def test_missing_api_key_without_dry_run_refuses(self):
         argv = sys.argv
@@ -247,9 +258,14 @@ class TestCacheBenchmark(unittest.TestCase):
     def test_second_call_with_same_anchors_is_fully_cached(self):
         from scripts.cache_price_candles import cache_benchmark, BENCHMARK_INSTRUMENT_ID
         from unittest.mock import MagicMock
+        from src.impact.polygon_connector import FetchResult
         connector = MagicMock()
         connector.get_daily_candles.return_value = []
         connector.get_minute_candles.return_value = []
+        # M03 (QB-061): the cache asks the connector for a fetch WITH its
+        # outcome; a genuine empty answer is ok_empty (and is coverage).
+        connector.fetch_daily_result.return_value = FetchResult(True, [], "ok_empty")
+        connector.fetch_minute_result.return_value = FetchResult(True, [], "ok_empty")
         anchors = [PUB]
         cache_benchmark(self.conn, connector, anchors, dry_run=False)
         daily_calls, _, minute_calls, _ = cache_benchmark(self.conn, connector, anchors, dry_run=False)

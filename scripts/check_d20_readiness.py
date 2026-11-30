@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import scripts.validate_d20_reversal as V
 from src.impact import label_readiness as R
 from src.research import protected_ledger as L
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREREGISTRATION_DOC = os.path.join(REPO_ROOT, "docs", "PHASE_25_9B_PREREGISTRATION.md")
@@ -108,14 +109,15 @@ def evaluate_readiness(conn: sqlite3.Connection, now: datetime,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", required=True)
-    parser.add_argument("--ledger", default=L.DEFAULT_LEDGER)
+    add_db_arguments(parser)
+    parser.add_argument("--ledger", required=True,
+                        help="protected-test ledger (required, no default: M02, QB-202)")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--details", action="store_true",
                         help="list pending and excluded observations with reasons")
     args = parser.parse_args()
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=False, allow_protected=allow_from_args(args))
     now = datetime.now(timezone.utc)
     report = evaluate_readiness(conn, now, args.ledger)
 

@@ -110,6 +110,10 @@ class ScoringReport:
     skipped_no_features: int = 0
     skipped_leaky_features: int = 0
     skipped_too_old: int = 0
+    #: Observations at or before the model's own training end. They are
+    #: (or could be) rows the model was FITTED on; a "prediction" of them
+    #: is recall, not a forecast, and is never produced.
+    skipped_in_sample: int = 0
     feature_coverage: Dict[str, int] = field(default_factory=dict)
     newest_cutoff: Optional[datetime] = None
 
@@ -139,6 +143,7 @@ class ScoringReport:
                 "no_features": self.skipped_no_features,
                 "leaky_features": self.skipped_leaky_features,
                 "too_old": self.skipped_too_old,
+                "in_sample": self.skipped_in_sample,
             },
             "newest_cutoff": (self.newest_cutoff.isoformat()
                               if self.newest_cutoff else None),
@@ -228,9 +233,24 @@ def load_model(conn: sqlite3.Connection,
 def candidates(conn: sqlite3.Connection, model: TrainedModel,
                max_age_days: Optional[float] = 30.0,
                now: Optional[datetime] = None,
-               rescore: bool = False) -> List[Tuple[str, datetime]]:
+               rescore: bool = False,
+               skipped: Optional[Dict[str, int]] = None) -> List[Tuple[str, datetime]]:
     """
-    Observations this model has not scored yet.
+    Observations this model has not scored yet AND was not trained on.
+
+    IN-SAMPLE ROWS ARE NEVER SCORED (2026-11-13). The window reaches 30
+    days back, and a model's training set routinely reaches into those 30
+    days, so this stage used to "predict" observations the model had been
+    fitted on. Those rows then became signals and were measured by the
+    outcome stage as if they were forecasts -- in-sample fit reported as
+    out-of-sample accuracy. An observation whose cutoff lies inside the
+    model's training window (`train_start` .. `train_end`, both ends
+    included; from the beginning of time when no start is recorded) is
+    skipped and counted in `skipped["in_sample"]`.
+    A model with no recorded training end cannot be shown to be clean of
+    any observation, but refusing everything would stop models trained
+    before this rule existed; they score as before and the caller is told
+    (`skipped["no_train_end"]`).
 
     `max_age_days` bounds how far back to reach. Scoring a two-month-old
     event produces a prediction the signal layer will immediately
@@ -255,9 +275,16 @@ def candidates(conn: sqlite3.Connection, model: TrainedModel,
     sql += " ORDER BY o.information_cutoff DESC"
 
     out: List[Tuple[str, datetime]] = []
+    counts = skipped if skipped is not None else {}
+    counts.setdefault("in_sample", 0)
+    counts["no_train_end"] = 1 if model.train_end is None else 0
     for observation_id, cutoff_str in conn.execute(sql, params):
         cutoff = _parse(cutoff_str)
         if cutoff is None:
+            continue
+        if (model.train_end is not None and cutoff <= model.train_end
+                and (model.train_start is None or cutoff >= model.train_start)):
+            counts["in_sample"] += 1
             continue
         if max_age_days is not None:
             if (now - cutoff) > timedelta(days=max_age_days):
@@ -287,13 +314,29 @@ def build_matrix(conn: sqlite3.Connection, model: TrainedModel,
     cutoffs = {r[0]: r[1] for r in rows}
     placeholders = ",".join("?" * len(observation_ids))
 
+    # TRAINING-SERVING CONSISTENCY. A model fitted on point-in-time labels
+    # was fitted under the point-in-time FEATURE POLICY: some stored values
+    # were refused, and three pre-event statistics came from
+    # `pit_event_baselines` instead. Serving it anything else would hand it
+    # inputs it never saw. The same function decides here as in training.
+    from src.modeling import dataset as training_dataset
+    point_in_time = model.specification.label_version == training_dataset.PIT_LABEL_VERSION
+
     by_observation: Dict[str, Dict[str, float]] = {}
-    for observation_id, name, value_json, as_of in conn.execute(f"""
-        SELECT observation_id, qualified_name, value_json, as_of
+    if point_in_time:
+        for observation_id, values in training_dataset.pit_baseline_features(
+                conn, observation_ids).items():
+            by_observation[observation_id] = {name: value for name, value in values.items()
+                                              if name in model.feature_names}
+    for observation_id, name, value_json, as_of, source, calculation in conn.execute(f"""
+        SELECT observation_id, qualified_name, value_json, as_of, source, calculation
         FROM research_features WHERE observation_id IN ({placeholders})
     """, observation_ids):
         if name not in model.feature_names:
             continue          # not part of this model's contract
+        if point_in_time and training_dataset.pit_exclusion_reason(
+                name, source, calculation, None, None) is not None:
+            continue          # refused at training; treated as absent here too
         try:
             value = json.loads(value_json) if value_json else None
         except (ValueError, TypeError):
@@ -371,8 +414,10 @@ def score(conn: sqlite3.Connection,
         deployable=verdict.deployable,
         eligibility_reasons=list(verdict.reasons))
 
-    rows = candidates(conn, model, max_age_days, now, rescore)
+    skipped: Dict[str, int] = {}
+    rows = candidates(conn, model, max_age_days, now, rescore, skipped=skipped)
     report.candidates = len(rows)
+    report.skipped_in_sample = skipped.get("in_sample", 0)
     if rows:
         report.newest_cutoff = max(r[1] for r in rows)
 
@@ -397,6 +442,11 @@ def score(conn: sqlite3.Connection,
     return predictions, report
 
 
+def _utc_now_iso() -> str:
+    from datetime import datetime as _dt, timezone as _tz
+    return _dt.now(_tz.utc).isoformat()
+
+
 def save_predictions(conn: sqlite3.Connection,
                      predictions: Sequence[Any]) -> int:
     """
@@ -412,15 +462,36 @@ def save_predictions(conn: sqlite3.Connection,
     rather than in a new near-empty module; move it if a model
     repository ever grows.
     """
+    # M03 (QB-193): EXPLICIT SUPERSESSION. Once
+    # scripts/migrate_unique_indexes.py --apply has added `superseded_by` /
+    # `superseded_at` and the UNIQUE (trained_model_id, observation_id) index
+    # over current rows, a new prediction for a pair first marks the current
+    # one superseded (only those two marker columns change; its values stay).
+    # Before the migration nothing changes here, and consumers keep the newest
+    # prediction per pair (src/outcomes/pipeline.py).
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(predictions)")}
+    supersede = {"superseded_by", "superseded_at"} <= columns
     for p in predictions:
+        if supersede and p.trained_model_id and p.observation_id:
+            conn.execute("""
+                UPDATE predictions SET superseded_by = ?, superseded_at = ?
+                WHERE trained_model_id = ? AND observation_id = ? AND superseded_at IS NULL
+                  AND prediction_id != ?
+            """, (p.prediction_id,
+                  p.predicted_at.isoformat() if p.predicted_at else _utc_now_iso(),
+                  p.trained_model_id, p.observation_id, p.prediction_id))
+        # M03 (QB-193): a stored prediction is never rewritten (the id is a
+        # uuid, so REPLACE never fired anyway; with the unique index it could
+        # have deleted another row).
         conn.execute("""
-            INSERT OR REPLACE INTO predictions (
+            INSERT INTO predictions (
                 prediction_id, trained_model_id, model_qualified_id, observation_id,
                 predicted_value, predicted_class, class_probabilities_json, confidence,
                 prediction_interval_low, prediction_interval_high, uncertainty_basis,
                 information_cutoff, feature_set_version, predicted_at,
                 is_abstention, abstention_reason
             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT (prediction_id) DO NOTHING
         """, (
             p.prediction_id, p.trained_model_id, p.model_qualified_id,
             p.observation_id, p.predicted_value, p.predicted_class,

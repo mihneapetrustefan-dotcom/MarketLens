@@ -29,6 +29,19 @@ from src.domain.paper_models import DataFreshness
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
+
 
 class TestExecutionFreshnessPolicy(unittest.TestCase):
     """§3.D -- the rule the last four capture sessions were judged by."""
@@ -193,13 +206,14 @@ class TestLegacyBehaviourUnchanged(unittest.TestCase):
 
     def test_the_status_script_writes_nothing(self):
         capture_db = os.path.join(ROOT, "data", "capture", "intraday_capture.db")
-        before = os.path.getmtime(capture_db) if os.path.exists(capture_db) else None
+        # M02 (QB-216): metadata of the capture store only with the owner's opt-in.
+        before = os.path.getmtime(capture_db) if _protected_present(capture_db) else None
         environment = dict(os.environ)
         environment["PYTHONPATH"] = os.path.abspath(ROOT)
         subprocess.run([sys.executable,
                         os.path.join(ROOT, "scripts", "adaptive_status.py")],
                        capture_output=True, text=True, env=environment, timeout=120)
-        after = os.path.getmtime(capture_db) if os.path.exists(capture_db) else None
+        after = os.path.getmtime(capture_db) if _protected_present(capture_db) else None
         self.assertEqual(before, after, "the diagnostic must not touch the store")
 
     def test_persistence_is_added_only_where_a_phase_justified_it(self):

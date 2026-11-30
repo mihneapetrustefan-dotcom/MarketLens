@@ -48,6 +48,23 @@ MANDATORY_BASELINES = [
     ModelFamily.BASELINE_MAJORITY_CLASS,
 ]
 
+#: The baselines of a REGRESSION task (2026-11-13). The majority-class
+#: baseline emits a class indicator -- 1.0 or 0.0 -- and used to be scored
+#: here on MAE against a RETURN: an "error" of roughly one, which any
+#: model beats and which therefore tested nothing. A return forecast is
+#: compared with the two honest constants instead: the training mean, and
+#: zero (no abnormal return at all, the null a model must actually beat).
+MANDATORY_REGRESSION_BASELINES = [
+    ModelFamily.BASELINE_HISTORICAL_MEAN,
+    ModelFamily.BASELINE_CONSTANT,
+]
+
+
+def mandatory_baselines(task: PredictionTask) -> List[ModelFamily]:
+    """The fixed baselines for a task. Still not the caller's to choose."""
+    return (MANDATORY_BASELINES if task == PredictionTask.DIRECTION
+            else MANDATORY_REGRESSION_BASELINES)
+
 
 # ============================================================
 # Metrics (spec §25)
@@ -353,6 +370,24 @@ class ModelingEngine:
         predicted = algorithms.predict_batch(model.parameters, X_clean)
         abstentions = sum(1 for p in predicted if p is None)
         evaluation.abstention_rate = round(abstentions / len(predicted), 4)
+
+        # ONE POPULATION (2026-11-13). The model abstains on a row with a
+        # missing feature; a constant baseline answers every row. Scoring
+        # each on "the rows it answered" compared the model on the complete
+        # rows with the baselines on ALL rows -- two different test sets
+        # under one headline. Everything is now scored on the rows the
+        # model answered, and the count is on the record.
+        answered = [index for index, value in enumerate(predicted) if value is not None]
+        X_scored = [X_clean[index] for index in answered]
+        Y_scored = [Y_clean[index] for index in answered]
+        predicted = [predicted[index] for index in answered]
+        evaluation.sample_size = len(answered)
+        if abstentions:
+            evaluation.notes.append(
+                f"scored on {len(answered)} of {len(Y_clean)} test rows (the model abstained on "
+                f"{abstentions}); every baseline is scored on the same {len(answered)} rows")
+        X_clean, Y_clean = X_scored, Y_scored
+
         evaluation.metrics = compute_metrics(
             model.specification.task, Y_clean, predicted,
             prediction_threshold=algorithms.decision_threshold(model.parameters))
@@ -360,7 +395,7 @@ class ModelingEngine:
         metric_name = primary_metric_name(model.specification.task)
         model_score = evaluation.metrics.get(metric_name)
 
-        for baseline_family in MANDATORY_BASELINES:
+        for baseline_family in mandatory_baselines(model.specification.task):
             baseline_parameters = algorithms.fit(baseline_family, X_train, Y_train)
             baseline_predicted = algorithms.predict_batch(baseline_parameters, X_clean)
             # Each baseline is scored in ITS OWN output space. A

@@ -116,8 +116,11 @@ class BacktestEngine:
         self.guard = TemporalGuard(run_id=self.backtest_id)
         self.calendar = MarketCalendar(conn)
         self.classifier = InstrumentClassifier(conn)
+        # M03 (QB-067, review finding): the portfolio service values the book
+        # and computes risk under the SAME valuation version as the engine.
         self.service = PortfolioService(
-            conn, constraint_version=configuration.constraint_set_version)
+            conn, constraint_version=configuration.constraint_set_version,
+            valuation_version=getattr(configuration, "valuation_version", "valuation-v1"))
 
     # ---------------- identity ----------------
 
@@ -134,7 +137,7 @@ class BacktestEngine:
             config_fingerprint=config.fingerprint(),
             risk_engine_version=RISK_ENGINE_VERSION,
             constraint_set_version=config.constraint_set_version,
-            sizing_version="v1",
+            sizing_version=config.sizing_version,
             execution_model_version=config.execution.version,
             cost_model_version=config.costs.version,
             slippage_model_version=config.slippage.version,
@@ -211,12 +214,19 @@ class BacktestEngine:
 
     # ---------------- pricing helpers ----------------
 
+    def _valuation_bar(self, instrument_id: str, moment: datetime):
+        """M03 (QB-067): the valuation bar under the run's valuation version."""
+        version = getattr(self.configuration, "valuation_version", "valuation-v1")
+        if version == "valuation-v2":
+            return self.calendar.bar_known_at_or_before(instrument_id, moment)
+        return self.calendar.bar_at_or_before(instrument_id, moment)
+
     def _prices_at(self, instrument_ids: Sequence[str],
                    moment: datetime) -> Dict[str, Optional[float]]:
         """Closing marks knowable at `moment`. Never reads a later bar."""
         out: Dict[str, Optional[float]] = {}
         for instrument_id in instrument_ids:
-            bar = self.calendar.bar_at_or_before(instrument_id, moment)
+            bar = self._valuation_bar(instrument_id, moment)
             if bar is None or bar.close is None:
                 out[instrument_id] = None
                 continue
@@ -231,7 +241,7 @@ class BacktestEngine:
             return []
         series: List[Tuple[datetime, float]] = []
         for anchor in anchors:
-            bar = self.calendar.bar_at_or_before(instrument_id, anchor)
+            bar = self._valuation_bar(instrument_id, anchor)
             if bar is not None and bar.close:
                 series.append((anchor, bar.close))
         return series
@@ -309,9 +319,10 @@ class BacktestEngine:
                                  base_currency=config.base_currency)
         executor = SimulationExecutor(
             self.calendar, config.costs, config.slippage, config.execution, self.guard)
-        sizing = (VolatilityTargetSizing()
+        sizing = (VolatilityTargetSizing(version=config.sizing_version)
                   if config.sizing_strategy_id == "volatility_target"
-                  else FixedFractionSizing(config.sizing_target_weight))
+                  else FixedFractionSizing(config.sizing_target_weight,
+                                           version=config.sizing_version))
 
         classifications = self.classifier.classify(universe)
         sector_by_instrument = {i: c.sector_id for i, c in classifications.items()}
@@ -332,8 +343,7 @@ class BacktestEngine:
 
             benchmark_value = None
             if config.benchmark_instrument_id:
-                bar = self.calendar.bar_at_or_before(
-                    config.benchmark_instrument_id, anchor)
+                bar = self._valuation_bar(config.benchmark_instrument_id, anchor)
                 benchmark_value = bar.close if bar else None
 
             result.equity_curve.append(EquityPoint(

@@ -85,6 +85,10 @@ class ValidationConfig:
     supported_instruments: Set[str] = field(default_factory=set)
     #: How long a produced signal stays valid.
     validity_days: float = 5.0
+    #: Suppress a signal whose supporting evaluation was small-sample.
+    #: Turning this off lifts ONLY the suppression: the caveat stays on the
+    #: signal and its confidence stays halved.
+    suppress_on_small_sample: bool = True
 
 
 class SignalValidator:
@@ -186,11 +190,23 @@ class SignalValidator:
             notes.append("contributing models disagree on direction")
 
         # --- small-sample evidence ---
-        if any("small-sample" in c for c in candidate.explanation.caveats):
+        if config.suppress_on_small_sample and any(
+                "small-sample" in c for c in candidate.explanation.caveats):
             reasons.append(SuppressionReason.SMALL_SAMPLE_EVIDENCE)
             notes.append("supporting evaluation was flagged small-sample")
 
         valid_from = cutoff or moment
+        # --- born expired. Validity runs from the information cutoff and the
+        # freshness limit above is longer than the validity, so a signal
+        # could pass every check and already be past `valid_until` when it
+        # was created: ACTIVE for the rest of the run, able to supersede a
+        # live signal, then expired by the same run. A view that is over
+        # before it is stated is not issued. ---
+        if (valid_from + timedelta(days=config.validity_days) <= moment
+                and SuppressionReason.STALE_PREDICTION not in reasons):
+            reasons.append(SuppressionReason.STALE_PREDICTION)
+            notes.append(f"validity ({config.validity_days} days from the information cutoff) "
+                         f"had already ended when the signal was created")
         signal = Signal(
             signal_id=self.signal_id_for(candidate),
             instrument_id=candidate.instrument_id,

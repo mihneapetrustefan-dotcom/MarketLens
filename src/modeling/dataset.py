@@ -1,0 +1,283 @@
+"""
+src/modeling/dataset.py
+-------------------------------
+The training dataset as rows that carry their own temporal facts: for
+every observation, the decision cutoff, the features available at it,
+the label, WHEN the label became known, and what it shares with others.
+
+TWO LABEL VERSIONS, NEVER MIXED
+-----------------------------------
+`v1` (the production default, unchanged): labels from `research_labels`,
+every numeric feature, exactly what scheduled training has always read.
+
+`pit-session-v1` (opt-in): labels from `pit_event_labels`, resolved by
+the point-in-time definition, with a FEATURE POLICY (`pit-features-v1`)
+that admits only features shown to be knowable at the cutoff:
+
+  excluded  the three legacy phase-6 statistics (they include the event
+            session); the point-in-time baselines of `pit_event_baselines`
+            take their place under their own names (`*_pit`);
+  excluded  features that are the FINAL fused state of an event and may
+            contain reports published after the cutoff (TD-32);
+  excluded  feature-store rows computed before the availability rule was
+            applied (their `calculation` does not carry its tag);
+  excluded  any feature whose `as_of` is after the observation's cutoff.
+
+Every exclusion is counted by reason in the dataset report, so the
+evaluation population is explicit and reproducible.
+
+LABEL RESOLUTION TIME
+-------------------------
+A point-in-time label carries `resolved_at`: the publication of its
+outcome close. A legacy label carries `measured_at`, which is the START
+stamp of its end session (New York midnight); the close of that session
+is known only later the same day, so one day is added. The correction
+can only make a label resolve later, i.e. purge more, never less.
+
+Read-only. Nothing here writes to any table.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+
+from src.impact.session_labels import LABEL_DEFINITION
+from src.marketdata.candle_availability import AVAILABILITY_RULE_VERSION
+from src.modeling.walk_forward import Row
+
+LEGACY_LABEL_VERSION = "v1"
+PIT_LABEL_VERSION = LABEL_DEFINITION
+LABEL_VERSIONS = (LEGACY_LABEL_VERSION, PIT_LABEL_VERSION)
+
+PIT_FEATURE_POLICY = "pit-features-v1"
+LEGACY_FEATURE_POLICY = "all-numeric-v1"
+
+PHASE8_SOURCE = "phase8_feature_engine"
+
+LEGACY_PHASE6_STATISTICS = (
+    "volatility.pre_volatility", "liquidity.baseline_mean_volume", "liquidity.baseline_std_volume")
+FINAL_STATE_FEATURES = ("event.confidence", "event.quality_confidence", "event.independent_source_count")
+PIT_BASELINE_FEATURES = {
+    "volatility.pre_volatility_pit": "pre_volatility",
+    "liquidity.baseline_mean_volume_pit": "baseline_mean_volume",
+    "liquidity.baseline_std_volume_pit": "baseline_std_volume",
+}
+
+REASON_PHASE6 = "legacy phase-6 statistic: includes the event session (replaced by *_pit)"
+REASON_FINAL_STATE = "final fused state: may include reports published after the cutoff (TD-32)"
+REASON_UNTAGGED = f"computed before the availability rule ({AVAILABILITY_RULE_VERSION}) was applied"
+REASON_AS_OF = "as_of is after the observation's cutoff"
+
+#: See the module docstring: a legacy label's `measured_at` is the start
+#: stamp of its end session.
+LEGACY_RESOLUTION_ALLOWANCE = timedelta(days=1)
+
+_LABEL_NAME = re.compile(r"^(d\d+)\.(abnormal_return|raw_return)$")
+
+
+def _parse(value) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        (name,)).fetchone() is not None
+
+
+def _number(value_json) -> Optional[float]:
+    try:
+        value = json.loads(value_json) if value_json else None
+    except (ValueError, TypeError):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def pit_exclusion_reason(name: str, source: Optional[str], calculation: Optional[str],
+                         as_of, cutoff: Optional[datetime]) -> Optional[str]:
+    """
+    Why the point-in-time feature policy refuses one feature value, or
+    None when it admits it. ONE definition, used by training and by
+    scoring, so a model is served exactly the features it was fitted on.
+    """
+    if name in LEGACY_PHASE6_STATISTICS:
+        return REASON_PHASE6
+    if name in FINAL_STATE_FEATURES:
+        return REASON_FINAL_STATE
+    if source == PHASE8_SOURCE and AVAILABILITY_RULE_VERSION not in (calculation or ""):
+        return REASON_UNTAGGED
+    moment = _parse(as_of)
+    if moment is not None and cutoff is not None and moment > cutoff:
+        return REASON_AS_OF
+    return None
+
+
+def pit_baseline_features(conn: sqlite3.Connection, observation_ids=None) -> Dict[str, Dict[str, float]]:
+    """The point-in-time pre-event baselines, as `*_pit` features per observation."""
+    if not _table_exists(conn, "pit_event_baselines"):
+        return {}
+    wanted = set(observation_ids) if observation_ids is not None else None
+    columns = ", ".join(PIT_BASELINE_FEATURES.values())
+    out: Dict[str, Dict[str, float]] = {}
+    for row in conn.execute(f"SELECT observation_id, {columns} FROM pit_event_baselines WHERE eligible = 1"):
+        if wanted is not None and row[0] not in wanted:
+            continue
+        for name, value in zip(PIT_BASELINE_FEATURES, row[1:]):
+            if value is not None:
+                out.setdefault(row[0], {})[name] = float(value)
+    return out
+
+
+def information_groups(conn: sqlite3.Connection, event_ids) -> Dict[str, FrozenSet[str]]:
+    """
+    What each canonical event is made of: itself, its reports, and the
+    articles behind those reports. Two observations that share any of
+    these are one piece of information seen twice.
+    """
+    groups: Dict[str, set] = {event_id: {f"event:{event_id}"} for event_id in event_ids if event_id}
+    if not groups or not _table_exists(conn, "canonical_event_reports"):
+        return {key: frozenset(value) for key, value in groups.items()}
+    has_evidence = _table_exists(conn, "event_evidence")
+    ids = sorted(groups)
+    for offset in range(0, len(ids), 400):
+        chunk = ids[offset:offset + 400]
+        marks = ",".join("?" * len(chunk))
+        reports: Dict[str, List[str]] = {}
+        for event_id, report_id in conn.execute(
+                f"SELECT canonical_event_id, report_id FROM canonical_event_reports "
+                f"WHERE canonical_event_id IN ({marks})", chunk):
+            groups[event_id].add(f"report:{report_id}")
+            reports.setdefault(report_id, []).append(event_id)
+        if has_evidence and reports:
+            report_ids = sorted(reports)
+            for inner in range(0, len(report_ids), 400):
+                part = report_ids[inner:inner + 400]
+                for report_id, article_id in conn.execute(
+                        f"SELECT event_id, article_id FROM event_evidence "
+                        f"WHERE event_id IN ({','.join('?' * len(part))})", part):
+                    for event_id in reports.get(report_id, []):
+                        groups[event_id].add(f"article:{article_id}")
+    return {key: frozenset(value) for key, value in groups.items()}
+
+
+def load_rows(conn: sqlite3.Connection, label_name: str,
+              label_version: str = LEGACY_LABEL_VERSION) -> Tuple[List[str], List[Row], Dict[str, Any]]:
+    """
+    Returns (feature_names, rows, report). Rows are ordered by cutoff and
+    contain only observations that are usable AND have a resolved label.
+    """
+    if label_version not in LABEL_VERSIONS:
+        raise ValueError(f"unknown label version {label_version!r}; expected one of {LABEL_VERSIONS}")
+    pit = label_version == PIT_LABEL_VERSION
+    report: Dict[str, Any] = {
+        "label_name": label_name, "label_version": label_version,
+        "feature_policy": PIT_FEATURE_POLICY if pit else LEGACY_FEATURE_POLICY,
+        "feature_exclusions": {}, "features_excluded_by_name": {},
+    }
+
+    observations = conn.execute(
+        "SELECT observation_id, information_cutoff, event_cluster_id, quality_level, event_id, "
+        "instrument_id FROM research_observations WHERE information_cutoff IS NOT NULL "
+        "ORDER BY information_cutoff, observation_id").fetchall()
+    report["observations_by_quality"] = dict(Counter(row[3] for row in observations))
+    usable = [row for row in observations if row[3] != "invalid"]
+    report["observations_usable"] = len(usable)
+    cutoffs = {row[0]: _parse(row[1]) for row in usable}
+
+    # ---- labels ---------------------------------------------------------
+    labels: Dict[str, Tuple[float, Optional[datetime], Optional[str], Optional[float]]] = {}
+    if pit:
+        match = _LABEL_NAME.match(label_name or "")
+        if not match:
+            raise ValueError(f"{label_name!r} is not a point-in-time label name (dN.abnormal_return "
+                             f"or dN.raw_return)")
+        window, target = match.groups()
+        report["label_status"] = {}
+        if _table_exists(conn, "pit_event_labels"):
+            aux = "open_to_close_abnormal" if target == "abnormal_return" else "open_to_close_return"
+            for observation_id, status, value, resolved_at, session, reachable in conn.execute(
+                    f"SELECT observation_id, status, {target}, resolved_at, reaction_session, {aux} "
+                    f"FROM pit_event_labels WHERE label_definition = ? AND window_name = ?",
+                    (PIT_LABEL_VERSION, window)):
+                report["label_status"][status] = report["label_status"].get(status, 0) + 1
+                if status == "resolved" and value is not None:
+                    labels[observation_id] = (float(value), _parse(resolved_at), session, reachable)
+        else:
+            report["note"] = "pit_event_labels does not exist: run scripts/build_pit_labels.py first"
+    else:
+        for observation_id, value_json, measured_at in conn.execute(
+                "SELECT observation_id, value_json, measured_at FROM research_labels WHERE name = ?",
+                (label_name,)):
+            value = _number(value_json)
+            if value is None:
+                continue
+            end = _parse(measured_at)
+            labels[observation_id] = (value, end + LEGACY_RESOLUTION_ALLOWANCE if end else None,
+                                      None, None)
+
+    # ---- features -------------------------------------------------------
+    by_observation: Dict[str, Dict[str, float]] = {}
+    names = set()
+    excluded = Counter()
+    excluded_names: Dict[str, str] = {}
+    for observation_id, name, value_json, as_of, source, calculation in conn.execute(
+            "SELECT observation_id, qualified_name, value_json, as_of, source, calculation "
+            "FROM research_features"):
+        if observation_id not in cutoffs:
+            continue
+        value = _number(value_json)
+        if value is None:
+            continue                                   # categorical or null: never in a design matrix
+        if pit:
+            reason = pit_exclusion_reason(name, source, calculation, as_of, cutoffs[observation_id])
+            if reason is not None:
+                excluded[reason] += 1
+                if reason in (REASON_PHASE6, REASON_FINAL_STATE):
+                    excluded_names[name] = reason
+                continue
+        by_observation.setdefault(observation_id, {})[name] = value
+        names.add(name)
+
+    if pit:
+        for observation_id, values in pit_baseline_features(conn, cutoffs).items():
+            by_observation.setdefault(observation_id, {}).update(values)
+            names.update(values)
+    report["feature_exclusions"] = dict(excluded)
+    report["features_excluded_by_name"] = excluded_names
+
+    feature_names = sorted(names)
+    groups = information_groups(conn, {row[4] for row in usable})
+    rows: List[Row] = []
+    without_label = 0
+    for observation_id, _cutoff, cluster_id, _quality, event_id, instrument_id in usable:
+        if observation_id not in labels or cutoffs[observation_id] is None:
+            without_label += 1
+            continue
+        value, resolved_at, session, reachable = labels[observation_id]
+        own = by_observation.get(observation_id, {})
+        rows.append(Row(
+            observation_id=observation_id, cutoff=cutoffs[observation_id], resolved_at=resolved_at,
+            cluster_id=cluster_id or instrument_id or observation_id, label=value,
+            features=[own.get(name) for name in feature_names],
+            groups=groups.get(event_id, frozenset()),
+            day_cluster=session or cutoffs[observation_id].date().isoformat(),
+            aux_return=reachable))
+    report["rows"] = len(rows)
+    report["observations_without_resolved_label"] = without_label
+    report["features"] = len(feature_names)
+    report["clusters"] = len({row.cluster_id for row in rows})
+    if rows:
+        report["first_cutoff"], report["last_cutoff"] = rows[0].cutoff.isoformat(), rows[-1].cutoff.isoformat()
+    return feature_names, rows, report

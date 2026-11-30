@@ -109,7 +109,16 @@ def run_migration(db_path: str) -> dict:
 
 
 if __name__ == "__main__":
-    db_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO_ROOT, "data", "marketlens.db")
+    import argparse
+    from src.safety.protected_paths import allow_from_args, resolve_db_path
+    parser = argparse.ArgumentParser(description="Migrate the registries into the canonical tables.")
+    # M02 (QB-194): the database is required (no default).
+    parser.add_argument("db_path", help="database to migrate (required, no default)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept a protected database path (owner or CI only)")
+    args = parser.parse_args()
+    db_path = resolve_db_path(args.db_path, apply=True, allow_protected=allow_from_args(args),
+                              create=True)
     print(f"Migrating existing registries into canonical tables at: {db_path}")
     summary = run_migration(db_path)
     for key, count in summary.items():

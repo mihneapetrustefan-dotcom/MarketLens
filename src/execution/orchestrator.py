@@ -226,6 +226,10 @@ class ExecutionOrchestrator:
         #: accepted leaves an in-flight row for the restart to find.
         #: Without it the only record of that order was in memory.
         self.before_submit: Optional[Callable[[ExecutionOrder], None]] = None
+        #: M02 (G3/G7): last gates before the venue; each returns a refusal
+        #: reason or None (src/execution/order_guards.py). A refusal, or a
+        #: guard that raises, rejects the order unsent.
+        self.pre_submit_guards: List[Callable[[ExecutionOrder, datetime], Optional[str]]] = []
 
     # ---------------- recovery ----------------
 
@@ -378,7 +382,8 @@ class ExecutionOrchestrator:
             data_is_stale=request.data_is_stale,
             freshness_detail=request.freshness_detail,
             duplicate_of=context["duplicate_of"],
-            position_limit=request.position_limit)
+            position_limit=request.position_limit,
+            expires_at=request.expires_at)
 
         result = self.validator.validate(
             validation_request,
@@ -546,6 +551,23 @@ class ExecutionOrchestrator:
                 request: IntentRequest,
                 result: ExecutionResult) -> ExecutionResult:
         """The only method in this file that can reach a venue."""
+        for guard in self.pre_submit_guards:
+            try:
+                refusal = guard(order, request.now)
+            except Exception as error:                    # noqa: BLE001
+                refusal = (f"pre-submit guard failed ({type(error).__name__}: {error}); "
+                           f"failing closed")
+            if refusal:
+                self.machine.apply(order, ExecutionOrderState.REJECTED, at=request.now,
+                                   reason=f"not sent: {refusal}",
+                                   correlation_id=order.correlation_id, strict=False)
+                order.reject_code = ExecutionRejectCode.EXECUTION_DISABLED
+                order.reject_detail = refusal
+                result.validation.fail(ExecutionRejectCode.EXECUTION_DISABLED, refusal,
+                                       at=request.now, correlation_id=order.correlation_id)
+                self._audit("pre_submit_refused", request.now, subject_id=order.order_id,
+                            correlation_id=order.correlation_id, detail=refusal)
+                return result
         self.machine.apply(order, ExecutionOrderState.SUBMITTING,
                            at=request.now, reason="handing to the gateway",
                            correlation_id=order.correlation_id)

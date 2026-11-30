@@ -70,24 +70,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent in desfasurare) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -98,23 +89,36 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Score observations (dry run first, always logged)
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_LABEL: ${{ github.event.inputs.label }}
+          IN_MAX_AGE_DAYS: ${{ github.event.inputs.max_age_days }}
+          IN_MIN_FEATURE_COVERAGE: ${{ github.event.inputs.min_feature_coverage }}
+          IN_MODEL: ${{ github.event.inputs.model }}
+          IN_RESCORE: ${{ github.event.inputs.rescore }}
         run: |
-          ARGS="--label ${{ github.event.inputs.label }}"
-          ARGS="$ARGS --max-age-days ${{ github.event.inputs.max_age_days }}"
-          ARGS="$ARGS --min-feature-coverage ${{ github.event.inputs.min_feature_coverage }}"
-          MODEL="${{ github.event.inputs.model }}"
+          ARGS=(--label "${IN_LABEL}")
+          ARGS+=(--max-age-days "${IN_MAX_AGE_DAYS}")
+          ARGS+=(--min-feature-coverage "${IN_MIN_FEATURE_COVERAGE}")
+          MODEL="${IN_MODEL}"
           if [ -n "$MODEL" ] && [ "$MODEL" != "0" ]; then
-            ARGS="$ARGS --model $MODEL"
+            ARGS+=(--model "$MODEL")
           fi
-          if [ "${{ github.event.inputs.rescore }}" = "true" ]; then
-            ARGS="$ARGS --rescore"
+          if [ "${IN_RESCORE}" = "true" ]; then
+            ARGS+=(--rescore)
           fi
           echo "=== DRY RUN ==="
-          python scripts/predict.py $ARGS
+          python scripts/predict.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
           echo "=== APPLY ==="
-          python scripts/predict.py $ARGS --apply
+          python scripts/predict.py "${ARGS[@]}" --apply --db data/marketlens.db --allow-protected-db
 
-      - name: Upload updated database to release
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"

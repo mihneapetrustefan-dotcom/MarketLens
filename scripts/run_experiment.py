@@ -40,11 +40,11 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.experiment_schema import initialize_experiment_schema
 from src.domain.experiment_models import ExperimentStatus
 from src.experiments import api, engine, evaluators, templates
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -102,7 +102,7 @@ def show_result(result: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--status", default=None)
     parser.add_argument("--detail", default=None, metavar="EXPERIMENT_ID")
@@ -132,7 +132,7 @@ def main() -> int:
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_experiment_schema(conn)
 
     # ---- catalogue --------------------------------------------------

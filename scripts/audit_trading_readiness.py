@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-DEFAULT_DB = os.path.join(ROOT, "data", "marketlens.db")
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 
 
 # ======================================================================
@@ -256,7 +256,8 @@ def _scenario(inject: Optional[Callable] = None, *, deployable: bool = True,
     from src.execution.adapters.submission_guard import PreSubmissionGateway
     from src.marketdata.repository import MarketDataRepository
     from src.trading import pricing
-    from tests.trading.helpers import (NOW, a_live_signal, build_loop, enable_paper,
+    # M02 (QB-180): from src, not from the tests package.
+    from src.trading.scenarios import (NOW, a_live_signal, build_loop, enable_paper,
                                        make_connection, store_signals, universe)
 
     conn = make_connection()
@@ -380,7 +381,8 @@ def negative_controls() -> List[Dict[str, Any]]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser, required=False,
+                     help_text="database to read (required unless --negative-controls); no default")
     parser.add_argument("--negative-controls", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -396,6 +398,9 @@ def main(argv=None) -> int:
                                                     len(outcomes)))
         return 2 if failed else 0
 
+    if not args.db:
+        parser.error("--db is required (no default database: M02, QB-194)")
+    guard_path(args.db, allow_protected=allow_from_args(args), purpose="open the database")
     read = readings(open_copy(args.db), now)
     point = stop_point(read)
     if args.json:

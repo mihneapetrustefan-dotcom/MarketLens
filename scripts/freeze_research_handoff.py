@@ -50,6 +50,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive import research_snapshot as rs                     # noqa: E402
 from src.adaptive.corpus_versioning import (                         # noqa: E402
     file_digest, initialize_recovery_schema, load_corpus_version,
@@ -60,7 +61,6 @@ from src.domain.corpus_recovery_models import ArtifactState          # noqa: E40
 
 UTC = timezone.utc
 
-TARGET_DB = os.path.join(ROOT, "data", "marketlens_corpus_v2.db")
 CORPUS_V2 = "canonical_corpus_v2"
 SNAPSHOT_V2 = "research_snapshot_v2"
 
@@ -310,13 +310,15 @@ def _print(report: Dict[str, object]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=TARGET_DB)
+    add_db_arguments(parser)
     parser.add_argument("--inspect", action="store_true",
                         help="Measure and print; write nothing. The default.")
     parser.add_argument("--freeze", action="store_true",
                         help="Mark eligible and write the handoff.")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     if not os.path.exists(args.db):
         print(f"ERROR: database not found: {args.db}")

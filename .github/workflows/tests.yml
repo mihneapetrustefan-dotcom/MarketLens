@@ -8,11 +8,29 @@ on:
     branches: [main]
   pull_request:
 
+# M02 (QB-202, AC-10.3): least privilege; the test job only reads.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # M02 (QB-202): every protected path (the databases, data/capture/,
+      # research/protected_tests/, docs/recovery/) raises if anything resolves it.
+      # The owner-only protected-data opt-in flag is never set here (M03: not even
+      # named, so tests/safety/test_workflow_safety.py can forbid the name outright).
+      MARKETLENS_TEST_HERMETIC: "1"
     steps:
       - uses: actions/checkout@v4
+
+      # M02 (QB-202; D-NEW-CI-LEDGER option (a)): the protected-test ledger is
+      # git-tracked, so the checkout contains it. It is removed from this
+      # throwaway workspace before any test runs; the tests use a synthetic
+      # ledger and the real one is checked only by the owner-run
+      # scripts/audit_protected_ledger.py.
+      - name: Remove the protected ledger from the CI workspace
+        run: rm -rf research/protected_tests
 
       - uses: actions/setup-python@v5
         with:

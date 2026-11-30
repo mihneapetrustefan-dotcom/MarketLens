@@ -35,6 +35,7 @@ import sqlite3
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from src.data_access.governance_history import record_revision, row_as_dict
 from src.domain.portfolio_models import (
     AllocationChange, AllocationProposal, ConstraintScope, ConstraintSeverity,
     OrderIntent, PortfolioSnapshot, Position, PositionSource, PositionStatus,
@@ -254,6 +255,33 @@ class PortfolioRepository:
     def save_decision(self, decision: RiskDecision,
                       created_at: Optional[datetime] = None) -> str:
         p = decision.provenance
+        # M03 (QB-196): the decision id omits the inputs, so re-evaluating
+        # the same anchor (a historical replay with other prices) REPLACED
+        # the earlier decision and its violations with no trace. The current
+        # row keeps its M02 semantics (the latest evaluation is what approval
+        # binding and intents read), but the PREVIOUS version -- row and
+        # violations -- is first appended to governance_revisions whenever
+        # its content differs, so both evaluations stay retrievable.
+        previous = row_as_dict(self.conn, "risk_decisions", "decision_id = ?", (decision.decision_id,))
+        if previous is not None:
+            old_violations = [list(r) for r in self.conn.execute(
+                "SELECT constraint_id, scope, severity, message, observed_value, current_value, "
+                "limit_value, applies_to, remediated FROM risk_violations WHERE decision_id = ? "
+                "ORDER BY constraint_id, scope", (decision.decision_id,))]
+            new_content = {
+                "state": decision.state.value, "summary": decision.summary,
+                "reasons_json": json.dumps(decision.reasons),
+                "provenance_inputs_json": json.dumps(p.inputs, default=str),
+                "metrics_json": json.dumps(self._metrics_payload(decision), default=str)}
+            new_violations = sorted([
+                [v.constraint_id, v.scope.value, v.severity.value, v.message, v.observed_value,
+                 v.current_value, v.limit_value, v.applies_to or "", int(v.remediated)]
+                for v in decision.violations], key=lambda item: (item[0], item[1]))
+            if any(previous.get(k) != v for k, v in new_content.items()) or sorted(
+                    old_violations, key=lambda item: (item[0], item[1])) != new_violations:
+                record_revision(self.conn, "risk_decisions", decision.decision_id,
+                                {**previous, "violations": old_violations}, new_content,
+                                reason="the same decision id was re-evaluated with different content")
         self.conn.execute("""
             INSERT OR REPLACE INTO risk_decisions
             (decision_id, portfolio_id, proposal_id, state, as_of, summary,

@@ -88,6 +88,10 @@ jobs:
 
       - name: Decide what this run does
         id: plan
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_INCLUDE_PRICE_CACHE: ${{ github.event.inputs.include_price_cache }}
+          IN_TRAIN: ${{ github.event.inputs.train }}
         run: |
           # Cache-ul de preturi ruleaza DOAR duminica sau cand cineva
           # cere explicit. Orice altceva sare peste el.
@@ -95,7 +99,7 @@ jobs:
           # Implicit "false", nu "true": e un job de 2h30m care apeleaza
           # un API extern, si o rulare manuala pornita din reflex nu
           # trebuie sa-l declanseze din greseala.
-          MANUAL="${{ github.event.inputs.include_price_cache }}"
+          MANUAL="${IN_INCLUDE_PRICE_CACHE}"
           if [ "$MANUAL" = "true" ]; then
             PRICES="true"
           elif [ "$MANUAL" = "false" ]; then
@@ -105,32 +109,22 @@ jobs:
           else
             PRICES="false"
           fi
-          TRAIN="${{ github.event.inputs.train }}"
+          TRAIN="${IN_TRAIN}"
           [ -z "$TRAIN" ] && TRAIN="true"
           echo "prices=$PRICES" >> "$GITHUB_OUTPUT"
           echo "train=$TRAIN" >> "$GITHUB_OUTPUT"
           echo "Cache preturi : $PRICES"
           echo "Reantrenare   : $TRAIN"
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
-          ls -la data/marketlens.db
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -140,22 +134,30 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Verify durability of the previous populate run (TD-35 Stage 2)
+        id: verify_durability
+        # Right after the verified download and BEFORE any other write: the
+        # database is then provably the published asset. Marks the latest
+        # populate run durable only if it verifies (never on upload alone),
+        # and queues ledger events that `publish` records with the publication.
+        run: python scripts/db_publication.py verify-durability --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
+
       # ---------------- the chain, in dependency order ----------------
 
       - name: '1/16 Backfill article entities'
         id: s01
         continue-on-error: true
-        run: python scripts/backfill_article_entities.py --apply
+        run: python scripts/backfill_article_entities.py --apply --db data/marketlens.db --allow-protected-db
 
       - name: '2/16 Populate events'
         id: s02
         continue-on-error: true
-        run: python scripts/populate_events.py --apply
+        run: python scripts/populate_events.py --apply --db data/marketlens.db --allow-protected-db
 
       - name: '3/16 Fuse events'
         id: s03
         continue-on-error: true
-        run: python scripts/fuse_events.py --apply
+        run: python scripts/fuse_events.py --apply --db data/marketlens.db --allow-protected-db
 
       - name: '4/16 Cache price candles'
         id: s04
@@ -173,28 +175,61 @@ jobs:
         # companie, nu doar pe cele studiate. Costa ~13 minute in plus
         # si sare peste lumanarile pe minut pentru ele, care nu se
         # afiseaza nicaieri.
-        run: python scripts/cache_price_candles.py --include-unstudied
+        run: python scripts/cache_price_candles.py --include-unstudied --db data/marketlens.db --allow-protected-db
 
       - name: '5/16 Build event studies'
         id: s05
         continue-on-error: true
-        run: python scripts/build_event_studies.py --apply
+        run: python scripts/build_event_studies.py --apply --db data/marketlens.db --allow-protected-db
 
       - name: '6/16 Build research observations'
         id: s06
         continue-on-error: true
-        run: python scripts/build_research_observations.py --apply
+        run: python scripts/build_research_observations.py --apply --db data/marketlens.db --allow-protected-db
+
+      # POINT-IN-TIME PATH -- OPT-IN AND ADDITIVE (2026-11-13).
+      #
+      # Stages 5-6 above still write the LEGACY event studies and labels,
+      # unchanged. The legacy study treats a daily bar as known from its
+      # start stamp, so for an event before the close it uses that day's
+      # own close as the "price before" (see src/impact/pit_study.py).
+      #
+      # The three steps marked "opt-in" (6b, 8b, 11b) run the corrected
+      # methodology BESIDE the legacy one: pit-session-v1 labels, a model
+      # trained on them, and outcome method v2. They write only their own
+      # tables / method version and never replace a legacy record. They run
+      # only when the repository variable QUANT_PIT_PATH is 'enabled'.
+      # Until an owner sets it, this workflow behaves exactly as before.
+      - name: '6b/16 Build point-in-time labels (opt-in)'
+        id: s06b
+        if: vars.QUANT_PIT_PATH == 'enabled'
+        continue-on-error: true
+        run: python scripts/build_pit_labels.py --apply --db data/marketlens.db --allow-protected-db
 
       - name: '7/16 Compute features'
         id: s07
         continue-on-error: true
-        run: python scripts/compute_features.py --apply
+        run: python scripts/compute_features.py --apply --db data/marketlens.db --allow-protected-db --archive-dir data/archives
 
       - name: '8/16 Train models'
         id: s08
-        if: steps.plan.outputs.train == 'true'
+        # A model must not be trained on a feature table the feature stage
+        # failed to complete: a failed stage 7 skips training (the previous
+        # model keeps scoring). The summary shows this stage as skipped.
+        if: steps.plan.outputs.train == 'true' && steps.s07.outcome == 'success'
         continue-on-error: true
-        run: python scripts/train_models.py --apply
+        run: python scripts/train_models.py --apply --db data/marketlens.db --allow-protected-db
+
+      # Opt-in (see 6b). Trains the SAME specification on the point-in-time
+      # labels with the point-in-time feature policy, after the legacy model,
+      # so both keep an evaluation record. Stage 9 scores with the most
+      # recently trained model for the label: when this step runs, that is
+      # this model. Requires the point-in-time labels of THIS run.
+      - name: '8b/16 Train models on point-in-time labels (opt-in)'
+        id: s08b
+        if: vars.QUANT_PIT_PATH == 'enabled' && steps.plan.outputs.train == 'true' && steps.s07.outcome == 'success' && steps.s06b.outcome == 'success'
+        continue-on-error: true
+        run: python scripts/train_models.py --apply --label-version pit-session-v1 --db data/marketlens.db --allow-protected-db
 
       # --experimental is deliberate and belongs HERE, in the open,
       # rather than as a default inside the code.
@@ -212,12 +247,12 @@ jobs:
       - name: '9/16 Predict (score current observations, EXPERIMENTAL)'
         id: s09
         continue-on-error: true
-        run: python scripts/predict.py --apply --experimental
+        run: python scripts/predict.py --apply --experimental --db data/marketlens.db --allow-protected-db
 
       - name: '10/16 Generate signals'
         id: s10
         continue-on-error: true
-        run: python scripts/generate_signals.py --apply
+        run: python scripts/generate_signals.py --apply --db data/marketlens.db --allow-protected-db
 
       # Outcome measurement is the ONLY stage allowed to read prices
       # dated after an information cutoff, because "what happened next"
@@ -230,7 +265,17 @@ jobs:
       - name: '11/16 Measure outcomes'
         id: s11
         continue-on-error: true
-        run: python scripts/measure_outcomes.py --apply --predictions
+        run: python scripts/measure_outcomes.py --apply --predictions --db data/marketlens.db --allow-protected-db
+
+      # Opt-in (see 6b). Outcome method v2: point-in-time reference price,
+      # exact session horizon, each forecast scored on its own horizon only.
+      # Writes NEW rows under method_version 'v2'; every v1 row stays as it
+      # is. Aggregates are left to v1 so no published figure changes.
+      - name: '11b/16 Measure outcomes, method v2 (opt-in)'
+        id: s11b
+        if: vars.QUANT_PIT_PATH == 'enabled'
+        continue-on-error: true
+        run: python scripts/measure_outcomes.py --apply --predictions --method-version v2 --no-aggregates --db data/marketlens.db --allow-protected-db
 
       # Attribution reads outcomes and diagnoses where the deviation
       # occurred. It must run AFTER measurement for the same reason
@@ -244,7 +289,7 @@ jobs:
       - name: '12/16 Attribute errors'
         id: s12
         continue-on-error: true
-        run: python scripts/attribute_errors.py --apply
+        run: python scripts/attribute_errors.py --apply --db data/marketlens.db --allow-protected-db
 
       # Memory joins outcome, attribution and decision-time context into
       # structured experience. It runs after attribution for the same
@@ -258,7 +303,7 @@ jobs:
       - name: '13/16 Build trading memory'
         id: s13
         continue-on-error: true
-        run: python scripts/build_memory.py --apply
+        run: python scripts/build_memory.py --apply --db data/marketlens.db --allow-protected-db
 
       # Proposing only. The pipeline generates candidate experiments
       # from memory patterns and recurring errors; it does not run
@@ -273,7 +318,7 @@ jobs:
       - name: '14/16 Propose experiments (drafts only, nothing is run)'
         id: s14
         continue-on-error: true
-        run: python scripts/run_experiment.py --propose --apply
+        run: python scripts/run_experiment.py --propose --apply --db data/marketlens.db --allow-protected-db
 
       # Observe and triage only. The stage records what the researcher
       # can see, raises questions from it, and files each with the
@@ -298,44 +343,35 @@ jobs:
       - name: '15/16 Observe and triage research questions (no experiments)'
         id: s15
         continue-on-error: true
-        run: python scripts/run_research.py --questions --apply
+        run: python scripts/run_research.py --questions --apply --db data/marketlens.db --allow-protected-db
 
       - name: '16/16 Rebuild dashboard'
         id: s16
         continue-on-error: true
-        run: python scripts/build_dashboard.py
+        run: python scripts/build_dashboard.py --db data/marketlens.db --allow-protected-db
 
       # ---------------- persist, whatever happened --------------------
 
-      - name: Upload updated database to release
-        if: always()
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
+        # Still published after an UNRELATED stage failure (the stages are
+        # continue-on-error and their committed work is kept), but NEVER after
+        # a failed durability verification (TD-35 B-4): that step may have
+        # left a database whose durable state lacks its ledger evidence.
+        # `publish` independently refuses such a database as well.
+        if: always() && steps.verify_durability.outcome == 'success'
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Retried for the same reason as daily.yml: `--clobber` is
-        # delete-then-upload, twenty workflows write this one asset,
-        # and a lost race returns `HTTP 404 ... /assets?name=...`.
-        # This job is the twice-weekly research pipeline -- losing its
-        # upload discards up to a full rebuild of features, models,
-        # predictions and signals, so it is the worst place to fail
-        # silently. Fails loudly after the third attempt.
-        run: |
-          set -o pipefail
-          for attempt in 1 2 3; do
-            if gh release upload db-latest data/marketlens.db \
-                 --repo "${{ github.repository }}" --clobber; then
-              echo "uploaded on attempt ${attempt}"
-              exit 0
-            fi
-            echo "upload attempt ${attempt} failed"
-            if [ "${attempt}" -lt 3 ]; then
-              sleep $((attempt * 20))
-            fi
-          done
-          echo "upload failed after 3 attempts" >&2
-          exit 1
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Commit the rebuilt dashboard
-        if: always()
+        # Only a PUBLISHED database may back the committed dashboard (scope B).
+        if: always() && steps.publish.outcome == 'success'
         run: |
           git config user.name "marketlens-bot"
           git config user.email "actions@github.com"
@@ -366,9 +402,14 @@ jobs:
             echo "| 11 | Measure outcomes | ${{ steps.s11.outcome }} |"
             echo "| 12 | Attribute errors | ${{ steps.s12.outcome }} |"
             echo "| 13 | Build trading memory | ${{ steps.s13.outcome }} |"
+            echo "| 6b | Point-in-time labels (opt-in) | ${{ steps.s06b.outcome }} |"
+            echo "| 8b | Train on point-in-time labels (opt-in) | ${{ steps.s08b.outcome }} |"
+            echo "| 11b | Outcomes, method v2 (opt-in) | ${{ steps.s11b.outcome }} |"
             echo "| 14 | Propose experiments (drafts) | ${{ steps.s14.outcome }} |"
             echo "| 15 | Observe and triage research questions | ${{ steps.s15.outcome }} |"
             echo "| 16 | Rebuild dashboard | ${{ steps.s16.outcome }} |"
+            echo "| - | Verify durability (TD-35 Stage 2) | ${{ steps.verify_durability.outcome }} |"
+            echo "| - | Publish database (compare-and-swap) | ${{ steps.publish.outcome }} |"
             echo ""
             echo "\`skipped\` on stage 4 or 8 is expected on a refresh run."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -385,8 +426,17 @@ jobs:
             [ "$o" = "failure" ] && FAILED=$((FAILED+1))
           done
           echo "Etape esuate: $FAILED"
+          # TD-35 scope B: say whether the database was actually PUBLISHED.
+          # A rejected compare-and-swap means this run's database is NOT the
+          # current one; nothing below may read as if it were.
+          if [ "${{ steps.publish.outcome }}" != "success" ]; then
+            echo "BAZA NU A FOST PUBLICATA (publish: ${{ steps.publish.outcome }})."
+            echo "Pointerul db-publication-ledger a ramas neschimbat; rezultatele"
+            echo "acestei rulari nu sunt baza curenta."
+            exit 1
+          fi
           if [ "$FAILED" -gt 0 ]; then
-            echo "Baza a fost incarcata oricum: etapele reusite si-au pastrat"
+            echo "Baza a fost publicata oricum: etapele reusite si-au pastrat"
             echo "munca, iar scripturile fiind idempotente rularea urmatoare"
             echo "continua de unde s-a oprit."
             exit 1

@@ -52,11 +52,14 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from src.data_access.memory_schema import initialize_memory_schema
 from src.domain.attribution_models import ATTRIBUTION_METHOD_VERSION
 from src.domain.memory_models import (
-    CONTEXT_SCHEMA_VERSION, MEMORY_METHOD_VERSION, ExperienceClass,
+    CONTEXT_SCHEMA_VERSION, MEMORY_METHOD_VERSION, MEMORY_METHOD_VERSION_V2, ExperienceClass,
     ExperienceContext, ExperienceKind, ExperienceQuality, TradingExperience,
     classify_experience, experience_id_for,
 )
 from src.domain.outcome_models import OUTCOME_METHOD_VERSION
+
+#: M03 (QB-123): outcome statuses that are final.
+_SETTLED_OUTCOMES = ("available", "insufficient_data", "invalid")
 
 
 def _parse(value: Optional[str]) -> Optional[datetime]:
@@ -140,6 +143,14 @@ def load_attributions(conn: sqlite3.Connection, *,
             record["status"] = row[7]
         else:
             record["contributing"].append(row[3])
+    # M03 (QB-123): the outcome status each conclusion was made on, when the
+    # attribution layer recorded it (attribution_subject_basis, M03 QB-120).
+    if _table_exists(conn, "attribution_subject_basis"):
+        for kind, subject, horizon, status in conn.execute(
+                "SELECT subject_kind, subject_id, horizon, outcome_status "
+                "FROM attribution_subject_basis WHERE method_version = ?", (attribution_version,)):
+            if (kind, subject, horizon) in out:
+                out[(kind, subject, horizon)]["basis_outcome_status"] = status
     return out
 
 
@@ -278,7 +289,9 @@ def build_experience(outcome: Dict[str, Any], *,
     experience = TradingExperience(
         experience_id=experience_id_for(
             outcome.get("subject_kind", ""), outcome.get("subject_id", ""),
-            outcome.get("horizon", ""), memory_version),
+            outcome.get("horizon", ""), memory_version,
+            outcome_method_version=outcome.get("method_version") or "",
+            attribution_method_version=attribution_version),
         kind=kind, memory_version=memory_version,
         subject_kind=outcome.get("subject_kind", ""),
         subject_id=outcome.get("subject_id", ""),
@@ -324,6 +337,13 @@ def build_experience(outcome: Dict[str, Any], *,
                        "which it became knowable")
     if not experience.primary_error:
         reasons.append("no error attribution explains it")
+    elif (memory_version == MEMORY_METHOD_VERSION_V2
+          and str(experience.primary_error).lower() == "unknown"
+          and (attribution.get("basis_outcome_status") or "") not in _SETTLED_OUTCOMES):
+        # M03 (QB-123): 'unknown' from an attribution made while the outcome
+        # was still pending (or with no recorded basis) explains nothing.
+        reasons.append("the primary error is 'unknown' from an attribution made on an outcome "
+                       "that was not settled")
 
     if reasons:
         experience.quality = ExperienceQuality.INCOMPLETE
@@ -408,26 +428,57 @@ def save(conn: sqlite3.Connection,
     def iso(value):
         return value.isoformat() if value else None
 
+    # M03 (QB-123): REBUILD HISTORY IS AUDITABLE. A rebuild that produces the
+    # same experience writes nothing (its first created_at is kept); one that
+    # CHANGES a stored experience appends the previous row to
+    # `trading_experience_revisions` before replacing it.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS trading_experience_revisions (
+            experience_id     TEXT NOT NULL,
+            revision          INTEGER NOT NULL,
+            memory_version    TEXT NOT NULL,
+            previous_row_json TEXT NOT NULL,
+            recorded_at       TEXT NOT NULL,
+            PRIMARY KEY (experience_id, revision)
+        )
+    """)
+    columns = (
+        "experience_id", "memory_version", "kind", "subject_kind", "subject_id",
+        "horizon", "outcome_method_version", "attribution_method_version",
+        "trained_model_id", "model_status", "strategy_id", "observation_id",
+        "information_cutoff", "available_at", "expected_direction",
+        "expected_return", "expected_horizon", "signal_confidence",
+        "signal_strength", "actual_return", "actual_direction",
+        "direction_result", "mfe", "mae", "time_to_mfe_seconds",
+        "primary_error", "contributing_errors", "attribution_confidence",
+        "attribution_severity", "evidence_count", "context_schema_version",
+        "context_json", "market_regime", "event_type", "instrument_id",
+        "asset_class", "sector_id", "experience_class", "quality",
+        "notes_json", "created_at")
+    stamp = datetime.now(timezone.utc).isoformat()
+    # M03 (QB-123): `trading_experiences` is keyed by (subject, horizon,
+    # memory version), so an experience built from outcome v2 would REPLACE
+    # the one built from v1. memory-v2 rows therefore live in their own
+    # table, keyed by the outcome and attribution versions too (versioning
+    # rule: a new version is a separate table, v1 untouched).
+    v2_ready = False
+    # Literal statements (not an f-string table name), so the static
+    # one-writer-per-table test sees both targets (M03 QB-197).
+    upsert = {
+        "trading_experiences": "INSERT OR REPLACE INTO trading_experiences ({cols}) VALUES ({marks})",
+        "trading_experiences_v2": "INSERT OR REPLACE INTO trading_experiences_v2 ({cols}) VALUES ({marks})",
+    }
+
     written = 0
     for experience in experiences:
+        table = "trading_experiences"
+        if experience.memory_version == MEMORY_METHOD_VERSION_V2:
+            if not v2_ready:
+                _initialize_v2_experience_table(conn)
+                v2_ready = True
+            table = "trading_experiences_v2"
         context = experience.context
-        conn.execute("""
-            INSERT OR REPLACE INTO trading_experiences (
-                experience_id, memory_version, kind, subject_kind, subject_id,
-                horizon, outcome_method_version, attribution_method_version,
-                trained_model_id, model_status, strategy_id, observation_id,
-                information_cutoff, available_at, expected_direction,
-                expected_return, expected_horizon, signal_confidence,
-                signal_strength, actual_return, actual_direction,
-                direction_result, mfe, mae, time_to_mfe_seconds,
-                primary_error, contributing_errors, attribution_confidence,
-                attribution_severity, evidence_count, context_schema_version,
-                context_json, market_regime, event_type, instrument_id,
-                asset_class, sector_id, experience_class, quality,
-                notes_json, created_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-                      ?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, (
+        values = (
             experience.experience_id, experience.memory_version,
             experience.kind.value, experience.subject_kind,
             experience.subject_id, experience.horizon,
@@ -449,7 +500,37 @@ def save(conn: sqlite3.Connection,
             context.market_regime, context.event_type, context.instrument_id,
             context.asset_class, context.sector_id,
             experience.experience_class.value, experience.quality.value,
-            json.dumps(experience.notes), iso(experience.created_at)))
+            json.dumps(experience.notes), iso(experience.created_at))
+        stored = conn.execute(f"SELECT {', '.join(columns)} FROM {table} "
+                              f"WHERE experience_id = ?", (experience.experience_id,)).fetchone()
+        if stored is not None:
+            if tuple(stored)[:-1] == values[:-1]:
+                continue                                  # unchanged: nothing rewritten
+            revision = conn.execute(
+                "SELECT COALESCE(MAX(revision), 0) + 1 FROM trading_experience_revisions "
+                "WHERE experience_id = ?", (experience.experience_id,)).fetchone()[0]
+            conn.execute("INSERT INTO trading_experience_revisions VALUES (?,?,?,?,?)",
+                         (experience.experience_id, revision, experience.memory_version,
+                          json.dumps(dict(zip(columns, stored)), sort_keys=True, default=str), stamp))
+        conn.execute(upsert[table].format(cols=", ".join(columns), marks=",".join("?" * len(columns))),
+                     values)
         written += 1
     conn.commit()
     return written
+
+
+def _initialize_v2_experience_table(conn: sqlite3.Connection) -> None:
+    """
+    M03 (QB-123): the memory-v2 experience store -- the same columns as
+    `trading_experiences`, keyed also by the outcome and attribution method
+    versions. Created on the write path only.
+    """
+    columns = conn.execute("PRAGMA table_info(trading_experiences)").fetchall()
+    definition = ", ".join(f"{c[1]} {c[2] or ''}".strip() for c in columns)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS trading_experiences_v2 ({definition},
+            PRIMARY KEY (subject_kind, subject_id, horizon, memory_version,
+                         outcome_method_version, attribution_method_version))
+    """)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_experience_v2_id "
+                 "ON trading_experiences_v2 (experience_id)")

@@ -1,0 +1,4393 @@
+{
+ "all_out_of_sample": {
+  "abstained": 0,
+  "baseline": {
+   "accuracy": 0.415638,
+   "balanced_accuracy": 0.5,
+   "brier": 0.256342,
+   "log_loss": 0.70585,
+   "n": 243,
+   "positive_rate": 0.584362,
+   "positives": 142,
+   "pr_auc": 0.561229,
+   "precision": null,
+   "predicted_positive_rate": 0.0,
+   "recall": 0.0,
+   "roc_auc": 0.445579
+  },
+  "brier_skill_vs_baseline": -0.047113,
+  "model": {
+   "accuracy": 0.444444,
+   "balanced_accuracy": 0.487484,
+   "brier": 0.268419,
+   "log_loss": 0.732041,
+   "n": 243,
+   "positive_rate": 0.584362,
+   "positives": 142,
+   "pr_auc": 0.578285,
+   "precision": 0.559322,
+   "predicted_positive_rate": 0.242798,
+   "recall": 0.232394,
+   "roc_auc": 0.519453
+  },
+  "n_rows": 243,
+  "n_scored": 243
+ },
+ "all_out_of_sample_calibration": [
+  {
+   "bin": "[0.2,0.4)",
+   "mean_predicted": 0.353303,
+   "n": 55,
+   "observed_rate": 0.527273
+  },
+  {
+   "bin": "[0.4,0.6)",
+   "mean_predicted": 0.469827,
+   "n": 180,
+   "observed_rate": 0.611111
+  },
+  {
+   "bin": "[0.6,0.8)",
+   "mean_predicted": 0.673585,
+   "n": 8,
+   "observed_rate": 0.375
+  }
+ ],
+ "baseline": {
+  "family": "baseline_majority_class",
+  "probability": "training-fold base rate (constant)"
+ },
+ "by_event_type": [
+  {
+   "baseline_brier": 0.254114,
+   "group": "acquisition",
+   "model_balanced_accuracy": 0.531987,
+   "model_brier": 0.258173,
+   "model_roc_auc": 0.572391,
+   "n": 60,
+   "positive_rate": 0.55
+  },
+  {
+   "baseline_brier": 0.254619,
+   "group": "litigation",
+   "model_balanced_accuracy": 0.468254,
+   "model_brier": 0.268934,
+   "model_roc_auc": 0.485009,
+   "n": 48,
+   "positive_rate": 0.5625
+  },
+  {
+   "baseline_brier": 0.258503,
+   "group": "earnings",
+   "model_balanced_accuracy": 0.382212,
+   "model_brier": 0.271782,
+   "model_roc_auc": 0.305288,
+   "n": 42,
+   "positive_rate": 0.619048
+  },
+  {
+   "baseline_brier": 0.273245,
+   "group": "partnership",
+   "model_balanced_accuracy": 0.576923,
+   "model_brier": 0.312167,
+   "model_roc_auc": 0.346154,
+   "n": 15,
+   "positive_rate": 0.866667
+  },
+  {
+   "baseline_brier": 0.259099,
+   "group": "product_launch",
+   "model_balanced_accuracy": 0.5,
+   "model_brier": 0.286096,
+   "model_roc_auc": 0.592593,
+   "n": 15,
+   "positive_rate": 0.6
+  },
+  {
+   "group": "layoffs",
+   "n": 12,
+   "positive_rate": 0.583333
+  },
+  {
+   "group": "management_change",
+   "n": 8,
+   "positive_rate": 0.125
+  },
+  {
+   "group": "inflation",
+   "n": 7,
+   "positive_rate": 0.285714
+  },
+  {
+   "group": "cybersecurity_incident",
+   "n": 6,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "debt_issuance",
+   "n": 5,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "merger",
+   "n": 4,
+   "positive_rate": 0.75
+  },
+  {
+   "group": "semiconductor_development",
+   "n": 3,
+   "positive_rate": 0.333333
+  },
+  {
+   "group": "supply_disruption",
+   "n": 3,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "central_bank_decision",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "dividend",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "guidance",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "bankruptcy",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "divestiture",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "export_restrictions",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "product_recall",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "regulatory_action",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "regulatory_approval",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "sanctions",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "tariffs",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "trade_restrictions",
+   "n": 1,
+   "positive_rate": 1.0
+  }
+ ],
+ "by_fold": [
+  {
+   "fold": "dev1",
+   "skipped": "insufficient history: 18 clean training rows < 100"
+  },
+  {
+   "fold": "dev2",
+   "skipped": "insufficient history: 74 clean training rows < 100"
+  },
+  {
+   "brier_skill": -0.081949,
+   "fold": "dev3",
+   "model_auc": 0.499742,
+   "n": 88
+  },
+  {
+   "brier_skill": -0.027956,
+   "fold": "final_holdout",
+   "model_auc": 0.522574,
+   "n": 155
+  }
+ ],
+ "by_instrument": [
+  {
+   "group": "crypto-btc",
+   "n": 10,
+   "positive_rate": 0.3
+  },
+  {
+   "group": "us_and_intl-nvda",
+   "n": 10,
+   "positive_rate": 0.8
+  },
+  {
+   "group": "us_and_intl-googl",
+   "n": 5,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-meta",
+   "n": 5,
+   "positive_rate": 0.4
+  },
+  {
+   "group": "us_and_intl-aapl",
+   "n": 4,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-gm",
+   "n": 4,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-orcl",
+   "n": 4,
+   "positive_rate": 0.25
+  },
+  {
+   "group": "us_and_intl-para",
+   "n": 4,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-uber",
+   "n": 4,
+   "positive_rate": 0.75
+  },
+  {
+   "group": "us_and_intl-unh",
+   "n": 4,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-adi",
+   "n": 3,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-alb",
+   "n": 3,
+   "positive_rate": 0.333333
+  },
+  {
+   "group": "us_and_intl-cb",
+   "n": 3,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-dis",
+   "n": 3,
+   "positive_rate": 0.666667
+  },
+  {
+   "group": "us_and_intl-mchp",
+   "n": 3,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-mmm",
+   "n": 3,
+   "positive_rate": 0.333333
+  },
+  {
+   "group": "us_and_intl-pg",
+   "n": 3,
+   "positive_rate": 0.666667
+  },
+  {
+   "group": "us_and_intl-pltr",
+   "n": 3,
+   "positive_rate": 0.333333
+  },
+  {
+   "group": "us_and_intl-regn",
+   "n": 3,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-schw",
+   "n": 3,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-syf",
+   "n": 3,
+   "positive_rate": 0.666667
+  },
+  {
+   "group": "crypto-avax",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "crypto-bnb",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-aal",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-afl",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-alk",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-amat",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-blk",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-bwa",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-cmg",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-cost",
+   "n": 2,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-csco",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-de",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-dltr",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-dpz",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-eix",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ffiv",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-gs",
+   "n": 2,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-hal",
+   "n": 2,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-hd",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-hpe",
+   "n": 2,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-jpm",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ko",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-msi",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-nflx",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-panw",
+   "n": 2,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-rtx",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-shop",
+   "n": 2,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-tjx",
+   "n": 2,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-ttwo",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "us_and_intl-vz",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-wbd",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-well",
+   "n": 2,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-wfc",
+   "n": 2,
+   "positive_rate": 0.5
+  },
+  {
+   "group": "crypto-ada",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "crypto-doge",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "crypto-eth",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "crypto-sei",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "crypto-sui",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "crypto-xrp",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-abt",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-akam",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-ally",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-amd",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-amzn",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-asml",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-avb",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-axp",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-bac",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-bmy",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-bsx",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-cci",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-cdns",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-ci",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-cl",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-cmi",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-cnc",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-cop",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-cor",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-crm",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-csx",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-cvs",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-d",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-dd",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-ddog",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-dlr",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-docu",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-elv",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-f",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-fcx",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-fdx",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-fitb",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-gd",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-ge",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-gild",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-glncy",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-glw",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-hon",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-ice",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ilmn",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-intc",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-intu",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-iqv",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-jnj",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-kmi",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-lcid",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-lhx",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-lin",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-lly",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-logi",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-luv",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-lyb",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ma",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-mdlz",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-mrk",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ms",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ndaq",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-noc",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-nok",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-on",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-pep",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-pfe",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-pld",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ptc",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-rost",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-rsg",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-sny",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-spgi",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-sre",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-stla",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-t",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-tdg",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-tgt",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-tmo",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-tmus",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-trmb",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-txn",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-unp",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-ups",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-v",
+   "n": 1,
+   "positive_rate": 0.0
+  },
+  {
+   "group": "us_and_intl-vlo",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-vrtx",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-wm",
+   "n": 1,
+   "positive_rate": 1.0
+  },
+  {
+   "group": "us_and_intl-xom",
+   "n": 1,
+   "positive_rate": 1.0
+  }
+ ],
+ "dataset": {
+  "base_classes": {
+   "(no label)": 50,
+   "base_realized_after_cutoff": 624,
+   "base_stale_newer_price_realized": 12,
+   "pre_event_realized": 443
+  },
+  "eligible": 421,
+  "eligible_by_week": {
+   "2026-07-06": 10,
+   "2026-07-13": 5,
+   "2026-07-20": 19,
+   "2026-07-27": 68,
+   "2026-08-03": 76,
+   "2026-08-10": 88,
+   "2026-08-17": 128,
+   "2026-08-24": 21,
+   "2026-08-31": 6
+  },
+  "eligible_cutoff_span": [
+   "2026-07-07T10:23:03+00:00",
+   "2026-09-01T21:31:04+00:00"
+  ],
+  "eligible_instruments": 182,
+  "eligible_positive_rate": 0.539192,
+  "exclusions": {
+   "benchmark base: base_realized_after_cutoff": 13,
+   "benchmark base: benchmark_misaligned_with_instrument_base": 8,
+   "eligible": 421,
+   "label base: base_realized_after_cutoff": 624,
+   "label base: base_stale_newer_price_realized": 12,
+   "missing feature: sentiment.dispersion_7d": 1,
+   "no d1 label": 50
+  },
+  "features_in_database": [
+   "entity.asset_class",
+   "entity.exchange_id",
+   "entity.ticker",
+   "event.category",
+   "event.confidence",
+   "event.count_30d",
+   "event.count_7d",
+   "event.days_since_last",
+   "event.event_type",
+   "event.independent_source_count",
+   "event.novelty_365d",
+   "event.quality_confidence",
+   "liquidity.baseline_mean_volume",
+   "liquidity.baseline_std_volume",
+   "liquidity.relative_volume_20d",
+   "liquidity.volume_zscore_20d",
+   "market.distance_from_ma20",
+   "market.drawdown_60d",
+   "market.return_1d",
+   "market.return_20d",
+   "market.return_5d",
+   "market.return_60d",
+   "news.article_count_7d",
+   "news.source_diversity_7d",
+   "peer.dispersion_5d",
+   "peer.relative_return_5d",
+   "sentiment.dispersion_7d",
+   "sentiment.mean_7d",
+   "technical.rsi_14",
+   "volatility.percentile_20d",
+   "volatility.pre_volatility",
+   "volatility.realized_20d",
+   "volatility.realized_5d"
+  ],
+  "observations_total": 1129
+ },
+ "design": {
+  "block_days": 7,
+  "data_end": "2026-09-02T00:00:00+00:00",
+  "embargo_days": 1.0,
+  "expanding": true,
+  "final_holdout_start": "2026-08-17T00:00:00+00:00",
+  "first_test_start": "2026-07-27T00:00:00+00:00",
+  "min_test_rows": 10,
+  "min_train_rows": 100
+ },
+ "development": {
+  "abstained": 0,
+  "baseline": {
+   "accuracy": 0.488636,
+   "balanced_accuracy": 0.5,
+   "brier": 0.251131,
+   "log_loss": 0.695412,
+   "n": 88,
+   "positive_rate": 0.511364,
+   "positives": 45,
+   "pr_auc": 0.511364,
+   "precision": null,
+   "predicted_positive_rate": 0.0,
+   "recall": 0.0,
+   "roc_auc": 0.5
+  },
+  "brier_skill_vs_baseline": -0.081949,
+  "model": {
+   "accuracy": 0.522727,
+   "balanced_accuracy": 0.527649,
+   "brier": 0.271711,
+   "log_loss": 0.741125,
+   "n": 88,
+   "positive_rate": 0.511364,
+   "positives": 45,
+   "pr_auc": 0.50406,
+   "precision": 0.56,
+   "predicted_positive_rate": 0.284091,
+   "recall": 0.311111,
+   "roc_auc": 0.499742
+  },
+  "n_rows": 88,
+  "n_scored": 88
+ },
+ "development_bootstrap": {
+  "brier_skill_ci95": [
+   -0.216259,
+   0.01444
+  ],
+  "days": 7,
+  "resamples": 2000,
+  "roc_auc_ci95": [
+   0.316274,
+   0.652711
+  ],
+  "seed": 20261110,
+  "share_auc_above_0_5": 0.5485,
+  "share_brier_skill_above_0": 0.0895
+ },
+ "experiment_id": "quant-models-first-baseline-2026-11-10",
+ "experiment_version": "1",
+ "features": {
+  "categorical": "event.event_type",
+  "excluded": {
+   "entity.asset_class": "instrument-class proxy (3 values, 1:1 with exchange), not event-derived information",
+   "entity.exchange_id": "identifier",
+   "entity.ticker": "identifier",
+   "event.category": "a coarse function of event.event_type (95% 'corporate'); redundant",
+   "event.confidence": "final state of the fused canonical event; 228 events absorbed reports published after the cutoff, so the point-in-time value is unverified",
+   "event.days_since_last": "constant 0.0 for all 1,129 rows: the definition counts the event itself as its own most recent prior event",
+   "event.independent_source_count": "constant 0 for all 1,129 rows although 266 events have more than one report: a default, not an observation",
+   "event.quality_confidence": "same fused final-state provenance as event.confidence",
+   "liquidity.baseline_mean_volume": "phase-6 event-study statistic over the merged daily+minute 'known' view; the event-day daily candle (priced at the future close) is inside it",
+   "liquidity.baseline_std_volume": "phase-6 event-study statistic over the merged daily+minute 'known' view; the event-day daily candle (priced at the future close) is inside it",
+   "liquidity.relative_volume_20d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "liquidity.volume_zscore_20d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "market.distance_from_ma20": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "market.drawdown_60d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "market.return_1d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "market.return_20d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "market.return_5d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "market.return_60d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "peer.dispersion_5d": "unavailable for every row (entity_relationships does not exist)",
+   "peer.relative_return_5d": "unavailable for every row (entity_relationships does not exist)",
+   "technical.rsi_14": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature; also documented as Wilder but implemented unsmoothed",
+   "volatility.percentile_20d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "volatility.pre_volatility": "phase-6 event-study statistic over the merged daily+minute 'known' view; the event-day daily candle (priced at the future close) is inside it",
+   "volatility.realized_20d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature",
+   "volatility.realized_5d": "derived from daily candles stamped at the session date but priced at the session close; the event-day close (after the cutoff) enters the feature"
+  },
+  "log1p": [
+   "event.count_30d",
+   "event.count_7d",
+   "news.article_count_7d"
+  ],
+  "min_category_count": 10,
+  "numeric": [
+   "event.count_7d",
+   "event.count_30d",
+   "event.novelty_365d",
+   "news.article_count_7d",
+   "news.source_diversity_7d",
+   "sentiment.mean_7d",
+   "sentiment.dispersion_7d"
+  ]
+ },
+ "final_holdout": {
+  "abstained": 0,
+  "baseline": {
+   "accuracy": 0.374194,
+   "balanced_accuracy": 0.5,
+   "brier": 0.2593,
+   "log_loss": 0.711776,
+   "n": 155,
+   "positive_rate": 0.625806,
+   "positives": 97,
+   "pr_auc": 0.625806,
+   "precision": null,
+   "predicted_positive_rate": 0.0,
+   "recall": 0.0,
+   "roc_auc": 0.5
+  },
+  "brier_skill_vs_baseline": -0.027956,
+  "model": {
+   "accuracy": 0.4,
+   "balanced_accuracy": 0.468628,
+   "brier": 0.266549,
+   "log_loss": 0.726884,
+   "n": 155,
+   "positive_rate": 0.625806,
+   "positives": 97,
+   "pr_auc": 0.638946,
+   "precision": 0.558824,
+   "predicted_positive_rate": 0.219355,
+   "recall": 0.195876,
+   "roc_auc": 0.522574
+  },
+  "n_rows": 155,
+  "n_scored": 155
+ },
+ "final_holdout_bootstrap": {
+  "brier_skill_ci95": [
+   -0.078405,
+   0.005052
+  ],
+  "days": 14,
+  "resamples": 2000,
+  "roc_auc_ci95": [
+   0.407912,
+   0.617389
+  ],
+  "seed": 20261110,
+  "share_auc_above_0_5": 0.6515,
+  "share_brier_skill_above_0": 0.0535
+ },
+ "folds": [
+  {
+   "embargoed": 0,
+   "final_holdout": false,
+   "fold": "dev1",
+   "latest_train_label_resolution": "2026-07-24T20:00:00+00:00",
+   "purged_label_overlap": 16,
+   "purged_related": 0,
+   "skipped": "insufficient history: 18 clean training rows < 100",
+   "test_cutoff_span": [
+    "2026-07-27T03:45:00+00:00",
+    "2026-08-02T08:48:13+00:00"
+   ],
+   "test_positive_rate": 0.426471,
+   "test_rows": 68,
+   "test_window": [
+    "2026-07-27T00:00:00+00:00",
+    "2026-08-03T00:00:00+00:00"
+   ],
+   "train_cutoff_span": [
+    "2026-07-07T10:23:03+00:00",
+    "2026-07-22T21:52:13+00:00"
+   ],
+   "train_positive_rate": 0.611111,
+   "train_rows": 18,
+   "verification_problems": []
+  },
+  {
+   "embargoed": 0,
+   "final_holdout": false,
+   "fold": "dev2",
+   "latest_train_label_resolution": "2026-08-03T00:00:00+00:00",
+   "purged_label_overlap": 28,
+   "purged_related": 0,
+   "skipped": "insufficient history: 74 clean training rows < 100",
+   "test_cutoff_span": [
+    "2026-08-03T01:08:00+00:00",
+    "2026-08-09T07:00:00+00:00"
+   ],
+   "test_positive_rate": 0.447368,
+   "test_rows": 76,
+   "test_window": [
+    "2026-08-03T00:00:00+00:00",
+    "2026-08-10T00:00:00+00:00"
+   ],
+   "train_cutoff_span": [
+    "2026-07-07T10:23:03+00:00",
+    "2026-07-31T16:26:45+00:00"
+   ],
+   "train_positive_rate": 0.540541,
+   "train_rows": 74,
+   "verification_problems": []
+  },
+  {
+   "calibration": [
+    {
+     "bin": "[0.2,0.4)",
+     "mean_predicted": 0.340899,
+     "n": 28,
+     "observed_rate": 0.464286
+    },
+    {
+     "bin": "[0.4,0.6)",
+     "mean_predicted": 0.476949,
+     "n": 53,
+     "observed_rate": 0.566038
+    },
+    {
+     "bin": "[0.6,0.8)",
+     "mean_predicted": 0.679662,
+     "n": 7,
+     "observed_rate": 0.285714
+    }
+   ],
+   "coefficients": {
+    "event.count_30d": -0.12395281,
+    "event.count_7d": -0.0561224,
+    "event.event_type=__other__": -0.07878644,
+    "event.event_type=acquisition": 0.04603774,
+    "event.event_type=earnings": 0.08064564,
+    "event.event_type=litigation": 0.03852065,
+    "event.event_type=partnership": -0.03170675,
+    "event.event_type=product_launch": -0.08070247,
+    "event.novelty_365d": -0.05354668,
+    "news.article_count_7d": -0.03648991,
+    "news.source_diversity_7d": -0.00037758,
+    "sentiment.dispersion_7d": 0.36962837,
+    "sentiment.mean_7d": -0.18547157
+   },
+   "embargoed": 0,
+   "encoder_columns": [
+    "event.count_7d",
+    "event.count_30d",
+    "event.novelty_365d",
+    "news.article_count_7d",
+    "news.source_diversity_7d",
+    "sentiment.mean_7d",
+    "sentiment.dispersion_7d",
+    "event.event_type=acquisition",
+    "event.event_type=earnings",
+    "event.event_type=litigation",
+    "event.event_type=partnership",
+    "event.event_type=product_launch",
+    "event.event_type=__other__"
+   ],
+   "final_holdout": false,
+   "fold": "dev3",
+   "intercept": -0.09882934,
+   "latest_train_label_resolution": "2026-08-08T00:00:00+00:00",
+   "metrics": {
+    "abstained": 0,
+    "baseline": {
+     "accuracy": 0.488636,
+     "balanced_accuracy": 0.5,
+     "brier": 0.251131,
+     "log_loss": 0.695412,
+     "n": 88,
+     "positive_rate": 0.511364,
+     "positives": 45,
+     "pr_auc": 0.511364,
+     "precision": null,
+     "predicted_positive_rate": 0.0,
+     "recall": 0.0,
+     "roc_auc": 0.5
+    },
+    "brier_skill_vs_baseline": -0.081949,
+    "model": {
+     "accuracy": 0.522727,
+     "balanced_accuracy": 0.527649,
+     "brier": 0.271711,
+     "log_loss": 0.741125,
+     "n": 88,
+     "positive_rate": 0.511364,
+     "positives": 45,
+     "pr_auc": 0.50406,
+     "precision": 0.56,
+     "predicted_positive_rate": 0.284091,
+     "recall": 0.311111,
+     "roc_auc": 0.499742
+    },
+    "n_rows": 88,
+    "n_scored": 88
+   },
+   "purged_label_overlap": 33,
+   "purged_related": 0,
+   "skipped": null,
+   "test_cutoff_span": [
+    "2026-08-10T09:45:18+00:00",
+    "2026-08-16T23:15:28+00:00"
+   ],
+   "test_positive_rate": 0.511364,
+   "test_rows": 88,
+   "test_window": [
+    "2026-08-10T00:00:00+00:00",
+    "2026-08-17T00:00:00+00:00"
+   ],
+   "train_cutoff_span": [
+    "2026-07-07T10:23:03+00:00",
+    "2026-08-05T21:13:33+00:00"
+   ],
+   "train_positive_rate": 0.475862,
+   "train_rows": 145,
+   "verification_problems": []
+  },
+  {
+   "calibration": [
+    {
+     "bin": "[0.2,0.4)",
+     "mean_predicted": 0.366167,
+     "n": 27,
+     "observed_rate": 0.592593
+    },
+    {
+     "bin": "[0.4,0.6)",
+     "mean_predicted": 0.466855,
+     "n": 127,
+     "observed_rate": 0.629921
+    },
+    {
+     "bin": "[0.6,0.8)",
+     "mean_predicted": 0.631046,
+     "n": 1,
+     "observed_rate": 1.0
+    }
+   ],
+   "coefficients": {
+    "event.count_30d": -0.0346431,
+    "event.count_7d": -0.06293132,
+    "event.event_type=__other__": -0.08314428,
+    "event.event_type=acquisition": -0.0013818,
+    "event.event_type=earnings": 0.09263805,
+    "event.event_type=layoffs": 0.00633294,
+    "event.event_type=litigation": 0.02435079,
+    "event.event_type=partnership": -0.02685488,
+    "event.event_type=product_launch": -0.02881025,
+    "event.novelty_365d": 0.07960016,
+    "news.article_count_7d": -0.04823679,
+    "news.source_diversity_7d": -0.03152738,
+    "sentiment.dispersion_7d": 0.07286547,
+    "sentiment.mean_7d": -0.08198481
+   },
+   "embargoed": 0,
+   "encoder_columns": [
+    "event.count_7d",
+    "event.count_30d",
+    "event.novelty_365d",
+    "news.article_count_7d",
+    "news.source_diversity_7d",
+    "sentiment.mean_7d",
+    "sentiment.dispersion_7d",
+    "event.event_type=acquisition",
+    "event.event_type=earnings",
+    "event.event_type=layoffs",
+    "event.event_type=litigation",
+    "event.event_type=partnership",
+    "event.event_type=product_launch",
+    "event.event_type=__other__"
+   ],
+   "final_holdout": true,
+   "fold": "final_holdout",
+   "intercept": -0.13272512,
+   "latest_train_label_resolution": "2026-08-17T00:00:00+00:00",
+   "metrics": {
+    "abstained": 0,
+    "baseline": {
+     "accuracy": 0.374194,
+     "balanced_accuracy": 0.5,
+     "brier": 0.2593,
+     "log_loss": 0.711776,
+     "n": 155,
+     "positive_rate": 0.625806,
+     "positives": 97,
+     "pr_auc": 0.625806,
+     "precision": null,
+     "predicted_positive_rate": 0.0,
+     "recall": 0.0,
+     "roc_auc": 0.5
+    },
+    "brier_skill_vs_baseline": -0.027956,
+    "model": {
+     "accuracy": 0.4,
+     "balanced_accuracy": 0.468628,
+     "brier": 0.266549,
+     "log_loss": 0.726884,
+     "n": 155,
+     "positive_rate": 0.625806,
+     "positives": 97,
+     "pr_auc": 0.638946,
+     "precision": 0.558824,
+     "predicted_positive_rate": 0.219355,
+     "recall": 0.195876,
+     "roc_auc": 0.522574
+    },
+    "n_rows": 155,
+    "n_scored": 155
+   },
+   "purged_label_overlap": 51,
+   "purged_related": 1,
+   "skipped": null,
+   "test_cutoff_span": [
+    "2026-08-17T08:14:42+00:00",
+    "2026-09-01T21:31:04+00:00"
+   ],
+   "test_positive_rate": 0.625806,
+   "test_rows": 155,
+   "test_window": [
+    "2026-08-17T00:00:00+00:00",
+    "2026-09-02T00:00:00+00:00"
+   ],
+   "train_cutoff_span": [
+    "2026-07-07T10:23:03+00:00",
+    "2026-08-14T15:19:40+00:00"
+   ],
+   "train_positive_rate": 0.46729,
+   "train_rows": 214,
+   "verification_problems": []
+  }
+ ],
+ "input": {
+  "db": "marketlens_research_v3_2026-11-09.db",
+  "sha256": "00998e9024ee5333e1f065082397ea176a82b879a398bbf23921d4d657f84b45"
+ },
+ "model": {
+  "family": "logistic_regression",
+  "hyperparameters": {
+   "iterations": 2000,
+   "l2": 0.1,
+   "learning_rate": 0.1,
+   "standardize": true,
+   "threshold": 0.0
+  }
+ },
+ "predictions": [
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T09:45:18+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-rtx",
+   "label": 0.001513,
+   "observation_id": "obs-10749d1082540ea3",
+   "p_baseline": 0.475862,
+   "p_model": 0.43376324158169877,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T10:23:24+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-asml",
+   "label": 0.017688,
+   "observation_id": "obs-57af60a35e0f75c9",
+   "p_baseline": 0.475862,
+   "p_model": 0.41603238539043313,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T11:00:00+00:00",
+   "event_type": "partnership",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-bac",
+   "label": 0.028501,
+   "observation_id": "obs-df167e46211a87a3",
+   "p_baseline": 0.475862,
+   "p_model": 0.34569047713810763,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T12:30:16+00:00",
+   "event_type": "layoffs",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-v",
+   "label": -0.006356,
+   "observation_id": "obs-d98d76b84d98308d",
+   "p_baseline": 0.475862,
+   "p_model": 0.4651852541231899,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T13:17:00+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-pfe",
+   "label": -0.009508,
+   "observation_id": "obs-6847af8ff98a67e1",
+   "p_baseline": 0.475862,
+   "p_model": 0.5600507872724048,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T15:59:06+00:00",
+   "event_type": "product_launch",
+   "fold": "dev3",
+   "instrument_id": "crypto-btc",
+   "label": -0.01048,
+   "observation_id": "obs-918f0278f5cef03c",
+   "p_baseline": 0.475862,
+   "p_model": 0.399030070888615,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T16:21:00+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-xom",
+   "label": 0.011002,
+   "observation_id": "obs-a0da91f74158606b",
+   "p_baseline": 0.475862,
+   "p_model": 0.47980884220756204,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T18:58:21+00:00",
+   "event_type": "inflation",
+   "fold": "dev3",
+   "instrument_id": "crypto-btc",
+   "label": -0.00577,
+   "observation_id": "obs-385f9a5530d3b4e6",
+   "p_baseline": 0.475862,
+   "p_model": 0.39701758295958717,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-10T20:01:48+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-meta",
+   "label": -0.026935,
+   "observation_id": "obs-73f359db32f17c94",
+   "p_baseline": 0.475862,
+   "p_model": 0.45019985222924586,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T11:20:00+00:00",
+   "event_type": "product_launch",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-mchp",
+   "label": -0.057756,
+   "observation_id": "obs-2480c82db5234e43",
+   "p_baseline": 0.475862,
+   "p_model": 0.3201171188167702,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T13:00:01+00:00",
+   "event_type": "product_launch",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.013083,
+   "observation_id": "obs-4119f7bee86f4bd1",
+   "p_baseline": 0.475862,
+   "p_model": 0.4506269197241424,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T13:30:47+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-mrk",
+   "label": 0.035201,
+   "observation_id": "obs-fc8ef730aa52981d",
+   "p_baseline": 0.475862,
+   "p_model": 0.3575029106218368,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T15:14:36+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-pg",
+   "label": -0.007068,
+   "observation_id": "obs-092b3b559aff8989",
+   "p_baseline": 0.475862,
+   "p_model": 0.35237498559693825,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T16:12:27+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-meta",
+   "label": -0.025339,
+   "observation_id": "obs-ceff4367057f3dfa",
+   "p_baseline": 0.475862,
+   "p_model": 0.3923445374054065,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T17:13:01+00:00",
+   "event_type": "partnership",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-blk",
+   "label": 0.021359,
+   "observation_id": "obs-d8c3a216c85d7817",
+   "p_baseline": 0.475862,
+   "p_model": 0.318033863683189,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T20:04:00+00:00",
+   "event_type": "layoffs",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-orcl",
+   "label": 0.067229,
+   "observation_id": "obs-c0a612f2ad405b22",
+   "p_baseline": 0.475862,
+   "p_model": 0.521422676767735,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T22:00:00+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-dlr",
+   "label": 0.022655,
+   "observation_id": "obs-8a4ad555738f089d",
+   "p_baseline": 0.475862,
+   "p_model": 0.3145993462106564,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-11T22:42:10+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-gm",
+   "label": -0.044526,
+   "observation_id": "obs-e742795ad9894ae5",
+   "p_baseline": 0.475862,
+   "p_model": 0.38883892696374994,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T02:13:35+00:00",
+   "event_type": "merger",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-wbd",
+   "label": 0.01562,
+   "observation_id": "obs-a1b19f5a3b3b54d3",
+   "p_baseline": 0.475862,
+   "p_model": 0.42677168668355964,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T10:18:18+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "crypto-bnb",
+   "label": -0.014231,
+   "observation_id": "obs-e80d75cc77288f4c",
+   "p_baseline": 0.475862,
+   "p_model": 0.7138834706661584,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T10:30:10+00:00",
+   "event_type": "inflation",
+   "fold": "dev3",
+   "instrument_id": "crypto-btc",
+   "label": -0.021558,
+   "observation_id": "obs-5a018839eaad7d1a",
+   "p_baseline": 0.475862,
+   "p_model": 0.422686806641768,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T11:49:00+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-lly",
+   "label": -0.032278,
+   "observation_id": "obs-e4b742a2db313b38",
+   "p_baseline": 0.475862,
+   "p_model": 0.6681820024143212,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T12:24:29+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-gs",
+   "label": -0.003798,
+   "observation_id": "obs-d7ac1fa507738496",
+   "p_baseline": 0.475862,
+   "p_model": 0.4496671721104072,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T12:30:04+00:00",
+   "event_type": "inflation",
+   "fold": "dev3",
+   "instrument_id": "crypto-doge",
+   "label": -0.028036,
+   "observation_id": "obs-fdc8cdb8ae2e1f3e",
+   "p_baseline": 0.475862,
+   "p_model": 0.5344973052469935,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T13:14:00+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-ma",
+   "label": 0.015442,
+   "observation_id": "obs-d1fedf6536ed91a3",
+   "p_baseline": 0.475862,
+   "p_model": 0.5340411184505599,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T13:24:24+00:00",
+   "event_type": "product_launch",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-schw",
+   "label": 0.033546,
+   "observation_id": "obs-a6f13645bd1d5001",
+   "p_baseline": 0.475862,
+   "p_model": 0.3105185910775326,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T13:37:57+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-tmo",
+   "label": -0.021542,
+   "observation_id": "obs-014ab8c52ce90f03",
+   "p_baseline": 0.475862,
+   "p_model": 0.44314651730627375,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T13:52:03+00:00",
+   "event_type": "layoffs",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-orcl",
+   "label": -0.002284,
+   "observation_id": "obs-dfd51cb536c10360",
+   "p_baseline": 0.475862,
+   "p_model": 0.5193925896124244,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T14:04:15+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-vz",
+   "label": 0.029534,
+   "observation_id": "obs-2f684414a2a47a45",
+   "p_baseline": 0.475862,
+   "p_model": 0.28555912788985444,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T14:04:15+00:00",
+   "event_type": "cybersecurity_incident",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-vz",
+   "label": 0.029534,
+   "observation_id": "obs-6162c8e3fbe0a913",
+   "p_baseline": 0.475862,
+   "p_model": 0.2322105791442183,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T14:32:54+00:00",
+   "event_type": "merger",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-avb",
+   "label": 0.015348,
+   "observation_id": "obs-4eef2f7fcdd3770b",
+   "p_baseline": 0.475862,
+   "p_model": 0.27101338664785873,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T19:35:27+00:00",
+   "event_type": "inflation",
+   "fold": "dev3",
+   "instrument_id": "crypto-btc",
+   "label": -0.009534,
+   "observation_id": "obs-c277704ae4be9fe0",
+   "p_baseline": 0.475862,
+   "p_model": 0.42408923933062304,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T19:40:30+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-mmm",
+   "label": -0.013199,
+   "observation_id": "obs-1cf10c0a4de169b7",
+   "p_baseline": 0.475862,
+   "p_model": 0.46656242536441195,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T20:13:06+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-csco",
+   "label": -0.116482,
+   "observation_id": "obs-c25ceaf4205e8bb4",
+   "p_baseline": 0.475862,
+   "p_model": 0.6448792719350912,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-12T23:55:58+00:00",
+   "event_type": "bankruptcy",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-hd",
+   "label": -0.021181,
+   "observation_id": "obs-e065c28577045062",
+   "p_baseline": 0.475862,
+   "p_model": 0.3769236073667293,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T09:14:15+00:00",
+   "event_type": "product_launch",
+   "fold": "dev3",
+   "instrument_id": "crypto-btc",
+   "label": -0.007264,
+   "observation_id": "obs-058521861c9eaa18",
+   "p_baseline": 0.475862,
+   "p_model": 0.38869514711294917,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T15:30:03+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-jpm",
+   "label": 0.001538,
+   "observation_id": "obs-1dc2735aca38f3da",
+   "p_baseline": 0.475862,
+   "p_model": 0.5017621064742511,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T16:11:54+00:00",
+   "event_type": "debt_issuance",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-schw",
+   "label": 0.017321,
+   "observation_id": "obs-144dc3673d717766",
+   "p_baseline": 0.475862,
+   "p_model": 0.346811325992278,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T18:27:58+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-unh",
+   "label": -0.006346,
+   "observation_id": "obs-9b25575f9806d0f8",
+   "p_baseline": 0.475862,
+   "p_model": 0.44436223973767724,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T20:20:05+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-amat",
+   "label": 0.038394,
+   "observation_id": "obs-004479df326844fc",
+   "p_baseline": 0.475862,
+   "p_model": 0.5941919247623687,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T20:40:00+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-afl",
+   "label": 0.005579,
+   "observation_id": "obs-831c5b21ea693e83",
+   "p_baseline": 0.475862,
+   "p_model": 0.538574057325668,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T20:40:00+00:00",
+   "event_type": "cybersecurity_incident",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-afl",
+   "label": 0.005579,
+   "observation_id": "obs-937d9668ae2c16d2",
+   "p_baseline": 0.475862,
+   "p_model": 0.46898579207029284,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-13T22:09:00+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-amd",
+   "label": 0.049449,
+   "observation_id": "obs-788b59eb09a731cc",
+   "p_baseline": 0.475862,
+   "p_model": 0.4426804541138389,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T01:14:30+00:00",
+   "event_type": "cybersecurity_incident",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-csco",
+   "label": 0.001675,
+   "observation_id": "obs-f8441462dc23578c",
+   "p_baseline": 0.475862,
+   "p_model": 0.5085307345175566,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T10:45:36+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-uber",
+   "label": -0.009719,
+   "observation_id": "obs-1fa3e95ae46a3ff7",
+   "p_baseline": 0.475862,
+   "p_model": 0.45881585463607205,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T13:05:36+00:00",
+   "event_type": "merger",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-vrtx",
+   "label": 0.03797,
+   "observation_id": "obs-01a274cf3f151ea3",
+   "p_baseline": 0.475862,
+   "p_model": 0.39249311514518037,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T15:00:16+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-hd",
+   "label": 0.010553,
+   "observation_id": "obs-bcd6c742237b8e63",
+   "p_baseline": 0.475862,
+   "p_model": 0.41442246660067567,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T15:19:40+00:00",
+   "event_type": "sanctions",
+   "fold": "dev3",
+   "instrument_id": "crypto-bnb",
+   "label": 0.002201,
+   "observation_id": "obs-e47441ee53c44652",
+   "p_baseline": 0.475862,
+   "p_model": 0.394973321088491,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T15:30:03+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-elv",
+   "label": 0.007609,
+   "observation_id": "obs-e0f16dddba26a88e",
+   "p_baseline": 0.475862,
+   "p_model": 0.6506347285566929,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T15:30:04+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-jnj",
+   "label": 0.051337,
+   "observation_id": "obs-d48c5bd41ea5cc35",
+   "p_baseline": 0.475862,
+   "p_model": 0.3853416116158271,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T15:32:00+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-wfc",
+   "label": -0.001555,
+   "observation_id": "obs-ca819a771302c056",
+   "p_baseline": 0.475862,
+   "p_model": 0.4647868683398965,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T16:15:30+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-t",
+   "label": 0.00977,
+   "observation_id": "obs-f5037d467fc0fda5",
+   "p_baseline": 0.475862,
+   "p_model": 0.4413480170919725,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T16:19:00+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-alb",
+   "label": -0.017703,
+   "observation_id": "obs-30c86be56f74e196",
+   "p_baseline": 0.475862,
+   "p_model": 0.7766205531710284,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T16:27:45+00:00",
+   "event_type": "management_change",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-dis",
+   "label": -0.010507,
+   "observation_id": "obs-080565918c0ad6e5",
+   "p_baseline": 0.475862,
+   "p_model": 0.3408349192020403,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T18:45:39+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-gild",
+   "label": 0.048737,
+   "observation_id": "obs-cd3641131a7df7d2",
+   "p_baseline": 0.475862,
+   "p_model": 0.5066857506245132,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T21:43:24+00:00",
+   "event_type": "product_launch",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-hpe",
+   "label": -0.040957,
+   "observation_id": "obs-18324ce851a1819b",
+   "p_baseline": 0.475862,
+   "p_model": 0.37295034178698977,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-14T21:48:00+00:00",
+   "event_type": "layoffs",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-gm",
+   "label": -0.023494,
+   "observation_id": "obs-3701dbfc99b7d381",
+   "p_baseline": 0.475862,
+   "p_model": 0.3394715923938921,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T01:05:00+00:00",
+   "event_type": "partnership",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-abt",
+   "label": 0.024305,
+   "observation_id": "obs-f74a7f3a9f34a0e3",
+   "p_baseline": 0.475862,
+   "p_model": 0.4338181027948458,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T07:07:32+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-cci",
+   "label": -0.014214,
+   "observation_id": "obs-24095f7d9a0cee15",
+   "p_baseline": 0.475862,
+   "p_model": 0.31379032701017,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T08:24:22+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-regn",
+   "label": 0.019864,
+   "observation_id": "obs-a4fd5632767e32c5",
+   "p_baseline": 0.475862,
+   "p_model": 0.5062351931510053,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T08:45:49+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-hpe",
+   "label": -0.038237,
+   "observation_id": "obs-d86915d61bce3ea0",
+   "p_baseline": 0.475862,
+   "p_model": 0.44888897486460927,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T09:54:13+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-pltr",
+   "label": -0.002914,
+   "observation_id": "obs-7dae957a43f24930",
+   "p_baseline": 0.475862,
+   "p_model": 0.4151361802575425,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T10:59:17+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-unp",
+   "label": 0.028681,
+   "observation_id": "obs-07f717bdd189dfb4",
+   "p_baseline": 0.475862,
+   "p_model": 0.47753865272553336,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T11:25:02+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-cmi",
+   "label": -0.005103,
+   "observation_id": "obs-41380e95c7962eb6",
+   "p_baseline": 0.475862,
+   "p_model": 0.4781217197511337,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T11:55:31+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-vlo",
+   "label": 0.035978,
+   "observation_id": "obs-cd63c4da87a5dd9f",
+   "p_baseline": 0.475862,
+   "p_model": 0.532264593532831,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T14:07:31+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-bmy",
+   "label": 0.046231,
+   "observation_id": "obs-ad39017e356b3799",
+   "p_baseline": 0.475862,
+   "p_model": 0.4671464549670392,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T15:50:00+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-googl",
+   "label": 0.006536,
+   "observation_id": "obs-9d242daddf4105e4",
+   "p_baseline": 0.475862,
+   "p_model": 0.44766959112084087,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T20:14:43+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-nflx",
+   "label": 0.006461,
+   "observation_id": "obs-f3ebe2c89c5157a5",
+   "p_baseline": 0.475862,
+   "p_model": 0.4301166367859666,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-15T23:14:00+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-pltr",
+   "label": -0.002914,
+   "observation_id": "obs-f5e7addd567d6580",
+   "p_baseline": 0.475862,
+   "p_model": 0.4647118767293276,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T04:41:51+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-dd",
+   "label": -0.039486,
+   "observation_id": "obs-f0d3b2a27703ab74",
+   "p_baseline": 0.475862,
+   "p_model": 0.5171189060818931,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T06:41:04+00:00",
+   "event_type": "litigation",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-msi",
+   "label": 0.01786,
+   "observation_id": "obs-d9b1fff859a534a4",
+   "p_baseline": 0.475862,
+   "p_model": 0.46599401653410505,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T07:41:20+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-wm",
+   "label": 0.007131,
+   "observation_id": "obs-711bc2848187c63f",
+   "p_baseline": 0.475862,
+   "p_model": 0.45468836566853715,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T07:42:46+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-cdns",
+   "label": -0.014102,
+   "observation_id": "obs-8f446be4b527c0e2",
+   "p_baseline": 0.475862,
+   "p_model": 0.3218295235032463,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T08:23:13+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-mchp",
+   "label": -0.000927,
+   "observation_id": "obs-384fe3f32f2fdf6c",
+   "p_baseline": 0.475862,
+   "p_model": 0.43916094739834777,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T08:29:15+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-pld",
+   "label": 0.004289,
+   "observation_id": "obs-0e4b88c753e3bf09",
+   "p_baseline": 0.475862,
+   "p_model": 0.4923200088264448,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T08:29:15+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-tdg",
+   "label": -0.006943,
+   "observation_id": "obs-75d2ba4ea3b9de6c",
+   "p_baseline": 0.475862,
+   "p_model": 0.5078304777939325,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T08:35:19+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-eix",
+   "label": 0.043379,
+   "observation_id": "obs-68e96e6aff3b7b13",
+   "p_baseline": 0.475862,
+   "p_model": 0.5151007796064184,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T08:35:19+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-cnc",
+   "label": -0.021897,
+   "observation_id": "obs-97a9b08864d520ea",
+   "p_baseline": 0.475862,
+   "p_model": 0.4870153815346586,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T08:43:19+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-ttwo",
+   "label": -0.006974,
+   "observation_id": "obs-cad25beb50696a02",
+   "p_baseline": 0.475862,
+   "p_model": 0.446780737419373,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T09:24:16+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-pg",
+   "label": 0.003841,
+   "observation_id": "obs-7757676399a95183",
+   "p_baseline": 0.475862,
+   "p_model": 0.2652033115326155,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T10:10:41+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-regn",
+   "label": 0.019864,
+   "observation_id": "obs-b340c1730e703a2b",
+   "p_baseline": 0.475862,
+   "p_model": 0.4441925523081473,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T10:43:07+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-ffiv",
+   "label": -0.012309,
+   "observation_id": "obs-8cd9b76eb18025d6",
+   "p_baseline": 0.475862,
+   "p_model": 0.6483965622854544,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T11:01:16+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-lin",
+   "label": 0.003092,
+   "observation_id": "obs-53bcc94bee24b0df",
+   "p_baseline": 0.475862,
+   "p_model": 0.6550366085130651,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T11:21:17+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-tmus",
+   "label": 0.012218,
+   "observation_id": "obs-175c970c7a8ccfe3",
+   "p_baseline": 0.475862,
+   "p_model": 0.5057412267425252,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T12:01:14+00:00",
+   "event_type": "acquisition",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-bwa",
+   "label": 0.00111,
+   "observation_id": "obs-5f58a88243c7b8f4",
+   "p_baseline": 0.475862,
+   "p_model": 0.5251163221065978,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T16:40:00+00:00",
+   "event_type": "product_launch",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-meta",
+   "label": -0.06684,
+   "observation_id": "obs-f8eb73a2d0882273",
+   "p_baseline": 0.475862,
+   "p_model": 0.2760319993992963,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T22:00:00+00:00",
+   "event_type": "layoffs",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-fdx",
+   "label": -0.007256,
+   "observation_id": "obs-2cef3f8606590e67",
+   "p_baseline": 0.475862,
+   "p_model": 0.34496758548497775,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-16T23:15:28+00:00",
+   "event_type": "earnings",
+   "fold": "dev3",
+   "instrument_id": "us_and_intl-shop",
+   "label": -0.038705,
+   "observation_id": "obs-8c91eaf3d8b97ebd",
+   "p_baseline": 0.475862,
+   "p_model": 0.5925071573759455,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T08:14:42+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-well",
+   "label": 0.016522,
+   "observation_id": "obs-fdf65a53946d5630",
+   "p_baseline": 0.46729,
+   "p_model": 0.5089570729918476,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T09:30:44+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-unh",
+   "label": -0.017426,
+   "observation_id": "obs-f7edd7629ba8c726",
+   "p_baseline": 0.46729,
+   "p_model": 0.426425493347707,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T10:04:31+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cb",
+   "label": 0.002564,
+   "observation_id": "obs-f7419b4553662fda",
+   "p_baseline": 0.46729,
+   "p_model": 0.4755382137957779,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T12:32:06+00:00",
+   "event_type": "management_change",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-lhx",
+   "label": -0.014195,
+   "observation_id": "obs-7ca8863aa1c9157d",
+   "p_baseline": 0.46729,
+   "p_model": 0.4561400506495988,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T12:54:04+00:00",
+   "event_type": "guidance",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-trmb",
+   "label": 0.034775,
+   "observation_id": "obs-fb7d5dba452e073c",
+   "p_baseline": 0.46729,
+   "p_model": 0.44842303081189455,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T13:41:25+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-gs",
+   "label": -0.014192,
+   "observation_id": "obs-2d8d656ee28d7345",
+   "p_baseline": 0.46729,
+   "p_model": 0.37852637833968616,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T15:03:08+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-syf",
+   "label": -0.006992,
+   "observation_id": "obs-6d094698393a992d",
+   "p_baseline": 0.46729,
+   "p_model": 0.4562437367151592,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T15:58:00+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-orcl",
+   "label": -0.027089,
+   "observation_id": "obs-bf4cd479cad3735c",
+   "p_baseline": 0.46729,
+   "p_model": 0.52677658962142,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T16:02:19+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-shop",
+   "label": -0.014389,
+   "observation_id": "obs-f59b1edea58cd1cf",
+   "p_baseline": 0.46729,
+   "p_model": 0.4570069298407857,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T18:41:40+00:00",
+   "event_type": "layoffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-sny",
+   "label": 0.03994,
+   "observation_id": "obs-86aab5c729ff3a2c",
+   "p_baseline": 0.46729,
+   "p_model": 0.4835198047205571,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T20:03:00+00:00",
+   "event_type": "product_recall",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-stla",
+   "label": 0.061247,
+   "observation_id": "obs-2017c570717e6d38",
+   "p_baseline": 0.46729,
+   "p_model": 0.4742806282533251,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T20:13:10+00:00",
+   "event_type": "debt_issuance",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-msi",
+   "label": 0.056615,
+   "observation_id": "obs-5a318b5a78a1e9e8",
+   "p_baseline": 0.46729,
+   "p_model": 0.41845677046953267,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T21:06:53+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-mmm",
+   "label": 0.01366,
+   "observation_id": "obs-15378c4e91d1700e",
+   "p_baseline": 0.46729,
+   "p_model": 0.4722581881404894,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T21:31:28+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ci",
+   "label": 0.012372,
+   "observation_id": "obs-982e219801cb1b73",
+   "p_baseline": 0.46729,
+   "p_model": 0.46890599514053005,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T21:45:00+00:00",
+   "event_type": "trade_restrictions",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-glncy",
+   "label": 0.052736,
+   "observation_id": "obs-d39932f6e8883e77",
+   "p_baseline": 0.46729,
+   "p_model": 0.45371314379228,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T21:54:59+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-uber",
+   "label": 0.042997,
+   "observation_id": "obs-4c98755f742e9d6c",
+   "p_baseline": 0.46729,
+   "p_model": 0.43366152352665904,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-17T22:07:03+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-wbd",
+   "label": 0.027047,
+   "observation_id": "obs-b74337bb7ca11997",
+   "p_baseline": 0.46729,
+   "p_model": 0.40119751162319867,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T08:04:14+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-alb",
+   "label": 0.018178,
+   "observation_id": "obs-4fe063f0f1f456f0",
+   "p_baseline": 0.46729,
+   "p_model": 0.47967435556258714,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T08:04:14+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-tjx",
+   "label": -0.064798,
+   "observation_id": "obs-d2ccab53eb6e4f0d",
+   "p_baseline": 0.46729,
+   "p_model": 0.5064477425710538,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T08:06:09+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-blk",
+   "label": 0.006148,
+   "observation_id": "obs-3ced2bb4f26777d9",
+   "p_baseline": 0.46729,
+   "p_model": 0.31831150008225306,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T10:02:49+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cor",
+   "label": 0.010979,
+   "observation_id": "obs-b36259e01754b39b",
+   "p_baseline": 0.46729,
+   "p_model": 0.4933072140424993,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T11:31:04+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ice",
+   "label": 0.02681,
+   "observation_id": "obs-a540998a263a35d8",
+   "p_baseline": 0.46729,
+   "p_model": 0.49817996140536985,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T13:55:20+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-dis",
+   "label": 0.035627,
+   "observation_id": "obs-4552df415a63d83e",
+   "p_baseline": 0.46729,
+   "p_model": 0.4693990716717984,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T14:47:23+00:00",
+   "event_type": "regulatory_approval",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cost",
+   "label": -0.028542,
+   "observation_id": "obs-fc5550949051b674",
+   "p_baseline": 0.46729,
+   "p_model": 0.43367651207646224,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T16:34:00+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-sui",
+   "label": 0.130193,
+   "observation_id": "obs-c6404d14e707c0dc",
+   "p_baseline": 0.46729,
+   "p_model": 0.5094893789231948,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T17:15:00+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ddog",
+   "label": -0.049935,
+   "observation_id": "obs-ada9801c87faa4e2",
+   "p_baseline": 0.46729,
+   "p_model": 0.4784809824602859,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T17:19:00+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-d",
+   "label": -0.015746,
+   "observation_id": "obs-5c36aad52506aa5d",
+   "p_baseline": 0.46729,
+   "p_model": 0.4717227908007809,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T17:33:00+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-amat",
+   "label": -0.011489,
+   "observation_id": "obs-73293034c47fcc3e",
+   "p_baseline": 0.46729,
+   "p_model": 0.49890670323041114,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T20:12:51+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-dltr",
+   "label": -0.009355,
+   "observation_id": "obs-6984c19bcbd6f910",
+   "p_baseline": 0.46729,
+   "p_model": 0.5608883861235432,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T20:31:27+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ko",
+   "label": 0.02499,
+   "observation_id": "obs-c5fa1940267f888d",
+   "p_baseline": 0.46729,
+   "p_model": 0.4901757975024158,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T21:10:15+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-unh",
+   "label": -0.016086,
+   "observation_id": "obs-686768794d182e0b",
+   "p_baseline": 0.46729,
+   "p_model": 0.41060106112744793,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-18T22:36:19+00:00",
+   "event_type": "cybersecurity_incident",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-unh",
+   "label": -0.014496,
+   "observation_id": "obs-e61960a5b52dd011",
+   "p_baseline": 0.46729,
+   "p_model": 0.3888050176950187,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T01:00:00+00:00",
+   "event_type": "supply_disruption",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-spgi",
+   "label": 0.040097,
+   "observation_id": "obs-70a482e3bf8c7add",
+   "p_baseline": 0.46729,
+   "p_model": 0.4928325708276822,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T02:50:40+00:00",
+   "event_type": "supply_disruption",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-lyb",
+   "label": 0.04872,
+   "observation_id": "obs-f748c780b0762b5e",
+   "p_baseline": 0.46729,
+   "p_model": 0.4226241549191841,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T03:35:31+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-mmm",
+   "label": -0.009431,
+   "observation_id": "obs-5a13976937f71dd2",
+   "p_baseline": 0.46729,
+   "p_model": 0.4371484258173759,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T08:32:15+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-rtx",
+   "label": -0.067552,
+   "observation_id": "obs-f867cb1255c6e486",
+   "p_baseline": 0.46729,
+   "p_model": 0.4091350391585575,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T08:35:27+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-mdlz",
+   "label": 0.038006,
+   "observation_id": "obs-87aa9b0221126aeb",
+   "p_baseline": 0.46729,
+   "p_model": 0.4477047850407874,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T08:35:27+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-adi",
+   "label": -0.007074,
+   "observation_id": "obs-90f66d7ba2e8d16d",
+   "p_baseline": 0.46729,
+   "p_model": 0.44981954956802406,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T08:39:18+00:00",
+   "event_type": "debt_issuance",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ups",
+   "label": 0.003231,
+   "observation_id": "obs-0fb7711e5aa947cb",
+   "p_baseline": 0.46729,
+   "p_model": 0.4258746910336125,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T09:57:44+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-uber",
+   "label": 0.051678,
+   "observation_id": "obs-96c7163aa4241e00",
+   "p_baseline": 0.46729,
+   "p_model": 0.39874614756598853,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T10:32:51+00:00",
+   "event_type": "export_restrictions",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": -0.023676,
+   "observation_id": "obs-bf38617df7a70719",
+   "p_baseline": 0.46729,
+   "p_model": 0.410408682295533,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T11:30:02+00:00",
+   "event_type": "semiconductor_development",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-intc",
+   "label": -0.051078,
+   "observation_id": "obs-526276bd8e60a15c",
+   "p_baseline": 0.46729,
+   "p_model": 0.3872606132521235,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T11:53:00+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cmg",
+   "label": 0.105252,
+   "observation_id": "obs-0f198c3c7c63e328",
+   "p_baseline": 0.46729,
+   "p_model": 0.4253035445892276,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T12:14:17+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-tjx",
+   "label": -0.024752,
+   "observation_id": "obs-9a6a1e47cdb051f0",
+   "p_baseline": 0.46729,
+   "p_model": 0.4923531908952856,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T12:14:17+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-adi",
+   "label": -0.020603,
+   "observation_id": "obs-e91d659a68c9d1d3",
+   "p_baseline": 0.46729,
+   "p_model": 0.5147955639153105,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T12:37:59+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-googl",
+   "label": 0.011704,
+   "observation_id": "obs-3137ce7975eee1a6",
+   "p_baseline": 0.46729,
+   "p_model": 0.43499513228895353,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T15:08:00+00:00",
+   "event_type": "dividend",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cost",
+   "label": -0.020889,
+   "observation_id": "obs-9367b06a8b5a78fb",
+   "p_baseline": 0.46729,
+   "p_model": 0.4101547370799275,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T15:30:02+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-dpz",
+   "label": 0.009568,
+   "observation_id": "obs-12866afdbaddcbea",
+   "p_baseline": 0.46729,
+   "p_model": 0.5729965284283387,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T16:00:00+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-regn",
+   "label": 0.004968,
+   "observation_id": "obs-6115da3cb4ee0411",
+   "p_baseline": 0.46729,
+   "p_model": 0.43959803027183536,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T16:23:00+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ilmn",
+   "label": 0.087263,
+   "observation_id": "obs-3b7e6621e73a94c4",
+   "p_baseline": 0.46729,
+   "p_model": 0.5221645696654406,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T16:43:15+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-csx",
+   "label": 0.014882,
+   "observation_id": "obs-1bf053135fb9b33e",
+   "p_baseline": 0.46729,
+   "p_model": 0.5016684932951063,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T17:03:53+00:00",
+   "event_type": "debt_issuance",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-xrp",
+   "label": 0.375348,
+   "observation_id": "obs-ce54921caf1461fb",
+   "p_baseline": 0.46729,
+   "p_model": 0.4364141543824178,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T17:12:00+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-intu",
+   "label": 0.013198,
+   "observation_id": "obs-52d1035a0caca5cb",
+   "p_baseline": 0.46729,
+   "p_model": 0.4740985326450874,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T17:48:53+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ttwo",
+   "label": 0.005494,
+   "observation_id": "obs-8cfb137c3a8f994b",
+   "p_baseline": 0.46729,
+   "p_model": 0.48143292780785474,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T17:57:05+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-glw",
+   "label": -0.006598,
+   "observation_id": "obs-1c9a6f66b9a400f3",
+   "p_baseline": 0.46729,
+   "p_model": 0.5172890885300436,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T20:22:00+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-googl",
+   "label": 0.003883,
+   "observation_id": "obs-e9a93d6ea56b41b2",
+   "p_baseline": 0.46729,
+   "p_model": 0.41116313070147187,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T22:16:13+00:00",
+   "event_type": "guidance",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-gm",
+   "label": 0.039924,
+   "observation_id": "obs-c03c4bca71cd24fd",
+   "p_baseline": 0.46729,
+   "p_model": 0.37190393072138767,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T23:24:40+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ptc",
+   "label": 0.019037,
+   "observation_id": "obs-a4282a393904e1a9",
+   "p_baseline": 0.46729,
+   "p_model": 0.5431100512433468,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-19T23:58:15+00:00",
+   "event_type": "management_change",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-hon",
+   "label": -0.021946,
+   "observation_id": "obs-8efa41ac58eef9d6",
+   "p_baseline": 0.46729,
+   "p_model": 0.4348791672861761,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T00:36:48+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ffiv",
+   "label": 0.00957,
+   "observation_id": "obs-34ee811bba58ed81",
+   "p_baseline": 0.46729,
+   "p_model": 0.5533836574576094,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T08:12:35+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ge",
+   "label": -0.036059,
+   "observation_id": "obs-b885a009c3839fa1",
+   "p_baseline": 0.46729,
+   "p_model": 0.42580257155333395,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T10:20:00+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-logi",
+   "label": -0.002903,
+   "observation_id": "obs-787a5c4a749ecd3a",
+   "p_baseline": 0.46729,
+   "p_model": 0.5008812806223835,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T11:47:51+00:00",
+   "event_type": "management_change",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-lcid",
+   "label": -0.134225,
+   "observation_id": "obs-178e1466c4195f10",
+   "p_baseline": 0.46729,
+   "p_model": 0.40693767271515857,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T12:02:31+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-alk",
+   "label": 0.020539,
+   "observation_id": "obs-870473618b355da4",
+   "p_baseline": 0.46729,
+   "p_model": 0.4924561026010688,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T12:03:00+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-pltr",
+   "label": 0.007202,
+   "observation_id": "obs-3043855d1494a9fc",
+   "p_baseline": 0.46729,
+   "p_model": 0.3871939837204544,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T12:36:23+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-de",
+   "label": 0.089504,
+   "observation_id": "obs-22bbdeb2836cad47",
+   "p_baseline": 0.46729,
+   "p_model": 0.46072599429206024,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T12:36:23+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-de",
+   "label": 0.089504,
+   "observation_id": "obs-961623614aa3ad68",
+   "p_baseline": 0.46729,
+   "p_model": 0.4159517958967872,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T13:04:49+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-aal",
+   "label": 0.002072,
+   "observation_id": "obs-5d087bd23b223e7f",
+   "p_baseline": 0.46729,
+   "p_model": 0.41049879550334306,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T13:04:49+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-aal",
+   "label": 0.002072,
+   "observation_id": "obs-92c79436c4924154",
+   "p_baseline": 0.46729,
+   "p_model": 0.4133416345092622,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:05:01+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-tgt",
+   "label": 0.07642,
+   "observation_id": "obs-a50b75ef56413ef8",
+   "p_baseline": 0.46729,
+   "p_model": 0.45439117199626544,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:02+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-alk",
+   "label": 0.040079,
+   "observation_id": "obs-b5c19d3212cf80d2",
+   "p_baseline": 0.46729,
+   "p_model": 0.5131244928681135,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:03+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ally",
+   "label": 0.006548,
+   "observation_id": "obs-009c486774eaaaaf",
+   "p_baseline": 0.46729,
+   "p_model": 0.5142571273331735,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:03+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cb",
+   "label": 0.009828,
+   "observation_id": "obs-daf0281d10e5a440",
+   "p_baseline": 0.46729,
+   "p_model": 0.5229514741281623,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:04+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-gm",
+   "label": 0.020427,
+   "observation_id": "obs-2fde869417fb94b3",
+   "p_baseline": 0.46729,
+   "p_model": 0.4696740065303866,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:05+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-hal",
+   "label": -0.027277,
+   "observation_id": "obs-6332561976666630",
+   "p_baseline": 0.46729,
+   "p_model": 0.570744231124606,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:07+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-noc",
+   "label": -0.047978,
+   "observation_id": "obs-23e5a1e5ad82f2d0",
+   "p_baseline": 0.46729,
+   "p_model": 0.5549008549970308,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:08+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-schw",
+   "label": 0.02576,
+   "observation_id": "obs-05c79b5eb9313536",
+   "p_baseline": 0.46729,
+   "p_model": 0.4852796017421999,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:30:08+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-syf",
+   "label": 0.043543,
+   "observation_id": "obs-3b6244071d8225d6",
+   "p_baseline": 0.46729,
+   "p_model": 0.47131132346124294,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:32:04+00:00",
+   "event_type": "merger",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-para",
+   "label": -0.126339,
+   "observation_id": "obs-2422c71ab53c3e65",
+   "p_baseline": 0.46729,
+   "p_model": 0.3309695403173554,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:32:04+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-para",
+   "label": -0.126339,
+   "observation_id": "obs-3fa50788b6340862",
+   "p_baseline": 0.46729,
+   "p_model": 0.39428617612876227,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T15:40:54+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-btc",
+   "label": 0.070062,
+   "observation_id": "obs-e590c88b7d27355f",
+   "p_baseline": 0.46729,
+   "p_model": 0.4604767215755101,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T16:10:02+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-docu",
+   "label": 0.005284,
+   "observation_id": "obs-f06f2046aec728c0",
+   "p_baseline": 0.46729,
+   "p_model": 0.5602761005091483,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T17:18:32+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-dis",
+   "label": 0.031934,
+   "observation_id": "obs-c3732d1e61e848a8",
+   "p_baseline": 0.46729,
+   "p_model": 0.4446354661293326,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T17:32:01+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-avax",
+   "label": 0.033328,
+   "observation_id": "obs-a6f1fc61f67e7e76",
+   "p_baseline": 0.46729,
+   "p_model": 0.5034805089807382,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T18:20:01+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-adi",
+   "label": -0.00215,
+   "observation_id": "obs-3b2251c77c24ff51",
+   "p_baseline": 0.46729,
+   "p_model": 0.43084026393104635,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T19:16:00+00:00",
+   "event_type": "layoffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-wfc",
+   "label": 0.009221,
+   "observation_id": "obs-c92ac7991bc8e5ff",
+   "p_baseline": 0.46729,
+   "p_model": 0.43994494259108724,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T19:36:00+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nflx",
+   "label": -0.007485,
+   "observation_id": "obs-2bb29effbdd8affe",
+   "p_baseline": 0.46729,
+   "p_model": 0.4186642085917161,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T19:49:00+00:00",
+   "event_type": "layoffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-pep",
+   "label": 0.01631,
+   "observation_id": "obs-4c38049bd691937f",
+   "p_baseline": 0.46729,
+   "p_model": 0.546422159635033,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T20:15:00+00:00",
+   "event_type": "dividend",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-axp",
+   "label": 0.016973,
+   "observation_id": "obs-d7802ec8e847caa7",
+   "p_baseline": 0.46729,
+   "p_model": 0.4257272743464085,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T21:08:58+00:00",
+   "event_type": "divestiture",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-sre",
+   "label": -0.033299,
+   "observation_id": "obs-2498dab40cc7902d",
+   "p_baseline": 0.46729,
+   "p_model": 0.4374611704711631,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T21:41:16+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-rsg",
+   "label": 0.015169,
+   "observation_id": "obs-9dc1b8fc2620abda",
+   "p_baseline": 0.46729,
+   "p_model": 0.4928650270163262,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T21:45:00+00:00",
+   "event_type": "layoffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-jpm",
+   "label": 0.010041,
+   "observation_id": "obs-1a8e8a2e580d6c26",
+   "p_baseline": 0.46729,
+   "p_model": 0.4914402459254879,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-20T23:15:13+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-bwa",
+   "label": -0.007931,
+   "observation_id": "obs-0657afbed4a01db8",
+   "p_baseline": 0.46729,
+   "p_model": 0.3997919438770951,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T00:13:00+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-googl",
+   "label": 0.02059,
+   "observation_id": "obs-aee6a5f8ee8b96dc",
+   "p_baseline": 0.46729,
+   "p_model": 0.3961983152067938,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T09:26:03+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-rost",
+   "label": -0.035194,
+   "observation_id": "obs-b3ed03123ac8cd25",
+   "p_baseline": 0.46729,
+   "p_model": 0.5145115468722584,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T09:28:23+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-akam",
+   "label": -0.065359,
+   "observation_id": "obs-f616af04aa0eab97",
+   "p_baseline": 0.46729,
+   "p_model": 0.5211965427587179,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T11:01:45+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-meta",
+   "label": 0.035742,
+   "observation_id": "obs-d333dc165d45f777",
+   "p_baseline": 0.46729,
+   "p_model": 0.41505755939699457,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T14:34:04+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cvs",
+   "label": -0.007091,
+   "observation_id": "obs-848bd00f81b4bcb9",
+   "p_baseline": 0.46729,
+   "p_model": 0.46347951523223774,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T14:58:03+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-iqv",
+   "label": -3.8e-05,
+   "observation_id": "obs-81f649619e176faf",
+   "p_baseline": 0.46729,
+   "p_model": 0.4892925460050853,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T15:09:54+00:00",
+   "event_type": "layoffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-orcl",
+   "label": -0.017535,
+   "observation_id": "obs-621f03f68fc95429",
+   "p_baseline": 0.46729,
+   "p_model": 0.4664523737569539,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T15:30:05+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-kmi",
+   "label": 0.001768,
+   "observation_id": "obs-abfcde5bad4b98f2",
+   "p_baseline": 0.46729,
+   "p_model": 0.49641433944089347,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T15:30:12+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-sei",
+   "label": 0.025282,
+   "observation_id": "obs-8504bcd6ea79a0d0",
+   "p_baseline": 0.46729,
+   "p_model": 0.5360982685670885,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T15:30:13+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-txn",
+   "label": -0.018211,
+   "observation_id": "obs-f80eedb201ea97e0",
+   "p_baseline": 0.46729,
+   "p_model": 0.5129686501682321,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T16:35:20+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-googl",
+   "label": 0.00566,
+   "observation_id": "obs-e9d3a3fce26cfed4",
+   "p_baseline": 0.46729,
+   "p_model": 0.44891451968892176,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T16:54:58+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ms",
+   "label": 0.026955,
+   "observation_id": "obs-f68cb5c6155b1122",
+   "p_baseline": 0.46729,
+   "p_model": 0.4721619866926491,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T17:35:00+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-alb",
+   "label": -0.066863,
+   "observation_id": "obs-ad46ffae7304d43b",
+   "p_baseline": 0.46729,
+   "p_model": 0.5064537342335025,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T18:25:33+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-ada",
+   "label": 0.034019,
+   "observation_id": "obs-b29962da0088575b",
+   "p_baseline": 0.46729,
+   "p_model": 0.41862183302465555,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T18:39:32+00:00",
+   "event_type": "regulatory_action",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-avax",
+   "label": 0.001906,
+   "observation_id": "obs-db9e79944432a38f",
+   "p_baseline": 0.46729,
+   "p_model": 0.43472695193055294,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T19:34:28+00:00",
+   "event_type": "management_change",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cop",
+   "label": -0.027429,
+   "observation_id": "obs-4d68f6336bf3c20d",
+   "p_baseline": 0.46729,
+   "p_model": 0.385076444637904,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T20:40:22+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-uber",
+   "label": 0.018107,
+   "observation_id": "obs-f773b4d92f4dd85d",
+   "p_baseline": 0.46729,
+   "p_model": 0.3898751656652801,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-21T23:32:16+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-dltr",
+   "label": 0.022569,
+   "observation_id": "obs-0f6c20fd0a3a1c7e",
+   "p_baseline": 0.46729,
+   "p_model": 0.5180580289561363,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T06:00:39+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-gd",
+   "label": -0.020311,
+   "observation_id": "obs-0f2274b0fa360ba4",
+   "p_baseline": 0.46729,
+   "p_model": 0.5529244033563301,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T08:07:17+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-well",
+   "label": 0.00782,
+   "observation_id": "obs-14744e068c6ae5dd",
+   "p_baseline": 0.46729,
+   "p_model": 0.4543270979527497,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T08:27:21+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-mchp",
+   "label": -0.03416,
+   "observation_id": "obs-7bfe78e63025bda0",
+   "p_baseline": 0.46729,
+   "p_model": 0.40140062394740506,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T08:27:21+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cb",
+   "label": 0.005969,
+   "observation_id": "obs-95550c4626454ae7",
+   "p_baseline": 0.46729,
+   "p_model": 0.41272683017645706,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T09:39:50+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-pg",
+   "label": 0.004728,
+   "observation_id": "obs-88234dff8b11f5b4",
+   "p_baseline": 0.46729,
+   "p_model": 0.38854598948301333,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T09:43:50+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-eix",
+   "label": 0.044311,
+   "observation_id": "obs-824b60e61785dadd",
+   "p_baseline": 0.46729,
+   "p_model": 0.4218210601302559,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T10:04:00+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ndaq",
+   "label": 0.004944,
+   "observation_id": "obs-641c387ad2d2b8f7",
+   "p_baseline": 0.46729,
+   "p_model": 0.46734139340033526,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T10:42:11+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cl",
+   "label": 0.002497,
+   "observation_id": "obs-83f2af465a4c0ea0",
+   "p_baseline": 0.46729,
+   "p_model": 0.402709971968705,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T10:42:13+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-fcx",
+   "label": 0.042147,
+   "observation_id": "obs-a69c6a97546ccbbc",
+   "p_baseline": 0.46729,
+   "p_model": 0.528624316286496,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T10:46:05+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-fitb",
+   "label": 0.001029,
+   "observation_id": "obs-ac50507c4b028562",
+   "p_baseline": 0.46729,
+   "p_model": 0.43670571513019474,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T10:48:11+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-syf",
+   "label": 0.01611,
+   "observation_id": "obs-b455eb4900ac343c",
+   "p_baseline": 0.46729,
+   "p_model": 0.40280328677957683,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T11:59:16+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nok",
+   "label": 0.013464,
+   "observation_id": "obs-641e7fe732440c72",
+   "p_baseline": 0.46729,
+   "p_model": 0.5245115998710667,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T20:37:54+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-luv",
+   "label": 0.010648,
+   "observation_id": "obs-c733d8ce3f300fc3",
+   "p_baseline": 0.46729,
+   "p_model": 0.6310461404709105,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-22T23:56:28+00:00",
+   "event_type": "semiconductor_development",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-on",
+   "label": -0.023156,
+   "observation_id": "obs-c24411230ac2e2fb",
+   "p_baseline": 0.46729,
+   "p_model": 0.512474536905419,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-23T01:10:00+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-hal",
+   "label": -0.043825,
+   "observation_id": "obs-ffe43e6bfcaa92cc",
+   "p_baseline": 0.46729,
+   "p_model": 0.5345521666522084,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-23T04:55:38+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-dpz",
+   "label": 0.02333,
+   "observation_id": "obs-13b5a28dd6ef006e",
+   "p_baseline": 0.46729,
+   "p_model": 0.4413623248083623,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-23T07:19:43+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-cmg",
+   "label": 0.014115,
+   "observation_id": "obs-73caa47d6c694d34",
+   "p_baseline": 0.46729,
+   "p_model": 0.44328161405992744,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-24T12:24:00+00:00",
+   "event_type": "layoffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-aapl",
+   "label": 0.007045,
+   "observation_id": "obs-45c2c150053ee1f5",
+   "p_baseline": 0.46729,
+   "p_model": 0.4707369379917736,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-24T12:45:00+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-btc",
+   "label": 0.001027,
+   "observation_id": "obs-a19e2503d6baeab9",
+   "p_baseline": 0.46729,
+   "p_model": 0.31874210543888626,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-24T15:25:13+00:00",
+   "event_type": "tariffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-f",
+   "label": 0.000764,
+   "observation_id": "obs-afab60e5460af810",
+   "p_baseline": 0.46729,
+   "p_model": 0.4391710975651773,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-24T18:55:05+00:00",
+   "event_type": "layoffs",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-aapl",
+   "label": 0.003626,
+   "observation_id": "obs-5945888884d5267a",
+   "p_baseline": 0.46729,
+   "p_model": 0.4259086529055057,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-25T09:42:42+00:00",
+   "event_type": "management_change",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-ko",
+   "label": -0.035555,
+   "observation_id": "obs-484b385cdcb92978",
+   "p_baseline": 0.46729,
+   "p_model": 0.4160358713024186,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-25T10:34:51+00:00",
+   "event_type": "inflation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.07496,
+   "observation_id": "obs-21c22a4059e778ce",
+   "p_baseline": 0.46729,
+   "p_model": 0.4098208557233731,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-25T12:01:03+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-btc",
+   "label": 0.009088,
+   "observation_id": "obs-4a395e9fcd411edb",
+   "p_baseline": 0.46729,
+   "p_model": 0.3022348887642097,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-25T13:00:01+00:00",
+   "event_type": "semiconductor_development",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-aapl",
+   "label": 0.006081,
+   "observation_id": "obs-1465a5a512649f75",
+   "p_baseline": 0.46729,
+   "p_model": 0.3812656254353633,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-25T14:46:59+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.069622,
+   "observation_id": "obs-58d2342e638c1cb2",
+   "p_baseline": 0.46729,
+   "p_model": 0.5071438239564767,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-25T15:10:00+00:00",
+   "event_type": "supply_disruption",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-meta",
+   "label": 0.007341,
+   "observation_id": "obs-3c00986b409aef13",
+   "p_baseline": 0.46729,
+   "p_model": 0.4064990596555967,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-26T14:31:47+00:00",
+   "event_type": "litigation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-para",
+   "label": -0.101268,
+   "observation_id": "obs-19b2bc0345635389",
+   "p_baseline": 0.46729,
+   "p_model": 0.41843929793030393,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-26T14:31:47+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-para",
+   "label": -0.101268,
+   "observation_id": "obs-60dc254cbcbfd92d",
+   "p_baseline": 0.46729,
+   "p_model": 0.40368558620697614,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-26T14:55:22+00:00",
+   "event_type": "cybersecurity_incident",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-bsx",
+   "label": -0.018816,
+   "observation_id": "obs-0ae3b268ec18a754",
+   "p_baseline": 0.46729,
+   "p_model": 0.37380033571484117,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-26T15:41:39+00:00",
+   "event_type": "inflation",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.025055,
+   "observation_id": "obs-551cf84e47ac7fc8",
+   "p_baseline": 0.46729,
+   "p_model": 0.3610001393465725,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-26T15:58:55+00:00",
+   "event_type": "inflation",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-btc",
+   "label": -0.007863,
+   "observation_id": "obs-5303aca187926c92",
+   "p_baseline": 0.46729,
+   "p_model": 0.26992464461884746,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-26T16:35:59+00:00",
+   "event_type": "management_change",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-aapl",
+   "label": 0.014153,
+   "observation_id": "obs-5e126351076a2abb",
+   "p_baseline": 0.46729,
+   "p_model": 0.37560688519269997,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-27T17:09:32+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": -0.032682,
+   "observation_id": "obs-0f773457e7e00d77",
+   "p_baseline": 0.46729,
+   "p_model": 0.4299986533456754,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-27T18:16:03+00:00",
+   "event_type": "cybersecurity_incident",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-eth",
+   "label": -0.011212,
+   "observation_id": "obs-0a11f51a570c9c7b",
+   "p_baseline": 0.46729,
+   "p_model": 0.38688973442464886,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-27T20:04:01+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-crm",
+   "label": 0.027191,
+   "observation_id": "obs-0291ba82716f979b",
+   "p_baseline": 0.46729,
+   "p_model": 0.45594099616283695,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-30T14:35:00+00:00",
+   "event_type": "management_change",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-amzn",
+   "label": -0.033362,
+   "observation_id": "obs-e05ec65a89ce4126",
+   "p_baseline": 0.46729,
+   "p_model": 0.4161599513195721,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-30T23:26:35+00:00",
+   "event_type": "central_bank_decision",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.009333,
+   "observation_id": "obs-48159c742b5c0909",
+   "p_baseline": 0.46729,
+   "p_model": 0.3750240996029033,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-31T10:51:49+00:00",
+   "event_type": "central_bank_decision",
+   "fold": "final_holdout",
+   "instrument_id": "crypto-btc",
+   "label": -0.011969,
+   "observation_id": "obs-74a286bff675093c",
+   "p_baseline": 0.46729,
+   "p_model": 0.33425369967681307,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-08-31T15:32:00+00:00",
+   "event_type": "partnership",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.021673,
+   "observation_id": "obs-ccda3b94b9a4d1bd",
+   "p_baseline": 0.46729,
+   "p_model": 0.38424779850380625,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-09-01T12:50:57+00:00",
+   "event_type": "product_launch",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.038521,
+   "observation_id": "obs-8adbf7ace6e8b879",
+   "p_baseline": 0.46729,
+   "p_model": 0.35225665884092133,
+   "y": 1
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-09-01T21:07:47+00:00",
+   "event_type": "earnings",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-panw",
+   "label": -0.101548,
+   "observation_id": "obs-57961748500ae29b",
+   "p_baseline": 0.46729,
+   "p_model": 0.46979354022724984,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-09-01T21:07:47+00:00",
+   "event_type": "acquisition",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-panw",
+   "label": -0.101548,
+   "observation_id": "obs-5a6a930c13ad2bb0",
+   "p_baseline": 0.46729,
+   "p_model": 0.4100121348490093,
+   "y": 0
+  },
+  {
+   "class_baseline": 0,
+   "cutoff": "2026-09-01T21:31:04+00:00",
+   "event_type": "debt_issuance",
+   "fold": "final_holdout",
+   "instrument_id": "us_and_intl-nvda",
+   "label": 0.035023,
+   "observation_id": "obs-d8832d3228921a8e",
+   "p_baseline": 0.46729,
+   "p_model": 0.3557830623110861,
+   "y": 1
+  }
+ ],
+ "result_digest": "26fd11fa456e74272764a3a90a5feb1d64c9f1deb09e9cf3b93190e4ae1f1de3",
+ "target": {
+  "definition": "last realized price at publication -> d1 end-session close, minus SPY over the aligned window (anchor-v1, pre-event-base subset)",
+  "label": "d1.abnormal_return",
+  "positive_class": "> 0.0"
+ }
+}

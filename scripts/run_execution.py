@@ -63,11 +63,23 @@ from src.execution.instruments import InstrumentRegistry, default_equity_mapping
 from src.execution.orchestrator import (
     BrokerRegistry, ExecutionOrchestrator, IntentRequest,
 )
-from src.execution.safety import ExecutionSafety
 from src.execution.service import Caller, ExecutionService, PermissionDenied
+# M02 (WP-1): the safety perimeter.
+import dataclasses  # noqa: E402
+from src.data_access.execution_safety_schema import (  # noqa: E402
+    initialize_execution_safety_schema, table_exists,
+)
+from src.domain.backtest_models import OrderSide, SimulatedFill  # noqa: E402
+from src.execution.approval_binding import (  # noqa: E402
+    ApprovalBindingRefused, ApprovalConsumptionStore, bind_approval,
+)
+from src.execution.loss_limit import LossLimit, durable_gate  # noqa: E402
+from src.execution.order_guards import CliWriterLease, durable_gate_guard  # noqa: E402
+from src.execution.safety_factory import build_execution_safety  # noqa: E402
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402
+from src.trading.mode import TradingModeStore  # noqa: E402
 from src.paper.executor import PaperExecutor
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 RULE = "-" * 70
 
 
@@ -148,9 +160,14 @@ def build(conn: sqlite3.Connection, args) -> ExecutionService:
                    created_at=datetime.now(timezone.utc)),
             planned)
 
-    safety = ExecutionSafety(actor=args.actor)
+    # M02 (QB-155, G11): the durable gate set, re-read on every check and
+    # immediately before the venue.
+    loss_limit = LossLimit(conn, args.account)
+    safety = build_execution_safety(conn, actor=args.actor,
+                                    extra_gate=durable_gate(loss_limit))
     orchestrator = ExecutionOrchestrator(registry, instruments, safety,
                                          actor=args.actor)
+    orchestrator.pre_submit_guards.append(durable_gate_guard(safety))
     repository = ExecutionRepository(conn)
 
     # Persist what we registered, so the dashboard can read it.
@@ -163,14 +180,38 @@ def build(conn: sqlite3.Connection, args) -> ExecutionService:
                 repository.save_account(account)
         repository.save_mappings(instruments.for_broker("paper"))
 
-    service = ExecutionService(orchestrator, repository)
+    # M02 (QB-157): a dry run has no repository and writes nothing.
+    service = ExecutionService(orchestrator, None if args.dry_run else repository)
 
     # Recovery, every time (spec §60). A fresh process has an empty
     # idempotency index, so without this a re-run would build a second
     # order carrying a key the database already holds — and find out
     # only when the unique constraint refused the write, after the
     # order had already been sent to the venue.
-    recovery = repository.restore(orchestrator)
+    if table_exists(conn, "execution_orders"):
+        recovery = repository.restore(orchestrator)
+    else:
+        recovery = {"orders": 0, "fills": 0, "event_keys": 0, "in_flight": 0,
+                    "in_flight_ids": []}
+
+    # M02 (QB-171): the in-process paper venue forgets on restart. Its book
+    # is rebuilt from the PERSISTED fills, so a second process neither
+    # spends the same capital again nor reconciles an empty book clean.
+    rebuilt = 0
+    if table_exists(conn, "execution_fills"):
+        for fill in sorted(repository.fills_for(broker_id="paper"),
+                           key=lambda f: (f.filled_at or datetime.min.replace(tzinfo=timezone.utc))):
+            if fill.account_id != args.account:
+                continue
+            ledger.apply_fill(SimulatedFill(
+                fill_id=fill.fill_id, run_id="execution-cli", order_id=fill.order_id,
+                instrument_id=fill.instrument_id, side=OrderSide(fill.side.value),
+                quantity=fill.quantity, price=fill.price, reference_price=fill.price,
+                filled_at=fill.filled_at or datetime.now(timezone.utc),
+                commission=(fill.commission or 0.0) + (fill.fees or 0.0)))
+            rebuilt += 1
+    gateway.set_market_context(available_cash=ledger.cash)
+    recovery["ledger_fills_replayed"] = rebuilt
     if recovery["in_flight"]:
         # Submitted with no outcome recorded. The venue may hold an
         # order nothing local knows the fate of, so it becomes UNKNOWN
@@ -189,6 +230,7 @@ def build(conn: sqlite3.Connection, args) -> ExecutionService:
     service._cli_context = {
         "calendar": calendar, "gateway": gateway, "ledger": ledger,
         "universe": universe, "executor": executor, "recovery": recovery,
+        "conn": conn, "repository": repository, "safety": safety,
     }
     return service
 
@@ -333,7 +375,21 @@ def risk_verdict_for(conn, args, instrument_id: str):
                       f"exposure to change")
 
     covered = {change.instrument_id for change in decision.approved_changes}
-    if covered and instrument_id not in covered:
+    # An APPROVED decision that changed nothing authorises NOTHING.
+    #
+    # `if covered and ...` skipped the coverage check whenever the set was
+    # empty and fell through to approval -- and "approved, no changes
+    # proposed" is the engine's NORMAL verdict when every signal is below
+    # the confidence floor. A decision about nothing therefore authorised
+    # an order for any instrument. scripts/run_ibkr.py had this same hole
+    # and it was closed there; this copy of the function was missed
+    # (found 2026-11-12). The rule is now identical in both, and
+    # tests/scripts/test_run_execution_risk_verdict.py holds them together.
+    if not covered:
+        return None, (f"risk decision {decision_id} approved no position "
+                      f"change, so it authorises no instrument -- "
+                      f"{decision.summary or 'no changes proposed'}")
+    if instrument_id not in covered:
         return None, (f"risk decision {decision_id} approved "
                       f"{sorted(covered)} and says nothing about "
                       f"{instrument_id}")
@@ -351,10 +407,10 @@ def build_request(service: ExecutionService, args,
     bar = context["calendar"].bar_at_or_before(instrument_id, now)
     if bar is not None:
         reference = bar.close
-    risk_approved, risk_detail = risk_verdict_for(
-        service.repository.conn, args, instrument_id)
+    conn = context["conn"]
+    risk_approved, risk_detail = risk_verdict_for(conn, args, instrument_id)
 
-    return IntentRequest(
+    request = IntentRequest(
         intent_id=args.intent_id, broker_id=args.broker,
         account_id=args.account, instrument_id=instrument_id,
         side=CanonicalOrderSide(args.side), quantity=args.quantity, now=now,
@@ -368,19 +424,69 @@ def build_request(service: ExecutionService, args,
         # A CLI order carries no risk verdict of its own, and "not
         # consulted" is deliberately not approval — so an unattended
         # submit is refused rather than waved through.
-        risk_approved=risk_approved, risk_detail=risk_detail)
+        risk_approved=risk_approved, risk_detail=risk_detail,
+        # M02 (QB-156): the decision is recorded on the order.
+        decision_id=getattr(args, "decision_id", None) or None)
+    context["binding"] = None
+    if risk_approved:
+        # M02 (G4, QB-156): bind the whole request to the approval. The paper
+        # venue is in-process, so the session account is the registered one;
+        # its reference price is a cached bar, never a verified live quote,
+        # so a limit order cannot pass the price band here.
+        from src.data_access.portfolio_repository import PortfolioRepository
+        decision = PortfolioRepository(conn).get_decision(args.decision_id)
+        try:
+            # M02 (review finding 1): the approval's age is measured on the wall
+            # clock; `now` here is the simulated venue's bar time.
+            binding = bind_approval(decision, request, datetime.now(timezone.utc),
+                                    session_account_id=args.account,
+                                    reference_price=reference, reference_verified=False,
+                                    consumption=ApprovalConsumptionStore(conn))
+            context["binding"] = binding
+            request = dataclasses.replace(
+                request, risk_detail=(f"risk decision {binding.decision_id} binds a "
+                                      f"{binding.side} of at most {binding.max_quantity:g}"))
+        except ApprovalBindingRefused as refusal:
+            request = dataclasses.replace(
+                request, risk_approved=None,
+                risk_detail=f"risk decision {args.decision_id} does not cover this order: {refusal}")
+    return request
 
 
 def do_submit(service: ExecutionService, caller: Caller, args,
               now: datetime) -> None:
     request = build_request(service, args, now)
-    try:
-        result = service.submit(caller, request)
-    except PermissionDenied as denied:
+    context = service._cli_context
+    binding = context.get("binding")
+    if request.risk_approved is not True or binding is None:
         line("SUBMIT REFUSED")
-        print(f"  {denied}")
-        print("  (pass --allow-paper to grant paper execution)")
+        print(f"  {request.risk_detail}")
         return
+    conn = context["conn"]
+    wall = datetime.now(timezone.utc)   # lease and consumption on the wall clock
+    lease = CliWriterLease(conn, args.broker, args.account, worker=args.actor)
+    refusal = lease.acquire(wall)
+    if refusal:
+        line("SUBMIT REFUSED")
+        print(f"  {refusal}")
+        return
+    try:
+        try:
+            ApprovalConsumptionStore(conn).consume(binding, intent_id=request.intent_id,
+                                                   actor=args.actor, at=wall)
+        except ApprovalBindingRefused as refused:
+            line("SUBMIT REFUSED")
+            print(f"  {refused}")
+            return
+        try:
+            result = service.submit(caller, request)
+        except PermissionDenied as denied:
+            line("SUBMIT REFUSED")
+            print(f"  {denied}")
+            print("  (pass --allow-paper to grant paper execution)")
+            return
+    finally:
+        lease.release(wall)
 
     line("SUBMIT")
     print(f"  accepted   {result.accepted}")
@@ -482,7 +588,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--actor", default="cli-operator")
     parser.add_argument("--broker", default="paper")
     parser.add_argument("--account", default="paper-account")
@@ -538,15 +644,25 @@ def main() -> int:
                              "correct, and unhelpful for exercising the "
                              "path. Defaults to the last cached session.")
     parser.add_argument("--dry-run", action="store_true",
-                        help="do not write anything to the database")
+                        help="read-only: opens the database mode=ro, has no repository, "
+                             "runs no DDL, and cannot be combined with --submit, "
+                             "--reconcile, --resolve-unknown or --kill-switch (M02, QB-157)")
     args = parser.parse_args()
+    if args.dry_run:
+        clash = [name for name, on in (("--submit", args.submit), ("--reconcile", args.reconcile),
+                                       ("--resolve-unknown", args.resolve_unknown),
+                                       ("--kill-switch", bool(args.kill_switch))) if on]
+        if clash:
+            parser.error(f"--dry-run cannot be combined with {', '.join(clash)}")
 
     if not os.path.exists(args.db):
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
-    initialize_execution_schema(conn)
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args))
+    if not args.dry_run:
+        initialize_execution_schema(conn)
+        initialize_execution_safety_schema(conn)
 
     service = build(conn, args)
     caller = caller_for(args)
@@ -587,12 +703,28 @@ def main() -> int:
                   f"now UNKNOWN, awaiting reconciliation. None was resubmitted.")
     print("=" * 70)
 
-    if args.kill_switch == "on":
-        service.activate_kill_switch(caller, args.reason, now)
-        print(f"\nEmergency stop ACTIVE: {args.reason}")
-    elif args.kill_switch == "off":
-        service.release_kill_switch(caller, args.reason, now)
-        print(f"\nEmergency stop released: {args.reason}")
+    if args.kill_switch:
+        # M02 (QB-155): the switch is DURABLE. It is written through
+        # TradingModeStore (with actor, reason and a history row), so the
+        # next process -- this CLI, run_ibkr.py or the loop -- sees it.
+        store = TradingModeStore(conn)
+        wall = datetime.now(timezone.utc)
+        if args.kill_switch == "on":
+            # Stopping is always safer than continuing: the durable write
+            # needs no trading permission.
+            store.activate_kill_switch(actor=args.actor, reason=args.reason, at=wall)
+            try:
+                service.activate_kill_switch(caller, args.reason, now)
+            except PermissionDenied:
+                pass
+            print(f"\nEmergency stop ACTIVE (durable): {args.reason}")
+        elif ExecutionPermission.PAPER_EXECUTION not in caller.permissions:
+            print("\nREFUSED: releasing the durable kill switch needs --allow-paper "
+                  "(the paper execution permission)")
+        else:
+            store.release_kill_switch(actor=args.actor, reason=args.reason, at=wall)
+            service.release_kill_switch(caller, args.reason, now)
+            print(f"\nEmergency stop released (durable): {args.reason}")
 
     acted = False
     if args.dry_run_order:

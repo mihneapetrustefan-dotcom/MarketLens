@@ -72,6 +72,8 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
+from src.data_access.connection import open_pipeline_db
 from src.data_access.impact_schema import initialize_impact_schema
 from src.domain.impact_models import BenchmarkModel
 from src.impact.engine import Candle, EventStudyEngine
@@ -84,7 +86,6 @@ from scripts.cache_price_candles import (
     resolve_event_instruments, anchor_for_event, BENCHMARK_INSTRUMENT_ID,
 )
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 
 def study_id_for(event_id: str, instrument_id: str) -> str:
@@ -93,7 +94,17 @@ def study_id_for(event_id: str, instrument_id: str) -> str:
     return f"es-{digest[:16]}"
 
 
-def load_candles(conn: sqlite3.Connection, instrument_id: str) -> Tuple[List[Candle], List[datetime]]:
+#: M03 (WP-3, QB-070): price-source rules. `all-sources` (the default) is the
+#: legacy behaviour, unchanged. `research-sources-v1` (opt-in) reads only the
+#: split-adjusted research source, so raw IBKR operational minute bars
+#: (source 'ibkr_operational_archive', adjusted_close = close) can never be
+#: merged into a study beside Polygon bars. Selecting it changes study inputs,
+#: so it is a version, promoted only by the owner (OG-1).
+PRICE_SOURCE_RULES = {"all-sources": None, "research-sources-v1": ("polygon",)}
+
+
+def load_candles(conn: sqlite3.Connection, instrument_id: str,
+                 price_sources: str = "all-sources") -> Tuple[List[Candle], List[datetime]]:
     """
     Load one instrument's cached candles.
 
@@ -104,10 +115,18 @@ def load_candles(conn: sqlite3.Connection, instrument_id: str) -> Tuple[List[Can
                           (see module docstring for why this must stay
                           separate from `merged`).
     """
-    rows = conn.execute("""
-        SELECT interval, timestamp, open, high, low, close, adjusted_close, volume
-        FROM price_candle_cache WHERE instrument_id = ? ORDER BY timestamp
-    """, (instrument_id,)).fetchall()
+    allowed = PRICE_SOURCE_RULES[price_sources]
+    if allowed is None:
+        rows = conn.execute("""
+            SELECT interval, timestamp, open, high, low, close, adjusted_close, volume
+            FROM price_candle_cache WHERE instrument_id = ? ORDER BY timestamp
+        """, (instrument_id,)).fetchall()
+    else:
+        rows = conn.execute(f"""
+            SELECT interval, timestamp, open, high, low, close, adjusted_close, volume
+            FROM price_candle_cache WHERE instrument_id = ?
+              AND source IN ({','.join('?' * len(allowed))}) ORDER BY timestamp
+        """, (instrument_id, *allowed)).fetchall()
 
     merged: List[Candle] = []
     daily_timestamps: List[datetime] = []
@@ -147,6 +166,14 @@ def persist(conn: sqlite3.Connection, study) -> None:
         gap.intraday_followthrough if gap else None,
         _iso(study.computed_at),
     ))
+
+    # M03 (QB-079): a rewritten study replaces its child rows WHOLE, in the
+    # same transaction as the parent. The child writes below are keyed per
+    # (study_id, window_name), so a window the new computation no longer
+    # produces (e.g. a study that became UNUSABLE) used to survive with its
+    # old values, and stage 6 still turned them into labels.
+    for child in ("event_study_returns", "event_study_volume", "event_study_volatility"):
+        conn.execute(f"DELETE FROM {child} WHERE study_id = ?", (sid,))
 
     for window_name, r in study.returns.items():
         conn.execute("""
@@ -190,9 +217,13 @@ def _iso(value) -> Optional[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--limit", type=int, default=None,
                         help="Max events to study, newest first.")
+    parser.add_argument("--price-sources", choices=sorted(PRICE_SOURCE_RULES), default="all-sources",
+                        help="all-sources (default, unchanged) or research-sources-v1 (opt-in, M03 "
+                             "QB-070): read only the split-adjusted research source, never raw "
+                             "operational IBKR bars.")
     parser.add_argument("--apply", action="store_true",
                         help="Actually write. Without this the script is a dry run.")
     args = parser.parse_args()
@@ -201,7 +232,9 @@ def main() -> int:
         print(f"EROARE: baza nu exista: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    # M03 (QB-189): shared helper over M02's resolve_db (same dry-run semantics).
+    conn = open_pipeline_db(args.db, apply=args.apply, allow_protected=allow_from_args(args),
+                            scratch=True)
     initialize_impact_schema(conn)
 
     event_instruments = resolve_event_instruments(conn)
@@ -209,7 +242,7 @@ def main() -> int:
         event_instruments = event_instruments[:args.limit]
     print(f"Evenimente de studiat: {len(event_instruments):,}")
 
-    benchmark_candles, _ = load_candles(conn, BENCHMARK_INSTRUMENT_ID)
+    benchmark_candles, _ = load_candles(conn, BENCHMARK_INSTRUMENT_ID, args.price_sources)
     if not benchmark_candles:
         print("ATENTIE: niciun candle de benchmark (SPY) in cache. "
               "Randamentele ajustate la piata vor lipsi din toate studiile.")
@@ -228,7 +261,7 @@ def main() -> int:
             anchor_publication = datetime.fromisoformat(row[0])
 
         if instrument_id not in candle_cache:
-            candle_cache[instrument_id] = load_candles(conn, instrument_id)
+            candle_cache[instrument_id] = load_candles(conn, instrument_id, args.price_sources)
         candles, daily_timestamps = candle_cache[instrument_id]
 
         study = engine.build_study(

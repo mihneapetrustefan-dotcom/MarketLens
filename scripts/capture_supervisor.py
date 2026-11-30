@@ -60,8 +60,9 @@ from typing import List, Optional
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import allow_from_args, guard_path  # noqa: E402
 from scripts.run_capture import (  # noqa: E402
-    CAPTURE_DIR, DEFAULT_DB, DEFAULT_LOG_DIR, DEFAULT_STOP, configure_logging,
+    CAPTURE_DIR, DEFAULT_LOG_DIR, DEFAULT_STOP, configure_logging,
 )
 
 STATE_FILE = os.path.join(CAPTURE_DIR, "supervisor.json")
@@ -145,7 +146,8 @@ class Supervisor:
                 "--db", self.args.db, "--owner", self.owner,
                 "--stop-file", self.args.stop_file,
                 "--supervisor-state", self.args.state_file,
-                "--log-dir", self.args.log_dir]
+                "--log-dir", self.args.log_dir] + (
+                    ["--allow-protected-db"] if getattr(self.args, "allow_protected_db", False) else [])
 
     def spawn(self) -> None:
         flags = 0
@@ -252,7 +254,11 @@ class Supervisor:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--db", default=DEFAULT_DB)
+    # M02 (QB-194): no default store. The capture store under data/capture/
+    # is protected: it needs --db AND the explicit --allow-protected-db.
+    parser.add_argument("--db", required=True, help="capture store (required, no default)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept the protected capture store path (owner only)")
     parser.add_argument("--stop-file", default=DEFAULT_STOP)
     parser.add_argument("--state-file", default=STATE_FILE)
     parser.add_argument("--lock-file", default=LOCK_FILE)
@@ -260,6 +266,8 @@ def main(argv=None) -> int:
     parser.add_argument("--clear-attention", action="store_true",
                         help="acknowledge MANUAL_ATTENTION so the next start runs")
     args = parser.parse_args(argv)
+    guard_path(args.db, allow_protected=["capture"] if allow_from_args(args) else False,
+               purpose="open the capture store")   # M02 (QB-194)
     configure_logging(args.log_dir, "supervisor.log")
 
     previous = read_state(args.state_file)

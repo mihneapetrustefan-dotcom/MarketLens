@@ -97,24 +97,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -125,31 +116,41 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Advance the trading loop
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_CYCLES: ${{ inputs.cycles }}
+          IN_SESSION: ${{ inputs.session }}
+          IN_CYCLE_SECONDS: ${{ inputs.cycle_seconds }}
+          IN_ALLOW_PAPER_ORDERS: ${{ inputs.allow_paper_orders }}
+          IN_EXPERIMENTAL: ${{ inputs.experimental }}
+          IN_MAX_SIGNAL_AGE_HOURS: ${{ inputs.max_signal_age_hours }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS="--mock --cycles ${{ inputs.cycles }}"
-          ARGS="$ARGS --session '${{ inputs.session }}'"
-          ARGS="$ARGS --cycle-seconds ${{ inputs.cycle_seconds }}"
-          ARGS="$ARGS --actor 'github-actions'"
-          ARGS="$ARGS --worker 'gha-${{ github.run_id }}'"
-          if [ "${{ inputs.allow_paper_orders }}" = "true" ]; then
-            ARGS="$ARGS --allow-paper-orders"
+          ARGS=(--mock --cycles "${IN_CYCLES}")
+          ARGS+=(--session "${IN_SESSION}")
+          ARGS+=(--cycle-seconds "${IN_CYCLE_SECONDS}")
+          ARGS+=(--actor 'github-actions')
+          ARGS+=(--worker "gha-${{ github.run_id }}")
+          if [ "${IN_ALLOW_PAPER_ORDERS}" = "true" ]; then
+            ARGS+=(--allow-paper-orders)
           fi
-          if [ "${{ inputs.experimental }}" = "true" ]; then
-            ARGS="$ARGS --experimental"
+          if [ "${IN_EXPERIMENTAL}" = "true" ]; then
+            ARGS+=(--experimental)
           fi
-          if [ -n "${{ inputs.max_signal_age_hours }}" ]; then
-            ARGS="$ARGS --max-signal-age-hours ${{ inputs.max_signal_age_hours }}"
+          if [ -n "${IN_MAX_SIGNAL_AGE_HOURS}" ]; then
+            ARGS+=(--max-signal-age-hours "${IN_MAX_SIGNAL_AGE_HOURS}")
           fi
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            ARGS="$ARGS --dry-run"
+          if [ "${IN_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
           else
-            ARGS="$ARGS --no-dry-run"
+            ARGS+=(--no-dry-run)
           fi
-          ARGS="$ARGS --verbose"
-          eval python scripts/run_trading_loop.py $ARGS
+          ARGS+=(--verbose)
+          # M02 (QB-009): no eval; the arguments are an array of literal values.
+          python scripts/run_trading_loop.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
 
       - name: Integrity check
-        run: python scripts/run_trading_loop.py --integrity
+        run: python scripts/run_trading_loop.py --integrity --db data/marketlens.db --allow-protected-db
 
       - name: Live-safety audit
         run: python scripts/audit_live_safety.py --untracked
@@ -157,11 +158,17 @@ jobs:
       # O bucla nu poate fi re-rulata: ancora a trecut deja. De aceea
       # persistenta e ce face diferenta intre un cont care continua si
       # unul care o ia de la capat la fiecare invocare.
-      - name: Upload updated database to release
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
         if: ${{ inputs.persist == true && inputs.dry_run == false }}
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Say what was NOT written
         if: ${{ inputs.persist != true || inputs.dry_run == true }}

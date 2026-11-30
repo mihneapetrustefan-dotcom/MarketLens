@@ -93,6 +93,10 @@ from src.trading import leases
 
 LOG = logging.getLogger("marketlens.capture")
 
+#: M02 (QB-176): how far behind venue time a quote may legitimately be
+#: (gateway cache and transport latency) before local-ahead counts as skew.
+CLOCK_SKEW_LATENCY_BUDGET_SECONDS = 60.0
+
 LEASE_SCOPE = "capture:ibkr"
 
 #: Exit codes shared by run_capture, the supervisor and capture_status.
@@ -759,14 +763,20 @@ class CaptureRunner:
         # moves the lifecycle (what counts as in-session, finalization,
         # cutoffs). Label every such tick and say so once per episode.
         lag = observed["lag"]
-        if lag is not None and lag < -self.config.clock_skew_seconds:
+        # M02 (QB-176): the bound is symmetric. Venue AHEAD of local beyond the
+        # skew bound, or local AHEAD of venue beyond the skew bound plus a
+        # separate latency budget (a quote is legitimately a little old), both
+        # mean the local clock cannot be trusted for the lifecycle.
+        skew = self.config.clock_skew_seconds
+        if lag is not None and (lag < -skew or lag > skew + CLOCK_SKEW_LATENCY_BUDGET_SECONDS):
             health = "CLOCK_SKEW"
             if not self._clock_skewed:
                 self._clock_skewed = True
-                self._event("CLOCK_SKEW", {"venue_ahead_seconds": round(-lag, 1)},
+                self._event("CLOCK_SKEW", ({"venue_ahead_seconds": round(-lag, 1)} if lag < 0
+                                            else {"local_ahead_seconds": round(lag, 1)}),
                             self.session_id)
-                LOG.warning("local clock is %.0fs behind venue time; ticks are "
-                            "labelled CLOCK_SKEW until it recovers", -lag)
+                LOG.warning("local clock differs from venue time by %.0fs; ticks are "
+                            "labelled CLOCK_SKEW until it recovers", lag)
         elif lag is not None and self._clock_skewed:
             self._clock_skewed = False
             self._event("CLOCK_OK", {"venue_lag_seconds": lag}, self.session_id)

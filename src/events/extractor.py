@@ -19,6 +19,7 @@ does not build them, and NOTHING here calls a model. ExtractionStats
 therefore reports llm_calls=0 by construction, not by accident.
 """
 
+import re
 import time
 import uuid
 import logging
@@ -37,6 +38,48 @@ from src.events.fingerprint import compute_event_fingerprint
 logger = logging.getLogger("marketlens.events.extractor")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
+
+
+#: Article fields that carry "when the platform first held this article"
+#: -- StructuredEvent.ingestion_time's contract (event_models.py). The
+#: canonical `news_articles` model names it `ingested_at`; the legacy
+#: `articles` table names it `collected_at` (set by the collector at
+#: fetch time, src/models.py). Same meaning, two schemas, checked in
+#: that order. `stored_at` is deliberately NOT here: it is when the row
+#: was persisted, a different clock. `published_at` is never a
+#: substitute either -- it is the outlet's time, not the platform's.
+_COLLECTION_TIME_FIELDS = ("ingested_at", "collected_at")
+
+
+def platform_collection_time(article: Dict[str, Any]) -> Optional[datetime]:
+    """
+    The platform's collection time for one article, in UTC, or None.
+
+    TD-36: this used to be `article.get("ingested_at")` alone, and the
+    only production caller (scripts/populate_events.py) supplies legacy
+    rows whose field is `collected_at` -- so every event got NULL.
+
+    The first field PRESENT (not None) decides. If it is unusable the
+    answer is None: an unreadable canonical `ingested_at` is not
+    replaced by a different field's value. Accepted: an aware datetime,
+    or an ISO-8601 string with an offset. Aware values are normalised
+    to UTC. A NAIVE timestamp has no knowable zone and yields None --
+    the domain model rejects naive times rather than guessing, and this
+    keeps that rule instead of fabricating a moment.
+    """
+    for name in _COLLECTION_TIME_FIELDS:
+        value = article.get(name)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value.strip())
+            except ValueError:
+                return None
+        if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+            return None
+        return value.astimezone(timezone.utc)
+    return None
 
 
 #: Tier 1 gate. An article with none of these has essentially no chance
@@ -133,6 +176,69 @@ class EventExtractor:
                     break
 
         return [(t, c, p) for t, (c, p) in matches.items()]
+
+    # ---------------- M03 (WP-3, QB-034): taxonomy-v2 ----------------
+    #
+    # The v1 rules above match raw substrings, although the taxonomy promises
+    # "whole phrases": "issues" contains "sues" (LITIGATION), "specialists on"
+    # contains "lists on" (LISTING_CHANGE), "upbeat" contains "beat",
+    # "executive" contains "cut". taxonomy-v2 applies the SAME rule tables with
+    # word boundaries, for phrases and for negations. It is a new version
+    # beside v1: `classify`/`extract_attributes` (v1) are unchanged and remain
+    # the default everywhere; a pipeline switch is an owner decision (OG-1).
+
+    @staticmethod
+    def _contains_phrase(phrase: str, lowered: str) -> bool:
+        return re.search(r"(?<![\w-])" + re.escape(phrase) + r"(?![\w-])", lowered) is not None
+
+    @classmethod
+    def classify_v2(cls, text: str) -> List[Tuple[EventType, float, str]]:
+        """`taxonomy-v2`: the v1 rules with word-boundary matching."""
+        lowered = text.lower()
+        matches: Dict[EventType, Tuple[float, str]] = {}
+        for rule in EVENT_TYPE_RULES:
+            if any(cls._contains_phrase(neg, lowered) for neg in rule.negations):
+                continue
+            for phrase in rule.phrases:
+                if cls._contains_phrase(phrase, lowered):
+                    certainty = min(0.9, 0.5 + len(phrase) / 60)
+                    previous = matches.get(rule.event_type)
+                    if previous is None or certainty > previous[0]:
+                        matches[rule.event_type] = (certainty, phrase)
+                    break
+        return [(t, c, p) for t, (c, p) in matches.items()]
+
+    @classmethod
+    def extract_attributes_v2(cls, event_type: EventType, text: str) -> Dict[str, Any]:
+        """`taxonomy-v2` attributes: the v1 terms as whole words."""
+        lowered = text.lower()
+        has = lambda *terms: any(cls._contains_phrase(t, lowered) for t in terms)  # noqa: E731
+        attributes: Dict[str, Any] = {}
+        if event_type == EventType.EARNINGS:
+            if has("beat", "beats", "tops", "exceeds"):
+                attributes["outcome"] = "beat"
+            elif has("miss", "misses", "missed", "falls short", "below"):
+                attributes["outcome"] = "miss"
+            for period in ("q1", "q2", "q3", "q4"):
+                if has(period):
+                    attributes["reported_period"] = period.upper()
+                    break
+        elif event_type == EventType.GUIDANCE:
+            if has("raise", "raises", "raised", "lifts"):
+                attributes["direction"] = "raised"
+            elif has("cut", "cuts", "lowers", "reduces"):
+                attributes["direction"] = "cut"
+        elif event_type in (EventType.ACQUISITION, EventType.MERGER):
+            if has("completes", "completed"):
+                attributes["deal_status"] = "completed"
+            elif has("agrees", "to acquire"):
+                attributes["deal_status"] = "announced"
+        elif event_type == EventType.MANAGEMENT_CHANGE:
+            if has("ceo", "chief executive"):
+                attributes["role"] = "ceo"
+            elif has("cfo", "chief financial"):
+                attributes["role"] = "cfo"
+        return attributes
 
     # ---------------- attribute + temporal extraction ----------------
 
@@ -335,7 +441,7 @@ class EventExtractor:
                 geography=geography if (geography and not geography.is_empty()) else None,
                 event_time=event_time,
                 publication_time=publication_time,
-                ingestion_time=article.get("ingested_at"),
+                ingestion_time=platform_collection_time(article),
                 detection_time=detection_time,
                 evidence=[evidence],
                 confidence=confidence,

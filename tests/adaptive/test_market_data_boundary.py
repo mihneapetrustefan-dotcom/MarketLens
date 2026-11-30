@@ -31,6 +31,19 @@ from src.adaptive.exchange_map import (
 )
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 CAPTURE_DB = os.path.join(ROOT, "data", "capture", "intraday_capture.db")
 CAPTURE_UNIVERSE = os.path.join(ROOT, "config", "capture_universe_v1.json")
 PARENT_UNIVERSE = os.path.join(ROOT, "config", "parent_universe_v1.json")
@@ -85,7 +98,7 @@ class TestExchangeResolution(unittest.TestCase):
                          mapping.distribution(["b", "a"]))
 
 
-@unittest.skipUnless(os.path.exists(CAPTURE_DB), "capture store not present")
+@unittest.skipUnless(_protected_present(CAPTURE_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestRealExchangeCoverage(unittest.TestCase):
     """
     Sections 27, 28, 51 -- the numbers in the report, from the repository.
@@ -290,7 +303,7 @@ class TestProductionUnchanged(unittest.TestCase):
         self.assertFalse(hasattr(comparison, "recommendation"))
 
 
-@unittest.skipUnless(os.path.exists(CAPTURE_DB), "capture store not present")
+@unittest.skipUnless(_protected_present(CAPTURE_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestDiagnosticIsReadOnly(unittest.TestCase):
     """Sections 38, 52.60 -- an ordinary invocation spends nothing."""
 
@@ -299,7 +312,8 @@ class TestDiagnosticIsReadOnly(unittest.TestCase):
         environment["PYTHONPATH"] = os.path.abspath(ROOT)
         result = subprocess.run(
             [sys.executable,
-             os.path.join(ROOT, "scripts", "adaptive_market_data.py"), "--json"],
+             os.path.join(ROOT, "scripts", "adaptive_market_data.py"), "--json",
+             "--db", CAPTURE_DB, "--allow-protected-db"],
             capture_output=True, text=True, env=environment, timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr[-800:])
         report = json.loads(result.stdout)
@@ -314,7 +328,8 @@ class TestDiagnosticIsReadOnly(unittest.TestCase):
         environment["PYTHONPATH"] = os.path.abspath(ROOT)
         subprocess.run(
             [sys.executable,
-             os.path.join(ROOT, "scripts", "adaptive_market_data.py")],
+             os.path.join(ROOT, "scripts", "adaptive_market_data.py"),
+             "--db", CAPTURE_DB, "--allow-protected-db"],
             capture_output=True, text=True, env=environment, timeout=300)
         self.assertEqual(before, os.path.getmtime(CAPTURE_DB))
 
@@ -325,7 +340,7 @@ class TestDiagnosticIsReadOnly(unittest.TestCase):
         result = subprocess.run(
             [sys.executable,
              os.path.join(ROOT, "scripts", "validate_market_data_billing.py"),
-             "--execute"],
+             "--execute", "--db", CAPTURE_DB, "--allow-protected-db"],
             capture_output=True, text=True, env=environment, timeout=300)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("max-requests", result.stderr + result.stdout)

@@ -70,33 +70,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          # Reincearca: 'gh release upload --clobber' dintr-un alt
-          # workflow sterge asset-ul vechi INAINTE sa incarce pe cel
-          # nou, deci exista o fereastra scurta (de obicei sub un
-          # minut) in care asset-ul nu exista deloc. O descarcare care
-          # nimereste exact acea fereastra primeste "no assets to
-          # download" si esueaza imediat, desi nu e o eroare reala —
-          # doar o coliziune de timing intre doua workflow-uri care
-          # ruleaza acum in paralel (fiecare in propriul grup de
-          # concurenta). 5 incercari la 15s acopera confortabil golul.
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent in desfasurare) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -116,7 +98,7 @@ jobs:
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-        run: python run_daily.py
+        run: python run_daily.py --db data/marketlens.db --allow-protected-db
 
       # Fereastra de 60 de zile (nu 180): diagnosticul a aratat ca
       # aproape tot volumul provine din articole RECENTE, generate de
@@ -124,21 +106,58 @@ jobs:
       # de articole. Istoricul NU se pierde: tot ce depaseste 60 de
       # zile ajunge in data/archives/, comprimat si complet.
       - name: Archive old articles (preserves history, shrinks live DB)
-        run: python scripts/archive_old_articles.py --keep-days 60
+        run: python scripts/archive_old_articles.py --keep-days 60 data/marketlens.db --allow-protected-db
 
       - name: Keep database size under control (safety net)
-        run: python scripts/reduce_database_size.py --keep-days 14
+        run: python scripts/reduce_database_size.py --keep-days 14 data/marketlens.db --allow-protected-db
 
-      - name: Upload updated database to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
-
-      - name: Commit and push report + archive files (not the database)
+      - name: Commit and push article archives (BEFORE the database is published)
+        # The archive step moved old articles out of the database into
+        # data/archives/. A database WITHOUT those rows must never become
+        # current while the only copy of the archive is on this runner, so
+        # the archives are pushed FIRST. If this step fails the job stops
+        # here and the database is NOT published: the rows are still in the
+        # published database and the next run archives them again (the
+        # archiver is idempotent). Archive files are binary and append-only;
+        # a conflict is never settled by taking one side ("-X ours" would
+        # drop the other side's archived articles) -- the step fails instead.
+        # docs/ is regenerated output, committed only after publication; it
+        # is set aside so the tree is clean for the rebase and then restored.
         run: |
           git config user.name "marketlens-bot"
           git config user.email "actions@github.com"
-          git add data/archives/ docs/
+          git add data/archives/
+          if git diff --staged --quiet; then
+            echo "No new archive content."
+          else
+            git commit -m "Arhiva articole $(date -u +'%Y-%m-%d %H:%M UTC')"
+            rm -rf "$RUNNER_TEMP/generated-docs"
+            cp -r docs "$RUNNER_TEMP/generated-docs"
+            git checkout -- docs
+            git pull --rebase origin main
+            git push
+            cp -r "$RUNNER_TEMP/generated-docs/." docs/
+          fi
+
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
+
+      - name: Commit and push the report (after the database is published)
+        # Archives were pushed before publication (see above); only the
+        # regenerated report is committed here, so the "-X ours" fallback
+        # below can only ever choose between versions of regenerated files.
+        run: |
+          git config user.name "marketlens-bot"
+          git config user.email "actions@github.com"
+          git add docs/
           git diff --staged --quiet || git commit -m "Actualizare automata $(date -u +'%Y-%m-%d %H:%M UTC')"
 
           if git pull --rebase origin main; then

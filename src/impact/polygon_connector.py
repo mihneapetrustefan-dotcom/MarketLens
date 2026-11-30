@@ -40,6 +40,24 @@ from src.impact.engine import Candle
 from src.news.providers import RateLimiter
 
 logger = logging.getLogger("marketlens.impact.polygon_connector")
+
+
+class FetchResult:
+    """
+    M03 (WP-3, QB-061): a fetch WITH its outcome. `ok=False` (403, 429, 5xx,
+    network error, unexpected status) must never be recorded as coverage;
+    `ok=True` with no candles is a genuine empty answer.
+    """
+
+    __slots__ = ("ok", "candles", "reason", "http_status", "detail")
+
+    def __init__(self, ok: bool, candles: list, reason: str, http_status: Optional[int] = None,
+                 detail: str = ""):
+        self.ok, self.candles, self.reason = ok, candles, reason
+        self.http_status, self.detail = http_status, detail
+
+    def __repr__(self) -> str:
+        return f"FetchResult(ok={self.ok}, n={len(self.candles)}, reason={self.reason!r})"
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
 
@@ -119,6 +137,33 @@ class PolygonConnector:
                f"{from_date.isoformat()}/{to_date.isoformat()}?{params}")
         with urlopen(url, timeout=20) as response:
             return json.loads(response.read().decode("utf-8"))
+
+    # ---------------- M03 (WP-3, QB-061): fetches WITH an outcome ----------------
+
+    def _result(self, fetch, ticker: str, kind: str) -> "FetchResult":
+        if not self.is_configured():
+            return FetchResult(False, [], "not_configured")
+        try:
+            data = fetch()
+        except Exception as exc:  # noqa: BLE001 -- reported as a FAILED fetch, never as data
+            status = getattr(exc, "code", None) or getattr(exc, "status", None)
+            reason = "forbidden" if status == 403 else ("rate_limited" if status == 429 else "error")
+            logger.error("Polygon %s fetch failed for '%s': %s", kind, ticker, exc)
+            return FetchResult(False, [], reason, status if isinstance(status, int) else None, str(exc)[:300])
+        if not isinstance(data, dict) or data.get("status") not in ("OK", "DELAYED"):
+            status = data.get("status") if isinstance(data, dict) else type(data).__name__
+            logger.warning("Polygon returned an unexpected status for '%s' (%s): %s", ticker, kind, status)
+            return FetchResult(False, [], "unexpected_status", None, str(status)[:300])
+        candles = [c for c in (self._bar_to_candle(bar) for bar in data.get("results") or []) if c]
+        return FetchResult(True, candles, "ok" if candles else "ok_empty")
+
+    def fetch_daily_result(self, ticker: str, from_date: date, to_date: date) -> "FetchResult":
+        """Daily bars WITH the fetch outcome: a 403/429/5xx/network error is `ok=False`."""
+        return self._result(lambda: self.fetch_daily_bars_raw(ticker, from_date, to_date), ticker, "daily")
+
+    def fetch_minute_result(self, ticker: str, from_moment: datetime, to_moment: datetime) -> "FetchResult":
+        """Minute bars WITH the fetch outcome (QB-061: the TD-25 SPY 403 is a failure, not coverage)."""
+        return self._result(lambda: self.fetch_minute_bars_raw(ticker, from_moment, to_moment), ticker, "minute")
 
     def get_daily_candles(self, ticker: str, from_date: date, to_date: date) -> List[Candle]:
         """

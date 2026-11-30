@@ -39,6 +39,13 @@ from src.domain.entity_models import (
 from src.entities.alias_index import AliasIndex, normalize_name
 
 logger = logging.getLogger("marketlens.entities.resolver")
+
+#: M03 (WP-3, QB-038): context disambiguation rules. v1 (default, unchanged):
+#: an alias supports a candidate when it is a SUBSTRING of the context. v2
+#: (opt-in): only as whole tokens. A v2 resolution changes which links exist,
+#: so it is a version, promoted only by the owner (OG-1).
+CONTEXT_MATCHING_V1 = "resolver-context-v1"
+CONTEXT_MATCHING_V2 = "resolver-context-v2"
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
 
@@ -74,6 +81,7 @@ class EntityResolver:
         fuzzy_threshold: float = 0.90,
         min_fuzzy_length: int = 5,
         cache_enabled: bool = True,
+        context_matching: str = "resolver-context-v1",
     ):
         """
         Args:
@@ -95,6 +103,9 @@ class EntityResolver:
         self.fuzzy_threshold = fuzzy_threshold
         self.min_fuzzy_length = min_fuzzy_length
         self.cache_enabled = cache_enabled
+        if context_matching not in (CONTEXT_MATCHING_V1, CONTEXT_MATCHING_V2):
+            raise ValueError(f"unknown context matching rule {context_matching!r}")
+        self.context_matching = context_matching
         self._cache: Dict[str, ResolutionResult] = {}
         self.metrics = ResolutionQualityMetrics()
 
@@ -283,9 +294,17 @@ class EntityResolver:
             return None
 
         supported = []
+        v2 = getattr(self, "context_matching", CONTEXT_MATCHING_V1) == CONTEXT_MATCHING_V2
+        padded = f" {context_normalized} "
         for entity_id in candidate_ids:
             for normalized_alias, ids in self.index._by_normalized_alias.items():
-                if entity_id in ids and len(normalized_alias) >= 4 and normalized_alias in context_normalized:
+                if entity_id not in ids or len(normalized_alias) < 4:
+                    continue
+                # M03 (WP-3, QB-038): under resolver-context-v2 the alias must
+                # appear as WHOLE TOKENS ("intel" is not supported by
+                # "intelligence"); v1 (the default) is the substring test.
+                found = (f" {normalized_alias} " in padded) if v2 else (normalized_alias in context_normalized)
+                if found:
                     supported.append(entity_id)
                     break
         unique = list(dict.fromkeys(supported))

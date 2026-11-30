@@ -35,33 +35,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download database from release
+      - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p data
-          # Reincearca: 'gh release upload --clobber' dintr-un alt
-          # workflow sterge asset-ul vechi INAINTE sa incarce pe cel
-          # nou, deci exista o fereastra scurta (de obicei sub un
-          # minut) in care asset-ul nu exista deloc. O descarcare care
-          # nimereste exact acea fereastra primeste "no assets to
-          # download" si esueaza imediat, desi nu e o eroare reala —
-          # doar o coliziune de timing intre doua workflow-uri care
-          # ruleaza acum in paralel (fiecare in propriul grup de
-          # concurenta). 5 incercari la 15s acopera confortabil golul.
-          success=0
-          for i in 1 2 3 4 5; do
-            if gh release download db-latest --repo ${{ github.repository }} --pattern 'marketlens.db' --dir data/ --clobber; then
-              success=1
-              break
-            fi
-            echo "Descarcare esuata (posibil upload concurent in desfasurare) — reincerc in 15s ($i/5)..."
-            sleep 15
-          done
-          if [ "$success" != "1" ]; then
-            echo "EROARE: nu am putut descarca baza dupa 5 incercari."
-            exit 1
-          fi
+        # TD-35 scope B: the current database is the asset named by the latest
+        # publication entry on branch `db-publication-ledger`. The whole hash
+        # chain is validated and the downloaded file must match its SHA-256.
+        # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
+        # there is no fallback to the legacy mutable db-latest/marketlens.db.
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -72,20 +54,29 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Build event studies (dry run first, always logged)
+        env:
+          # M02 (QB-009): dispatch inputs reach the shell only as environment values, never as script text.
+          IN_LIMIT: ${{ github.event.inputs.limit }}
         run: |
-          ARGS=""
+          ARGS=()
           # Gol SI 0 inseamna amandoua "tot". Fara verificarea lui 0,
           # un 0 tastat trimitea `--limit 0`, adica zero randuri.
-          LIMIT="${{ github.event.inputs.limit }}"
+          LIMIT="${IN_LIMIT}"
           if [ -n "$LIMIT" ] && [ "$LIMIT" != "0" ]; then
-            ARGS="$ARGS --limit $LIMIT"
+            ARGS+=(--limit "$LIMIT")
           fi
           echo "=== DRY RUN ==="
-          python scripts/build_event_studies.py $ARGS
+          python scripts/build_event_studies.py "${ARGS[@]}" --db data/marketlens.db --allow-protected-db
           echo "=== APPLY ==="
-          python scripts/build_event_studies.py $ARGS --apply
+          python scripts/build_event_studies.py "${ARGS[@]}" --apply --db data/marketlens.db --allow-protected-db
 
-      - name: Upload updated database to release
+      - name: Publish database (content-addressed asset + compare-and-swap pointer)
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
+        # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
+        # --clobber), verifies it, then moves the pointer with a NON-FORCE push
+        # based on the ledger commit read at download. If another workflow
+        # published first, the push is rejected and this step FAILS (exit 4):
+        # nothing is published, nothing is retried or rebased.
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"

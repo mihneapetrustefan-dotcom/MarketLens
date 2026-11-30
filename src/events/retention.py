@@ -138,6 +138,17 @@ KEEP_OUT_OF_SCAN_SCOPE = "keep_out_of_scan_scope"
 KEEP_UNRESOLVED = "keep_unresolved"
 KEEP_TERMINAL_HISTORY = "keep_terminal_history"
 
+#: Kept because its identity is recorded (TD-20 / Design D, task T4).
+#:
+#: A canonical row with a registered identity or a recorded lineage
+#: transition is no longer a disposable derived view: under Design D a
+#: canonical id is immutable once established, and a change of grouping
+#: is a TRANSITION to a new id rather than a licence to delete the old
+#: row. Deleting it would destroy the only record of what an existing
+#: `research_observations.event_id` refers to -- which is precisely how
+#: 1,166 observations were orphaned.
+KEEP_IDENTITY_EVIDENCE = "keep_identity_evidence"
+
 DELETE_VERDICTS = frozenset({
     DELETE_NO_PROVENANCE, DELETE_ARTICLE_GONE, DELETE_ID_SCHEME_REMNANT,
     DELETE_RECOMPUTED, DELETE_DANGLING_REPORTS,
@@ -154,7 +165,28 @@ VERDICT_LABELS = {
     KEEP_ARCHIVED_SOURCE: "PASTRAT: articolul sursa e arhivat",
     KEEP_OUT_OF_SCAN_SCOPE: "PASTRAT: in afara domeniului scanat",
     KEEP_UNRESOLVED: "PASTRAT NEREZOLVAT: articol viu, scanat, dar neregenerat",
+    KEEP_IDENTITY_EVIDENCE: "PASTRAT: identitatea canonica e inregistrata",
 }
+
+#: Tables holding canonical identity evidence. `delete_canonical_events`
+#: MUST NOT name any of them (TD-20 / Design D, task T4).
+#:
+#: These rows are the record of what an existing
+#: `research_observations.event_id` refers to. Deleting a canonical row
+#: is at worst the loss of a derived view; deleting its identity or
+#: lineage is the loss of the only thing that could ever resolve the
+#: reference. `fusion_decisions` survived the original sweep only
+#: because it was forgotten -- an accident that later turned out to
+#: hold the lineage for 1,153 of 1,166 orphaned ids. This constant
+#: exists so the same protection is a stated invariant rather than
+#: another lucky omission, and `test_identity_evidence_is_protected`
+#: asserts it.
+IDENTITY_EVIDENCE_TABLES = (
+    "canonical_event_identity",
+    "canonical_event_transitions",
+    "canonical_event_aliases",
+    "fusion_decisions",
+)
 
 
 @dataclass
@@ -176,6 +208,8 @@ class RetentionPlan:
     it and report it without recomputing anything.
     """
     decisions: List[RetentionDecision] = field(default_factory=list)
+    #: M03 (QB-042): why deletions were suspended (empty = none were).
+    archive_incomplete: List[str] = field(default_factory=list)
 
     @property
     def to_delete(self) -> List[str]:
@@ -241,6 +275,7 @@ def plan_event_report_retention(
     live_article_ids: Optional[Set[str]] = None,
     archive_contains: Callable[[str], bool] = lambda _article_id: False,
     report_id_for: Optional[Callable[[str, str], str]] = None,
+    archive_incomplete: Optional[Callable[[], Sequence[str]]] = None,
 ) -> RetentionPlan:
     """
     Decide what to do with `events` rows this run did not re-produce.
@@ -369,6 +404,22 @@ def plan_event_report_retention(
             event_id, DELETE_ARTICLE_GONE,
             f"article {article_id} is in neither the live table nor the archive"))
 
+    # M03 (WP-2, QB-042): "not in the archive" is evidence only if the archive
+    # was READ COMPLETELY. A file with a damaged gzip member is abandoned at
+    # the damage, so every article after it looked "not archived" and its
+    # reports were deleted -- the TD-20 loss chain by another trigger. While
+    # `archive_incomplete()` names any reason, every DELETE_ARTICLE_GONE
+    # verdict becomes KEEP_UNRESOLVED (fail closed; the caller warns loudly).
+    if archive_incomplete is not None and any(d.verdict == DELETE_ARTICLE_GONE
+                                              for d in plan.decisions):
+        reasons = list(archive_incomplete() or ())
+        if reasons:
+            plan.archive_incomplete = reasons
+            for decision in plan.decisions:
+                if decision.verdict == DELETE_ARTICLE_GONE:
+                    decision.verdict = KEEP_UNRESOLVED
+                    decision.detail = (f"{decision.detail}; NOT deleted because the archive was not "
+                                       f"read completely ({'; '.join(reasons[:3])})")
     return plan
 
 
@@ -379,24 +430,46 @@ def plan_canonical_retention(
     *,
     produced_ids: Set[str],
     loaded_report_ids: Optional[Set[str]] = None,
+    protected_ids: Optional[Set[str]] = None,
 ) -> RetentionPlan:
     """
     Decide what to do with `canonical_events` rows this run did not
     re-produce.
-
-    Canonical events are a DERIVED VIEW over `events`, keyed on the set
-    of reports they fuse (`fuse_events.canonical_id_for`). So when a
-    report joins or leaves a group the id legitimately changes, and
-    pruning the old row is correct — the positive evidence being that
-    the same inputs were fully re-fused into a different grouping.
 
     `loaded_report_ids` is the set of reports this run actually fused,
     or None for "all of them". The distinction matters under
     `--limit`: a canonical row whose reports still exist in `events`
     but were not loaded was not re-examined, so its absence from the
     output says nothing, and it is kept.
+
+    `protected_ids`   canonical ids whose identity is recorded, from
+                      `src.events.identity.ids_with_lineage`. Omitted
+                      means "none", which reproduces the pre-T4 plan
+                      exactly.
+
+    THE ONE CHANGE IN T4, NARROW AND DEMONSTRATED (Design D)
+    --------------------------------------------------------
+    This function used to open by asserting that canonical events are a
+    DERIVED VIEW keyed on the set of reports they fuse, so that pruning
+    a re-grouped row is correct. That premise is what Design D
+    overturns, and the measured consequence of keeping it was 1,166
+    orphaned observations: four durable consumers store the id as a
+    persistent key, so the "view" outlives its derivation.
+
+    So a row whose identity is REGISTERED is now kept
+    (`KEEP_IDENTITY_EVIDENCE`): under Design D a canonical id is
+    immutable once established and a re-grouping is a transition to a
+    new id, which makes the old row history rather than a stale view.
+
+    Everything else is unchanged, including `DELETE_NO_PROVENANCE` for
+    a row with no `canonical_event_reports` at all. With
+    `protected_ids` omitted the plan is identical to the pre-T4 plan,
+    which `PreT4BehaviourPreserved` asserts; and because the T2 tables
+    are empty today, passing it changes nothing in production either
+    until T4's registration has actually run.
     """
     plan = RetentionPlan()
+    protected = protected_ids or set()
 
     existing = [r[0] for r in conn.execute(
         "SELECT canonical_event_id FROM canonical_events ORDER BY canonical_event_id")]
@@ -420,8 +493,36 @@ def plan_canonical_retention(
                 canonical_id, DELETE_NO_PROVENANCE, "no canonical_event_reports rows"))
             continue
 
+        # Checked after provenance, for the same reason the terminal-
+        # status check is: a row with no provenance at all cannot be
+        # verified whatever else is recorded about it, so the one
+        # legitimate cleanup keeps precedence and a registered identity
+        # does not become a way to immortalise an orphan.
+        if canonical_id in protected:
+            plan.decisions.append(RetentionDecision(
+                canonical_id, KEEP_IDENTITY_EVIDENCE,
+                "identity or lineage is recorded for this id"))
+            continue
+
         still_present = [r for r in reports if r in surviving_reports]
         if not still_present:
+            # NO ARCHIVE CHECK IS POSSIBLE HERE, and none is needed.
+            #
+            # Once a report has left `events`, `delete_event_reports`
+            # has also removed its `article_event_links` and
+            # `event_evidence` rows, and `report_id_for` is a one-way
+            # hash, so the source article cannot be recovered from the
+            # database to ask the archive about it. A check here would
+            # resolve nothing.
+            #
+            # It is also unnecessary: since PR #3 a report whose
+            # article is archived is KEPT by
+            # `plan_event_report_retention` (KEEP_ARCHIVED_SOURCE), so
+            # it never leaves `events` for archival reasons and this
+            # branch is not the path archived articles take. An
+            # archived-source report that is still present but was not
+            # loaded is already covered by KEEP_OUT_OF_SCAN_SCOPE
+            # below.
             plan.decisions.append(RetentionDecision(
                 canonical_id, DELETE_DANGLING_REPORTS,
                 f"all {len(reports)} report(s) have left `events`"))
@@ -459,13 +560,39 @@ def delete_event_reports(conn: sqlite3.Connection, event_ids: Sequence[str]) -> 
     return removed
 
 
+#: The tables a canonical delete may touch. Named as a constant so the
+#: set is inspectable and so the identity-evidence invariant below can
+#: be asserted against it rather than read off by eye.
+CANONICAL_CASCADE_TABLES = (
+    "canonical_events", "canonical_event_participants",
+    "canonical_event_reports", "fusion_contradictions",
+    "fusion_timeline", "fusion_review_cases",
+)
+
+# Enforced at import, not merely documented: if someone later adds an
+# identity table to the cascade, this fails immediately and loudly
+# instead of silently destroying the record of what an existing
+# `research_observations.event_id` refers to.
+assert not (set(CANONICAL_CASCADE_TABLES) & set(IDENTITY_EVIDENCE_TABLES)), (
+    "a canonical delete must never touch identity evidence: %s"
+    % sorted(set(CANONICAL_CASCADE_TABLES) & set(IDENTITY_EVIDENCE_TABLES)))
+
+
 def delete_canonical_events(conn: sqlite3.Connection, canonical_ids: Iterable[str]) -> int:
-    """Remove canonical rows and their children. `events` is untouched."""
+    """
+    Remove canonical rows and their children. `events` is untouched.
+
+    IDENTITY EVIDENCE IS NEVER TOUCHED (TD-20 / Design D, task T4).
+    `canonical_event_identity`, `canonical_event_transitions`,
+    `canonical_event_aliases` and `fusion_decisions` are absent from
+    `CANONICAL_CASCADE_TABLES` on purpose, and the assertion above
+    makes that a checked invariant. Deleting a canonical row costs a
+    derived view; deleting its identity or lineage costs the only thing
+    that could ever resolve a stored reference to it.
+    """
     removed = 0
     for canonical_id in canonical_ids:
-        for table in ("canonical_events", "canonical_event_participants",
-                      "canonical_event_reports", "fusion_contradictions",
-                      "fusion_timeline", "fusion_review_cases"):
+        for table in CANONICAL_CASCADE_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE canonical_event_id = ?", (canonical_id,))
         removed += 1
     return removed
