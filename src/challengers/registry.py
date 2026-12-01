@@ -52,13 +52,9 @@ class ChallengerRefused(Exception):
 
 
 def _code_version() -> str:
-    import subprocess
-    try:
-        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
-                             capture_output=True, text=True, timeout=5)
-        return out.stdout.strip() if out.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    """M04 (QB-126): HEAD plus a dirty marker and digest (src/research/code_version.py)."""
+    from src.research.code_version import code_version
+    return code_version()
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:

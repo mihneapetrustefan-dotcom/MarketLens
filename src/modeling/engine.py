@@ -342,14 +342,21 @@ class ModelingEngine:
         Y_train: Sequence[Optional[float]],
         window_label: str = "",
         cluster_count: Optional[int] = None,
+        test_cluster_ids: Optional[Sequence[Any]] = None,
     ) -> ModelEvaluation:
         """
         Evaluate out of sample, ALWAYS against baselines.
+
+        M04 (QB-089, evaluation-contract-v2): with `test_cluster_ids` (one per
+        test row, aligned with `X_test`) the cluster count is recomputed on the
+        rows the model ANSWERED, so abstentions concentrated in a few clusters
+        cannot leave an inflated effective sample.
 
         The baselines are fitted on the same training data and scored
         on the same test data, so the comparison is like-for-like. This
         is not optional and cannot be skipped by a caller (spec §29).
         """
+        clean_index = [index for index, y in enumerate(Y_test) if y is not None]
         clean_pairs = [(row, y) for row, y in zip(X_test, Y_test) if y is not None]
         X_clean = [row for row, _ in clean_pairs]
         Y_clean = [float(y) for _, y in clean_pairs]
@@ -382,6 +389,11 @@ class ModelingEngine:
         Y_scored = [Y_clean[index] for index in answered]
         predicted = [predicted[index] for index in answered]
         evaluation.sample_size = len(answered)
+        if test_cluster_ids is not None and len(test_cluster_ids) == len(Y_test):
+            answered_clusters = {test_cluster_ids[clean_index[index]] for index in answered}
+            evaluation.cluster_count = len(answered_clusters)
+            evaluation.notes.append(
+                f"clusters counted on the {len(answered)} answered row(s): {len(answered_clusters)}")
         if abstentions:
             evaluation.notes.append(
                 f"scored on {len(answered)} of {len(Y_clean)} test rows (the model abstained on "
@@ -439,6 +451,7 @@ class ModelingEngine:
         feature_names: Sequence[str],
         window: Optional[TrainingWindow] = None,
         cluster_count: Optional[int] = None,
+        test_cluster_ids: Optional[Sequence[Any]] = None,
     ) -> Tuple[TrainedModel, ModelEvaluation]:
         """Convenience path that makes the correct workflow the easy one: fit, then evaluate against baselines."""
         model = self.train(
@@ -450,6 +463,7 @@ class ModelingEngine:
         evaluation = self.evaluate(
             model, X_test, Y_test, X_train, Y_train,
             window_label=window.label if window else "", cluster_count=cluster_count,
+            test_cluster_ids=test_cluster_ids,
         )
         model.status = ModelStatus.EVALUATED
         return model, evaluation

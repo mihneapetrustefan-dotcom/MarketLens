@@ -192,3 +192,32 @@ retried (a down source makes the run slower) and every source's outcome is recor
 longer marked covered (they are retried each run and listed in `price_fetch_outcomes`); partial-session bars are
 not cached; fusion re-runs no longer duplicate contradictions or reopen resolved review cases; revision tables
 appear as changed recomputations are logged.
+
+## R14. M04 command-line changes (2026-11-30 / 12-01)
+
+**Status of everything below: implemented and TESTED in disposable copies; committed locally on `quanonic-local-m01-m03` (second local commit, never pushed); NOT deployed.** A workflow change takes effect only after an owner-authorized push. All new tools are READ-ONLY and take a disposable copy.
+
+| Command | What it does |
+|---|---|
+| `scripts/explain_signal.py --db <copy> --explain <signal_id> [--json]` | NEW. The signal's recorded provenance and lifecycle (P2) |
+| `scripts/version_comparison_report.py --db <copy> --out <dir>` | NEW. Coexisting versions side by side (P1); in-memory copy |
+| `scripts/model_monitoring_report.py --db <copy> --out <dir>` | NEW. Drift and post-training performance (QB-097) |
+| `scripts/audit_duplicate_comparisons.py --db <copy> [--out <dir>]` | NEW. The duplicate-comparison groups (QB-253) |
+| `scripts/predict.py --label-version {v1,pit-session-v1}` | NEW flag (default `v1`, QB-095) |
+| `scripts/build_event_studies.py --incremental` | NEW flag (QB-078); the pipeline passes it |
+| `scripts/notify_workflow_failure.py` | CI only (QB-015) |
+
+**Reading a pipeline run summary.** `skipped (dependency N: failure)` = the stage did not run because its input
+stage failed; a plain `skipped` on 4/8 (refresh run) or 6b/8b/11b (`QUANT_PIT_PATH` not enabled) is planned. The
+data-health and model-monitoring reports are report-only: their failure never fails the run; their output is in the
+summary and in the `pipeline-reports-<run id>` artifact.
+
+## R15. Historical recovery procedure (TD-28, QB-252)
+
+The established, safe pattern for rebuilding history is `scripts/recover_historical_corpus.py`
+(`--source-db <copy> --target-db <new file> --plan | --validate-slice | --run [--json]`): the source is opened
+`mode=ro` and never written; the recovered corpus is built in ITS OWN file by the existing stage scripts; the
+source's manifest hashes are recorded in the new file; every recovered record keeps its historical information time
+and the recovery instant separately. Recovered history creates a new dataset version; it never rewrites the past
+experiment. Any recovery task follows this pattern (on copies only, never on `data/marketlens.db`, whose access
+rules are unchanged) rather than writing into an existing database. [VERIFIED: docstring and CLI; not run in M04]

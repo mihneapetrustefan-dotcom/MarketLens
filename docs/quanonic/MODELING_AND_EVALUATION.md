@@ -160,3 +160,47 @@ baseline has not been run because the only local databases are protected and the
 only be read from the protected ledger. Historical scheduled results are not comparable (leaky
 labels, different baseline population, invalid regression baseline). **No real-market predictive
 edge has been demonstrated.**
+
+## 9. M04 changes (2026-11-30 / 12-01)
+
+**Status of everything below: implemented and TESTED in disposable copies; committed locally on `quanonic-local-m01-m03` (second local commit, never pushed); NOT deployed.** A workflow change takes effect only after an owner-authorized push. Details: [`missions/M04_models_signals_orchestration_2026_11_30/`](missions/M04_models_signals_orchestration_2026_11_30/).
+
+**`evaluation-contract-v2` — the default for NEW training and evaluation runs** (stricter accounting; no stored
+model, evaluation, prediction or signal is rewritten). Every new `trained_models` / `model_evaluations` row records
+`evaluation_contract_version`; NULL means `evaluation-contract-v1` (every row written before M04).
+
+| Item | Change |
+|---|---|
+| QB-077, QB-088 | Training rows are purged on label AVAILABILITY: `legacy_label_resolution` = max(`measured_at` + 1 day, the end session's published close). A label still unknown at an intraday first test cutoff is purged. Shared by the split and walk-forward paths. For US day bars stamped at New York midnight the +1 day already falls after the close, so the close bound is a safety floor that does not bind today; the change is that the split path no longer uses the raw `measured_at` (the walk-forward path already added one day). |
+| QB-083 | A resolved point-in-time label whose stored cutoff differs from the observation's current cutoff is excluded with the reason `pit label cutoff differs from the observation's information_cutoff`. |
+| QB-089 | Clusters are counted on the rows the model ANSWERED (abstentions excluded). |
+| QB-091 | `decision_stump` (no fitter) is refused at configuration time (`UNTRAINABLE_FAMILIES`). |
+| QB-093 | `LINEAR_REGRESSION` records its own family (was stored as `ridge_regression`). |
+| QB-094 | The random baseline draws per row from the seed and position (`per_row`); stored parameters without it keep the old single draw. |
+| QB-101 | Walk-forward evaluations note every valid fold whose feature columns differ from the deployed model's. |
+
+Other changes (default unless stated):
+
+* **QB-095.** Selection and scoring are pinned to one label DEFINITION: `candidates/select(..., label_version)`,
+  `scripts/predict.py --label-version` (default `v1`). Promotion retires only the incumbent of the same label name
+  AND version.
+* **QB-096.** A point-in-time model gets its own identity version (`pit-v1`), so legacy and PIT models never share a
+  `model_qualified_id`. Legacy stays `v1`; stored models are never renamed.
+* **QB-111.** Each new prediction records the model status and the selection policy at prediction time
+  (`predictions.model_status`, `selection_policy`; NULL before M04).
+* **QB-190.** The one-off `model_evaluations` rebuild refuses inside an open transaction instead of committing the
+  caller's pending work.
+* **QB-126.** Promotion records record the code version with a dirty-tree marker (`<sha>+dirty.<12 hex>`).
+* **QB-097.** `scripts/model_monitoring_report.py` (READ-ONLY): feature drift and post-training performance of the
+  models that score (Brier/ECE for probabilistic ones); report-only step in `pipeline.yml`.
+* **Features.** QB-249: for the three features that read the observation's own event metadata
+  (`event.confidence`, `event.independent_source_count`, `event.novelty_365d`) the cache key includes a digest of
+  that metadata; every other feature keeps the instrument-and-cutoff key. Their definitions are unchanged (still
+  `v1`). **Effect on stored values (OWNER DECISION O-M04-9):** stage 7 recomputes every observation, so where two
+  observations of one instrument at one cutoff had different event metadata, the value the cache had served from
+  the other observation is replaced by the correct one on the next run; the previous value is kept in
+  `research_feature_revisions` (M03, QB-191). No other feature value changes. QB-255: the RSI docstring and formula text now say
+  "simple-average (Cutler)"; the computation is unchanged (`v1`); a Wilder RSI would be a new version.
+
+Deferred: none of the modelling items. Not changed: the label definitions, `QUANT_PIT_PATH` (not enabled), the
+quality gate.

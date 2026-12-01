@@ -51,6 +51,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Set
 
+from src.domain.signal_models import (  # noqa: E402
+    SIGNAL_IDENTITY_V2, identity_hash_for, signal_id_for_identity,
+)
 from src.domain.signal_models import (
     AgreementState, Signal, SignalCandidate, SignalDirection, SignalStatus,
     SuppressionReason,
@@ -228,7 +231,13 @@ class SignalValidator:
             valid_until=valid_from + timedelta(days=config.validity_days),
             metadata=dict(candidate.metadata),
         )
-        signal.provenance.configuration_version = config.version
+        # M04 (QB-105, signal-identity-v2): the validation configuration is
+        # recorded in its OWN field; provenance.configuration_version keeps the
+        # strategy configuration; signal_id and the identity hash derive from
+        # the same tuple.
+        signal.provenance.validation_config_version = config.version
+        signal.provenance.identity_version = SIGNAL_IDENTITY_V2
+        signal.signal_id = signal_id_for_identity(identity_hash_for(signal))
 
         for reason in reasons:
             signal.suppress(reason)

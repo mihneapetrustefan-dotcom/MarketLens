@@ -31,9 +31,10 @@ moment stays possible, which is the whole point of an audit trail.
 import hashlib
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from src.domain.signal_models import identity_hash_for  # noqa: E402  (M04, QB-105)
 from src.domain.signal_models import (
     Signal, SignalCandidate, SignalContext, SignalDirection, SignalExplanation,
     SignalProvenance, SignalStatus, SignalStrategyDefinition, SignalType,
@@ -116,11 +117,36 @@ class SignalRepository:
         return self.get(row[0]) if row else None
 
     def _identity(self, signal: Signal) -> str:
-        p = signal.provenance
-        return compute_identity_hash(
-            p.strategy_id or "", p.strategy_version or "",
-            p.configuration_version or "v1", signal.instrument_id,
-            p.source_information_cutoff)
+        # M04 (QB-105): the identity under the signal's own identity version
+        # (v1 is byte-identical to compute_identity_hash above).
+        return identity_hash_for(signal)
+
+    # ---------------- M04 (QB-112): lifecycle log ----------------
+
+    def _has_table(self, name: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                 (name,)).fetchone() is not None
+
+    def record_transition(self, signal_id: str, from_status: Optional[str], to_status: str,
+                          at: Optional[datetime] = None, reason: str = "") -> None:
+        """Append one status change (no commit). A no-op on a database without the log."""
+        if not self._has_table("signal_status_transitions") or from_status == to_status:
+            return
+        sequence = self.conn.execute(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM signal_status_transitions WHERE signal_id = ?",
+            (signal_id,)).fetchone()[0]
+        moment = (at or datetime.now(timezone.utc)).isoformat()
+        self.conn.execute("INSERT INTO signal_status_transitions VALUES (?,?,?,?,?,?)",
+                          (signal_id, sequence, from_status, to_status, moment, reason))
+
+    def status_as_of(self, signal_id: str, moment: datetime) -> Optional[str]:
+        """The status the log says the signal had at `moment`; None when the log has nothing for it."""
+        if not self._has_table("signal_status_transitions"):
+            return None
+        row = self.conn.execute(
+            "SELECT to_status FROM signal_status_transitions WHERE signal_id = ? AND at <= ? "
+            "ORDER BY at DESC, sequence DESC LIMIT 1", (signal_id, moment.isoformat())).fetchone()
+        return row[0] if row else None
 
     def history_conflict(self, signal: Signal) -> Optional[str]:
         """
@@ -154,6 +180,8 @@ class SignalRepository:
         c = signal.context
         identity = self._identity(signal)
         stored = self.history_conflict(signal)
+        previous_status = self.conn.execute(
+            "SELECT status FROM signals WHERE signal_id = ?", (signal.signal_id,)).fetchone()
         if stored is not None:
             raise SignalHistoryConflict(
                 f"signal id {signal.signal_id} already records a different claim "
@@ -260,6 +288,24 @@ class SignalRepository:
                 "INSERT OR REPLACE INTO signal_suppressions (signal_id, reason) VALUES (?,?)",
                 (signal.signal_id, reason.value))
 
+        # M04 (QB-105): the additive identity columns, set ONCE on a newly
+        # inserted row (a re-save never touches them: the upsert above lists
+        # its own columns only, so they keep what was recorded at creation).
+        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(signals)")}
+        if previous_status is None and {"validation_config_version", "identity_version"} <= columns:
+            self.conn.execute(
+                "UPDATE signals SET validation_config_version = ?, identity_version = ? WHERE signal_id = ?",
+                (p.validation_config_version, p.identity_version, signal.signal_id))
+        # M04 (QB-112): the lifecycle log.
+        self.record_transition(signal.signal_id, previous_status[0] if previous_status else None,
+                               signal.status.value,
+                               at=signal.created_at if previous_status is None else None,
+                               reason="created" if previous_status is None else "re-saved")
+        # M04 (P2): the signal's lineage, append-only, in THIS transaction
+        # (a later re-save never rewrites what was known when it was made).
+        from src.signals.provenance import record_provenance
+        record_provenance(self.conn, signal)
+
         if commit:
             self.conn.commit()
         return signal.signal_id
@@ -289,6 +335,8 @@ class SignalRepository:
                 dataset_version=data["dataset_version"],
                 strategy_id=data["strategy_id"], strategy_version=data["strategy_version"],
                 configuration_version=data["configuration_version"],
+                validation_config_version=data.get("validation_config_version"),
+                identity_version=data.get("identity_version") or "signal-identity-v1",
                 source_information_cutoff=_parse(data["source_information_cutoff"]),
                 inputs=json.loads(data["provenance_inputs_json"]),
             ),
@@ -336,9 +384,14 @@ class SignalRepository:
         Mark an older signal as replaced. Its claim is left intact:
         only the lifecycle pointer changes (spec 15, 45).
         """
+        previous = self.conn.execute("SELECT status FROM signals WHERE signal_id = ?",
+                                     (old_signal_id,)).fetchone()
         self.conn.execute(
             "UPDATE signals SET status = ?, superseded_by = ? WHERE signal_id = ?",
             (SignalStatus.SUPERSEDED.value, new_signal_id, old_signal_id))
+        if previous is not None:
+            self.record_transition(old_signal_id, previous[0], SignalStatus.SUPERSEDED.value,
+                                   reason=f"superseded by {new_signal_id}")
         if commit:
             self.conn.commit()
 
@@ -350,10 +403,16 @@ class SignalRepository:
         expiring a SUPPRESSED or REJECTED signal would erase why it was
         withheld.
         """
+        expiring = [row[0] for row in self.conn.execute(
+            "SELECT signal_id FROM signals WHERE status = ? AND valid_until IS NOT NULL AND valid_until < ?",
+            (SignalStatus.ACTIVE.value, moment.isoformat()))]
         cursor = self.conn.execute("""
             UPDATE signals SET status = ?
             WHERE status = ? AND valid_until IS NOT NULL AND valid_until < ?
         """, (SignalStatus.EXPIRED.value, SignalStatus.ACTIVE.value, moment.isoformat()))
+        for signal_id in expiring:
+            self.record_transition(signal_id, SignalStatus.ACTIVE.value, SignalStatus.EXPIRED.value,
+                                   at=moment, reason="validity passed")
         self.conn.commit()
         return cursor.rowcount
 
@@ -367,7 +426,8 @@ class SignalRepository:
         found = [self.get(row[0]) for row in self.conn.execute(sql, params)]
         return [s for s in found if s is not None]
 
-    def signals_as_of(self, moment: datetime, instrument_id: Optional[str] = None) -> List[Signal]:
+    def signals_as_of(self, moment: datetime, instrument_id: Optional[str] = None,
+                      known_at_moment: bool = False) -> List[Signal]:
         """
         What the system believed at a past moment (spec §28, historical
         replay).
@@ -383,6 +443,23 @@ class SignalRepository:
         if instrument_id:
             sql += " AND instrument_id = ?"
             params.append(instrument_id)
+        if known_at_moment:
+            # M04 (QB-112): only signals that EXISTED at the moment (a later
+            # backfill over old information is excluded).
+            sql += " AND created_at IS NOT NULL AND created_at <= ?"
+            params.append(moment.isoformat())
         sql += " ORDER BY source_information_cutoff DESC"
         found = [self.get(row[0]) for row in self.conn.execute(sql, params)]
-        return [s for s in found if s is not None]
+        out = []
+        for signal in found:
+            if signal is None:
+                continue
+            # M04 (QB-112): the STATUS at the moment, from the lifecycle log;
+            # a signal saved before M04 has no log and keeps its stored status.
+            status = self.status_as_of(signal.signal_id, moment)
+            if status is not None:
+                signal.status = SignalStatus(status)
+                if signal.status != SignalStatus.SUPERSEDED:
+                    signal.superseded_by = None
+            out.append(signal)
+        return out

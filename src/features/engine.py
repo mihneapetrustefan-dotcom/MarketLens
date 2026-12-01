@@ -207,6 +207,24 @@ class FeatureRegistry:
         return record
 
 
+#: M04 (QB-249): the features that read the observation's OWN context (its
+#: event metadata) rather than only instrument-and-cutoff data.
+CONTEXT_KEYED_FEATURES = frozenset({"event.confidence", "event.independent_source_count",
+                                    "event.novelty_365d"})
+
+
+def context_digest(context: "FeatureContext") -> str:
+    """M04 (QB-249): what distinguishes two contexts at one instrument and cutoff."""
+    import hashlib
+    import json as _json
+    payload = {
+        "metadata": sorted((str(k), repr(v)) for k, v in (context.metadata or {}).items()),
+        "events": sorted((str(getattr(e, "publication_time", "")), str(getattr(e, "event_type", "")))
+                         for e in (context.events or [])),
+    }
+    return hashlib.sha1(_json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
 def _bump(version: str) -> str:
     if version.startswith("v") and version[1:].isdigit():
         return f"v{int(version[1:]) + 1}"
@@ -218,17 +236,26 @@ class FeatureEngine:
 
     def __init__(self, registry: FeatureRegistry):
         self.registry = registry
-        self._cache: Dict[Tuple[str, str, str, str], Any] = {}
+        self._cache: Dict[Tuple[str, str, str, str, str], Any] = {}
         self.cache_hits = 0
         self.cache_misses = 0
         self.computation_failures = 0
 
-    def _cache_key(self, definition: FeatureDefinition, context: FeatureContext) -> Tuple[str, str, str, str]:
+    def _cache_key(self, definition: FeatureDefinition, context: FeatureContext) -> Tuple[str, str, str, str, str]:
         """
         Cache identity includes the feature VERSION — so a v2 never
         serves a value that v1 computed (spec §48: no silent staleness).
+
+        M04 (QB-249, TD-34): for the features that read the observation's own
+        context (`CONTEXT_KEYED_FEATURES`: event metadata), also a digest of
+        that context. Two observations of one instrument at one cutoff with
+        different event metadata used to share `event.novelty_365d`. Every
+        other feature reads only instrument-and-cutoff data and keeps the old
+        key (and its cross-observation cache).
         """
-        return (definition.feature_id, definition.version, context.instrument_id, context.cutoff.isoformat())
+        digest = context_digest(context) if definition.feature_id in CONTEXT_KEYED_FEATURES else ""
+        return (definition.feature_id, definition.version, context.instrument_id, context.cutoff.isoformat(),
+                digest)
 
     def compute_one(self, feature_id: str, context: FeatureContext,
                      use_cache: bool = True) -> Optional[FeatureValue]:

@@ -52,7 +52,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from src.data_access.memory_schema import initialize_memory_schema
 from src.domain.attribution_models import ATTRIBUTION_METHOD_VERSION
 from src.domain.memory_models import (
-    CONTEXT_SCHEMA_VERSION, MEMORY_METHOD_VERSION, MEMORY_METHOD_VERSION_V2, ExperienceClass,
+    CONTEXT_SCHEMA_VERSION, MEMORY_METHOD_VERSION, MEMORY_METHOD_VERSION_V2, MEMORY_METHOD_VERSION_V3,
+    MEMORY_V2_FAMILY, ExperienceClass,
     ExperienceContext, ExperienceKind, ExperienceQuality, TradingExperience,
     classify_experience, experience_id_for,
 )
@@ -91,7 +92,8 @@ _OUTCOME_COLUMNS = (
 def load_outcomes(conn: sqlite3.Connection, *,
                   outcome_version: str = OUTCOME_METHOD_VERSION,
                   since: Optional[str] = None,
-                  limit: Optional[int] = None) -> List[Dict[str, Any]]:
+                  limit: Optional[int] = None,
+                  exclude_horizons: Optional[Tuple[str, ...]] = None) -> List[Dict[str, Any]]:
     """
     Phase 19 measurements, optionally only those that became knowable
     after `since` — which is how incremental updates avoid rebuilding
@@ -105,6 +107,11 @@ def load_outcomes(conn: sqlite3.Connection, *,
     if since:
         sql += " AND window_end IS NOT NULL AND window_end > ?"
         params.append(since)
+    if exclude_horizons:
+        # M04: callers that must never read some horizons (the protected D20
+        # study) exclude them in the query itself.
+        sql += f" AND COALESCE(horizon, '') NOT IN ({','.join('?' * len(exclude_horizons))})"
+        params.extend(exclude_horizons)
     sql += " ORDER BY window_end, subject_id, horizon"
     if limit:
         sql += " LIMIT ?"
@@ -217,7 +224,8 @@ def load_instrument_context(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any
 
 
 def load_unexpectedness(conn: sqlite3.Connection, *,
-                        outcome_version: str = OUTCOME_METHOD_VERSION
+                        outcome_version: str = OUTCOME_METHOD_VERSION,
+                        exclude_horizons: Optional[Tuple[str, ...]] = None
                         ) -> Dict[Tuple[str, str], Tuple[Optional[float], Optional[float], int]]:
     """
     The cohort percentile band Phase 19 computed, for expected versus
@@ -228,15 +236,71 @@ def load_unexpectedness(conn: sqlite3.Connection, *,
     """
     if not _table_exists(conn, "outcome_aggregates"):
         return {}
+    # M04: callers that must never read some horizons exclude them in the query.
+    horizon_clause = ""
+    if exclude_horizons:
+        horizon_clause = " AND COALESCE(horizon, '') NOT IN (%s)" % ",".join("?" * len(exclude_horizons))
+    sql = ("SELECT subject_kind, horizon, p10_return, p90_return, sample_size FROM outcome_aggregates "
+           "WHERE method_version = ? AND cohort_kind='overall' AND cohort_value='all'" + horizon_clause)
     return {
         (row[0], row[1]): (row[2], row[3], row[4] or 0)
-        for row in conn.execute("""
-            SELECT subject_kind, horizon, p10_return, p90_return, sample_size
-            FROM outcome_aggregates
-            WHERE method_version = ? AND cohort_kind='overall'
-              AND cohort_value='all'
-        """, (outcome_version,))
+        for row in conn.execute(sql, (outcome_version, *(exclude_horizons or ())))
     }
+
+
+#: M04 (QB-122): the band quantiles of the memory-v2 "unexpected" rule.
+EXPANDING_BAND_QUANTILES = (0.10, 0.90)
+
+
+def _quantile(sorted_values: List[float], q: float) -> float:
+    """Linear interpolation between closest ranks (the band rule `expanding-v1`)."""
+    position = q * (len(sorted_values) - 1)
+    low = int(position)
+    high = min(low + 1, len(sorted_values) - 1)
+    return sorted_values[low] + (sorted_values[high] - sorted_values[low]) * (position - low)
+
+
+def expanding_unexpectedness(outcomes: List[Dict[str, Any]], *, minimum: int
+                             ) -> Dict[Tuple[str, str, str], Optional[bool]]:
+    """
+    M04 (QB-122, memory-v2 only): whether each outcome was UNEXPECTED, judged
+    against the outcomes of its (subject_kind, horizon) cohort that were
+    AVAILABLE STRICTLY BEFORE it (expanding, as-of window).
+
+    The v1 rule reads Phase 19's whole-history percentile band, so an
+    experience's class can change when LATER outcomes arrive -- a
+    point-in-time leak. Here adding later outcomes never changes a class
+    already visible at an earlier time. Fewer than `minimum` prior outcomes:
+    None (nothing is claimed).
+    """
+    from bisect import insort
+    cohorts: Dict[Tuple[str, str], List[Tuple[str, Tuple[str, str, str], float]]] = {}
+    for outcome in outcomes:
+        value, available = outcome.get("simple_return"), outcome.get("window_end")
+        if value is None or not available:
+            continue
+        key = (outcome["subject_kind"], outcome["subject_id"], outcome["horizon"])
+        cohorts.setdefault((outcome["subject_kind"], outcome["horizon"]), []).append(
+            (str(available), key, float(value)))
+    result: Dict[Tuple[str, str, str], Optional[bool]] = {}
+    for members in cohorts.values():
+        members.sort(key=lambda item: (item[0], item[1]))
+        seen: List[float] = []
+        index = 0
+        while index < len(members):
+            moment = members[index][0]
+            same = [m for m in members[index:] if m[0] == moment]
+            for _, key, value in same:
+                if len(seen) < minimum:
+                    result[key] = None
+                else:
+                    low = _quantile(seen, EXPANDING_BAND_QUANTILES[0])
+                    high = _quantile(seen, EXPANDING_BAND_QUANTILES[1])
+                    result[key] = not (low <= value <= high)
+            for _, _, value in same:
+                insort(seen, value)
+            index += len(same)
+    return result
 
 
 def build_experience(outcome: Dict[str, Any], *,
@@ -337,7 +401,7 @@ def build_experience(outcome: Dict[str, Any], *,
                        "which it became knowable")
     if not experience.primary_error:
         reasons.append("no error attribution explains it")
-    elif (memory_version == MEMORY_METHOD_VERSION_V2
+    elif (memory_version in MEMORY_V2_FAMILY
           and str(experience.primary_error).lower() == "unknown"
           and (attribution.get("basis_outcome_status") or "") not in _SETTLED_OUTCOMES):
         # M03 (QB-123): 'unknown' from an attribution made while the outcome
@@ -386,6 +450,12 @@ def build_all(conn: sqlite3.Connection, *,
     bands = load_unexpectedness(conn, outcome_version=outcome_version)
 
     from src.domain.memory_models import MIN_PATTERN_SAMPLE
+    # The as-of band is judged against EVERY earlier outcome, so an
+    # incremental build (`since` / `limit`) classifies exactly as a full one.
+    band_source = (outcomes if since is None and limit is None
+                   else load_outcomes(conn, outcome_version=outcome_version))
+    expanding = (expanding_unexpectedness(band_source, minimum=MIN_PATTERN_SAMPLE)
+                 if memory_version == MEMORY_METHOD_VERSION_V3 else {})
 
     experiences = []
     for outcome in outcomes:
@@ -393,6 +463,11 @@ def build_all(conn: sqlite3.Connection, *,
                outcome["horizon"])
         band = bands.get((outcome["subject_kind"], outcome["horizon"]))
         unexpected: Optional[bool] = None
+        if memory_version == MEMORY_METHOD_VERSION_V3:
+            # M04 (QB-122, memory-v3 only): as-of expanding band; v1 and
+            # memory-v2 keep the whole-history band below.
+            unexpected = expanding.get(key)
+            band = None
         if band and outcome.get("simple_return") is not None:
             low, high, sample = band
             # Below the sample threshold the cohort cannot say what is
@@ -472,7 +547,7 @@ def save(conn: sqlite3.Connection,
     written = 0
     for experience in experiences:
         table = "trading_experiences"
-        if experience.memory_version == MEMORY_METHOD_VERSION_V2:
+        if experience.memory_version in MEMORY_V2_FAMILY:
             if not v2_ready:
                 _initialize_v2_experience_table(conn)
                 v2_ready = True

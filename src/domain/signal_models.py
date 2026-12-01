@@ -47,6 +47,7 @@ reconstructed is not auditable, and an unauditable signal is not
 usable as evidence for anything.
 """
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -189,7 +190,14 @@ class SignalProvenance:
     dataset_version: Optional[str] = None
     strategy_id: Optional[str] = None
     strategy_version: Optional[str] = None
+    #: The STRATEGY configuration version. Under signal-identity-v1 the
+    #: validator overwrote it with its own config version (QB-105).
     configuration_version: Optional[str] = None
+    #: M04 (QB-105): the VALIDATION configuration version, kept separately.
+    validation_config_version: Optional[str] = None
+    #: M04 (QB-105): which identity rule produced signal_id and the identity
+    #: hash. A signal read back without the column is signal-identity-v1.
+    identity_version: str = "signal-identity-v1"
     #: The cutoff of the information this signal was built from. This
     #: is the anchor for point-in-time correctness: nothing dated after
     #: it may have influenced the signal.
@@ -413,3 +421,62 @@ class SignalStrategyDefinition:
     @property
     def qualified_id(self) -> str:
         return f"{self.strategy_id}:{self.version}"
+
+
+# ======================================================================
+# M04 (WP-4, QB-105): signal identity versions
+# ======================================================================
+#: signal-identity-v1: signal_id from the candidate id (strategy configuration
+#: version) and the identity hash from provenance.configuration_version, which
+#: the validator had overwritten with ITS version -- two different tuples, so
+#: two claims could share an id and the strategy configuration was lost.
+#: signal-identity-v2: ONE tuple (strategy id and version, strategy
+#: configuration version, validation configuration version, instrument,
+#: cutoff) derives both the identity hash and signal_id. Stored v1 signals are
+#: never rewritten and stay readable; a v2 claim already recorded under its v1
+#: identity is recognised as a duplicate (`legacy_identity_hash`).
+SIGNAL_IDENTITY_V1 = "signal-identity-v1"
+SIGNAL_IDENTITY_V2 = "signal-identity-v2"
+
+
+def _cutoff_text(moment: Optional[datetime]) -> str:
+    return moment.isoformat() if moment else "none"
+
+
+def identity_hash_v1(strategy_id: str, strategy_version: str, configuration_version: str,
+                     instrument_id: str, cutoff: Optional[datetime]) -> str:
+    """Byte-identical to data_access.signal_repository.compute_identity_hash (tested)."""
+    raw = f"{strategy_id}|{strategy_version}|{configuration_version}|{instrument_id}|{_cutoff_text(cutoff)}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def identity_hash_v2(strategy_id: str, strategy_version: str, strategy_configuration_version: str,
+                     validation_config_version: str, instrument_id: str,
+                     cutoff: Optional[datetime]) -> str:
+    raw = (f"{SIGNAL_IDENTITY_V2}|{strategy_id}|{strategy_version}|{strategy_configuration_version}"
+           f"|{validation_config_version}|{instrument_id}|{_cutoff_text(cutoff)}")
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def signal_id_for_identity(identity_hash: str) -> str:
+    """signal-identity-v2: the id is derived from the identity hash itself."""
+    return "sig-" + hashlib.sha1(f"{SIGNAL_IDENTITY_V2}|{identity_hash}".encode("utf-8")).hexdigest()[:16]
+
+
+def identity_hash_for(signal: "Signal") -> str:
+    """The identity hash under the signal's own identity version."""
+    p = signal.provenance
+    if getattr(p, "identity_version", SIGNAL_IDENTITY_V1) == SIGNAL_IDENTITY_V2:
+        return identity_hash_v2(p.strategy_id or "", p.strategy_version or "", p.configuration_version or "v1",
+                                p.validation_config_version or "v1", signal.instrument_id,
+                                p.source_information_cutoff)
+    return identity_hash_v1(p.strategy_id or "", p.strategy_version or "", p.configuration_version or "v1",
+                            signal.instrument_id, p.source_information_cutoff)
+
+
+def legacy_identity_hash(signal: "Signal") -> str:
+    """What signal-identity-v1 would have recorded for this claim (validation version as configuration)."""
+    p = signal.provenance
+    return identity_hash_v1(p.strategy_id or "", p.strategy_version or "",
+                            p.validation_config_version or p.configuration_version or "v1",
+                            signal.instrument_id, p.source_information_cutoff)

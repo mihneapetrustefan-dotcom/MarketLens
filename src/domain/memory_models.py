@@ -68,6 +68,16 @@ MEMORY_METHOD_VERSION = "v1"
 #: beside v1 (opt-in: `build_memory.py --memory-version memory-v2`).
 MEMORY_METHOD_VERSION_V2 = "memory-v2"
 
+#: M04 (QB-122): `memory-v2` plus an AS-OF "unexpected" rule -- each outcome is
+#: judged against the outcomes of its cohort available STRICTLY BEFORE it
+#: (expanding band), never against the whole history. A new version beside
+#: memory-v2 (same table, version-keyed rows); opt-in:
+#: `build_memory.py --memory-version memory-v3`. memory-v2 is unchanged.
+MEMORY_METHOD_VERSION_V3 = "memory-v3"
+
+#: The versions whose identity includes the outcome and attribution versions.
+MEMORY_V2_FAMILY = frozenset({MEMORY_METHOD_VERSION_V2, MEMORY_METHOD_VERSION_V3})
+
 #: Bump when the decision-time CONTEXT captured changes shape (§9).
 #: Kept separate from the memory version because context definitions and
 #: aggregation rules change for different reasons and at different
@@ -355,7 +365,7 @@ def experience_id_for(subject_kind: str, subject_id: str, horizon: str,
     versions are part of the key. v1 ids are byte-identical to before.
     """
     parts = [subject_kind, subject_id, horizon, memory_version]
-    if memory_version == MEMORY_METHOD_VERSION_V2:
+    if memory_version in MEMORY_V2_FAMILY:
         parts += [outcome_method_version or "", attribution_method_version or ""]
     digest = hashlib.sha256("|".join(parts).encode())
     return f"exp-{digest.hexdigest()[:24]}"

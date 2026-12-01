@@ -711,3 +711,41 @@ Not changed: `fusion_timeline` (D5), canonical identities, fingerprints and reci
 table. Still `INSERT OR REPLACE` (with revision rows where noted): `risk_decisions`, `risk_violations`,
 `order_intents` (revisions kept, owner question O-M03-2), `trade_outcomes`, and the tables listed in
 `docs/quanonic/missions/M03_writers_and_data_correctness_2026_11_20/STATIC_CHECKS.md`.
+
+## 9. M04 additions and corrections (2026-11-30 / 12-01)
+
+**Status of everything below: implemented and TESTED in disposable copies; committed locally on `quanonic-local-m01-m03` (second local commit, never pushed); NOT deployed.** A workflow change takes effect only after an owner-authorized push.
+
+**New tables and columns** (all additive; NULL on rows written before M04):
+
+| Object | Owner (writer) | Kind | Purpose | Item | Deployed? |
+|---|---|---|---|---|---|
+| `signal_status_transitions` | `src/data_access/signal_repository.py` | append-only | every signal status change, for status-as-of | QB-112 | No |
+| `signal_provenance` | `src/signals/provenance.py` | append-only | lineage of each new signal, same transaction | P2 | No |
+| `event_study_inputs` | `scripts/build_event_studies.py` | provenance | inputs digest of each study (`event-study-inputs-v1`) | QB-078 | No |
+| `trained_models.evaluation_contract_version`, `model_evaluations.evaluation_contract_version` | `scripts/train_models.py` | additive column | NULL = `evaluation-contract-v1` | WP-4 | No |
+| `predictions.model_status`, `predictions.selection_policy` | `src/modeling/inference.py` | additive column | status and policy at prediction time | QB-111 | No |
+| `signals.validation_config_version`, `signals.identity_version` | `src/data_access/signal_repository.py` | additive column | `signal-identity-v2` | QB-105 | No |
+
+**§5 with a "Deployed?" column (QB-208).** "Deployed" means committed AND running on GitHub. The local commits of
+M01–M04 are not pushed, so nothing introduced by them is deployed. The table in §5 is not edited; this one
+supersedes its "Enforced by" reading:
+
+| Record (§5 and the M03 extension) | Enforced by | Introduced | Deployed? |
+|---|---|---|---|
+| Technical debt register append-only | process; prefix-hash checks in mission reports | before M01 | process only (not code) |
+| Protected D20 ledger | `src/research/protected_ledger.py` | before M01 | NOT VERIFIED offline (code on local `main`; GitHub not checked) |
+| Publication ledger | `src/pipeline/db_publication.py` | TD-35 (local) | **No** — not bootstrapped; workflows on GitHub still use the committed flow |
+| Resolved PIT labels immutable | `src/impact/pit_study.py` | 2026-11-13 (local) | **No** (opt-in path, `QUANT_PIT_PATH` not enabled) |
+| Settled outcomes never overwritten | `src/outcomes/pipeline.py` | 2026-11-13 (local) | **No** |
+| Retired models kept | `src/modeling/promotion.py` | before M01 | NOT VERIFIED offline |
+| Signals superseded, never deleted | `src/domain/signal_models.py`, repository | before M01 | NOT VERIFIED offline |
+| Capture universe byte-pinned | `config/capture_universe_v1.json`, `.gitattributes` | before M01 | NOT VERIFIED offline |
+| Every M03 rule (fusion contradictions, review cases, PIT baselines, revisions, fills, governance, `duplicate_of`, raw payloads) | see §8 | M03 (local commit) | **No** |
+| Every M04 rule above | see this section | M04 (local commit) | **No** |
+
+**Corrections** (the earlier text is not edited; details in
+[M04_DOCUMENTATION_CORRECTIONS.md](M04_DOCUMENTATION_CORRECTIONS.md)): §2's "10 such statements" — the code has 9
+executable `ALTER TABLE … ADD COLUMN` sites under `src/data_access/` (7 before M04, 2 added by M04) (QB-213); the
+schema declares 7 executable `REFERENCES` clauses, not 9 (QB-187); the "six unused feature tables" of TD-09 are
+listed with their current writers (QB-251).

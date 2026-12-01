@@ -31,6 +31,7 @@ USAGE:
 import sys
 import os
 import sqlite3
+from typing import Optional
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, REPO_ROOT)
@@ -52,7 +53,7 @@ from sources import RSS_FEEDS
 from source_credibility import SOURCE_TIERS
 
 
-def run_migration(db_path: str) -> dict:
+def run_migration(db_path: Optional[str] = None, *, conn: Optional[sqlite3.Connection] = None) -> dict:
     """
     Execute the migration against the given SQLite database path.
 
@@ -62,7 +63,11 @@ def run_migration(db_path: str) -> dict:
         rows written for each — used both for the CLI printout and by
         the test suite to assert on real outcomes.
     """
-    conn = sqlite3.connect(db_path)
+    # M04 (QB-189): the CLI passes a connection opened through the shared M02
+    # helper; a bare path (tests) keeps the old behaviour.
+    owns = conn is None
+    if owns:
+        conn = sqlite3.connect(db_path)
     initialize_schema(conn)
 
     exchange_repo = ExchangeRepository(conn)
@@ -96,7 +101,9 @@ def run_migration(db_path: str) -> dict:
     for source in news_sources:
         news_source_repo.save(source)
 
-    conn.close()
+    conn.commit()
+    if owns:
+        conn.close()
 
     return {
         "exchanges": len(_CATEGORY_TO_EXCHANGE),
@@ -120,7 +127,15 @@ if __name__ == "__main__":
     db_path = resolve_db_path(args.db_path, apply=True, allow_protected=allow_from_args(args),
                               create=True)
     print(f"Migrating existing registries into canonical tables at: {db_path}")
-    summary = run_migration(db_path)
+    # M04 (QB-189): through the shared helper. Foreign keys stay OFF as before:
+    # the repositories upsert parents with INSERT OR REPLACE (QB-187 is the owner's).
+    from src.data_access.connection import open_pipeline_db
+    migration_conn = open_pipeline_db(db_path, apply=True, allow_protected=allow_from_args(args), create=True,
+                                      foreign_keys=False)
+    try:
+        summary = run_migration(conn=migration_conn)
+    finally:
+        migration_conn.close()
     for key, count in summary.items():
         print(f"  {key}: {count}")
     print("Migration complete. Existing tables (articles, recommendations, portfolio_snapshots) were not touched.")

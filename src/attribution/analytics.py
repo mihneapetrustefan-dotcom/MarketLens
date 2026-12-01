@@ -143,9 +143,35 @@ _ATTR_COLUMNS = (
 )
 
 
+#: M04 (QB-121): readers are pinned to the NEWEST outcome method version by
+#: default; `None` asks explicitly for every outcome version pooled.
+LATEST_OUTCOME_VERSION = "latest"
+
+
+def latest_outcome_version(conn: sqlite3.Connection, method_version: str) -> str:
+    """The newest outcome method version attributed under `method_version` (the dashboard's rule)."""
+    if "outcome_method_version" not in {r[1] for r in conn.execute("PRAGMA table_info(error_attributions)")}:
+        return ""
+    row = conn.execute("""
+        SELECT COALESCE(outcome_method_version, '') FROM error_attributions WHERE method_version = ?
+        ORDER BY attributed_at DESC, outcome_method_version DESC LIMIT 1
+    """, (method_version,)).fetchone()
+    return row[0] if row else ""
+
+
+def outcome_version_filter(conn: sqlite3.Connection, method_version: str,
+                           requested: Optional[str], column: str = "outcome_method_version"):
+    """(SQL clause, params) for one outcome version; ("", ()) when pooling was asked for."""
+    if requested is None:
+        return "", ()
+    value = latest_outcome_version(conn, method_version) if requested == LATEST_OUTCOME_VERSION else requested
+    return f" AND COALESCE({column}, '') = ?", (value,)
+
+
 def load_attributions(conn: sqlite3.Connection, *,
                       method_version: str = ATTRIBUTION_METHOD_VERSION,
-                      observability: str = "observed") -> List[Dict[str, Any]]:
+                      observability: str = "observed",
+                      outcome_method_version: Optional[str] = LATEST_OUTCOME_VERSION) -> List[Dict[str, Any]]:
     """
     Every attribution for a methodology version.
 
@@ -154,10 +180,13 @@ def load_attributions(conn: sqlite3.Connection, *,
     happened (§24) — the caller has to ask for hypotheticals by name.
     """
     initialize_attribution_schema(conn)
+    # M04 (QB-121): pinned to ONE outcome methodology (the newest by default).
+    outcome_clause, outcome_params = outcome_version_filter(conn, method_version, outcome_method_version)
+    params = (method_version, observability) + tuple(outcome_params)
     return [dict(zip(_ATTR_COLUMNS, row)) for row in conn.execute(f"""
         SELECT {', '.join(_ATTR_COLUMNS)} FROM error_attributions
-        WHERE method_version = ? AND observability = ?
-    """, (method_version, observability))]
+        WHERE method_version = ? AND observability = ?{outcome_clause}
+    """, params)]
 
 
 def build_profiles(attributions: Sequence[Dict[str, Any]]) -> List[Profile]:
@@ -284,8 +313,18 @@ def coverage(conn: sqlite3.Connection, *,
     """, (method_version,)))
     total = sum(by_status.values())
     assessable = total - by_status.get("insufficient_evidence", 0)
+    # M04 (QB-121): the subjects behind these numbers, by outcome methodology
+    # and subject kind, so a pooled total is visibly pooled.
+    by_outcome_and_kind = [
+        {"outcome_method_version": row[0], "subject_kind": row[1], "subjects": row[2]}
+        for row in conn.execute("""
+            SELECT COALESCE(outcome_method_version, ''), subject_kind, COUNT(*) FROM error_attributions
+            WHERE method_version = ? AND role = 'primary' AND observability='observed'
+            GROUP BY 1, 2 ORDER BY 1, 2
+        """, (method_version,))]
     return {
         "method_version": method_version,
+        "by_outcome_and_subject_kind": by_outcome_and_kind,
         "subjects": total,
         "assessable": assessable,
         "coverage": (assessable / total) if total else None,

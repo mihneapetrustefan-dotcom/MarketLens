@@ -83,7 +83,9 @@ class TestWorkflowSafety(unittest.TestCase):
                             self.assertIn("--db ", line, (path, line))
                     for script in POSITIONAL:
                         if re.search(rf"python3? scripts/{script}\.py\b", line):
-                            self.assertIn("data/marketlens.db", line, (path, line))
+                            # M04 (A1): the CI working copy is "$ML_DB" (outside data/);
+                            # still named explicitly on every call.
+                            self.assertIn('"$ML_DB"', line, (path, line))
                     if re.search(r"python3? run_daily\.py\b", line):
                         self.assertIn("--db ", line, (path, line))
                     if re.search(r"scripts/db_publication\.py (download|publish|verify-durability|bootstrap)\b",

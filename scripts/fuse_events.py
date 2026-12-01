@@ -168,8 +168,12 @@ def load_reports(conn: sqlite3.Connection, limit: Optional[int]) -> List[EventRe
         params.append(limit)
 
     reports = []
-    for row in conn.execute(sql, params).fetchall():
-        event = repo.get(row["event_id"])
+    ordered = [row["event_id"] for row in conn.execute(sql, params).fetchall()]
+    # M04 (QB-057): one batched hydration instead of five queries per report;
+    # the order (and every child list's order) is unchanged.
+    events = repo.get_many(ordered)
+    for event_id in ordered:
+        event = events.get(event_id)
         if event is None:
             continue
         source_name = event.evidence[0].source_name if event.evidence else None
@@ -180,6 +184,10 @@ def load_reports(conn: sqlite3.Connection, limit: Optional[int]) -> List[EventRe
             # lineage deliberately omitted — see module docstring.
         ))
     return reports
+
+
+class UnmappedCanonicalReference(RuntimeError):
+    """M04 (QB-058): fusion output names a canonical event this run did not produce."""
 
 
 def persist(conn: sqlite3.Connection, engine: FusionEngine,
@@ -221,6 +229,21 @@ def persist(conn: sqlite3.Connection, engine: FusionEngine,
     id_map = {engine_id: assignment.canonical_event_id
               for engine_id, assignment in assignments.items()}
     current_ids = set(id_map.values())
+
+    # M04 (QB-058): FAIL CLOSED before any write. A decision, contradiction or
+    # review case naming an engine id with no persisted canonical row used to
+    # be written with canonical_event_id NULL (`id_map.get`), silently
+    # detaching it. Such a run is refused instead and nothing is written.
+    # (fusion_timeline is frozen by D5 and not part of this check.)
+    unmapped = sorted({str(ref) for ref in
+                       [d.canonical_event_id for d in engine.decisions]
+                       + [c.canonical_event_id for c in engine.contradictions]
+                       + [r.canonical_event_id for r in engine.review_cases]
+                       if ref is not None and ref not in id_map})
+    if unmapped:
+        raise UnmappedCanonicalReference(
+            f"{len(unmapped)} engine canonical id(s) referenced by decisions, contradictions or review "
+            f"cases have no canonical event in this run (e.g. {unmapped[:3]}); nothing was written")
 
     # Prune canonical rows this run superseded. Reports in `events` are
     # never touched.
@@ -311,6 +334,15 @@ def persist(conn: sqlite3.Connection, engine: FusionEngine,
     # canonical id, state, method, candidate count, score (6 dp) or
     # reason -- gets this run's time. INSERT OR REPLACE is unchanged.
     decision_first_seen: Counter = Counter()
+    # M04 (QB-057): the stored decisions are read once, not once per decision.
+    stored_decisions = {}
+    decision_ids = [decision_id_for(d.report_id) for d in engine.decisions]
+    for start in range(0, len(decision_ids), 500):
+        part = decision_ids[start:start + 500]
+        for row in conn.execute(
+                "SELECT decision_id, canonical_event_id, state, score, method, reason, candidate_count, "
+                f"decided_at FROM fusion_decisions WHERE decision_id IN ({','.join('?' * len(part))})", part):
+            stored_decisions[row[0]] = tuple(row[1:])
     for d in engine.decisions:
         decision_id = decision_id_for(d.report_id)
         new = {"canonical_event_id": id_map.get(d.canonical_event_id), "state": d.state.value,
@@ -318,9 +350,7 @@ def persist(conn: sqlite3.Connection, engine: FusionEngine,
                "method": d.method.value if d.method else None,
                "reason": d.reason, "candidate_count": d.candidate_count}
         decided_at = _iso(d.decided_at)
-        stored = conn.execute(
-            "SELECT canonical_event_id, state, score, method, reason, candidate_count, decided_at "
-            "FROM fusion_decisions WHERE decision_id = ?", (decision_id,)).fetchone()
+        stored = stored_decisions.get(decision_id)
         if stored is None:
             decision_first_seen["new"] += 1
         else:

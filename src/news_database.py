@@ -63,8 +63,13 @@ class NewsDatabase:
     # so save/load never drift out of sync on which fields need this.
     _JSON_COLUMNS = ("companies_mentioned", "tickers_mentioned", "sectors", "sentiment", "impact")
 
-    def __init__(self, db_path: str):
+    def __init__(self, db_path: str, conn: Optional[sqlite3.Connection] = None):
         """
+        M04 (QB-189): `conn`, when given, is an already-opened connection
+        (the pipeline entry points open it through the shared M02 helper,
+        `src/data_access/connection.open_pipeline_db`); without it the
+        behaviour is unchanged.
+
         Args:
             db_path: filesystem path to the SQLite database file. Pass
                 ":memory:" for a temporary, in-process database (used
@@ -79,7 +84,7 @@ class NewsDatabase:
         # frames; this avoids sqlite3's default same-thread restriction
         # without needing a connection pool for what is, in practice,
         # single-threaded notebook usage.
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn = conn if conn is not None else sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row  # fetch rows as dict-like objects, not bare tuples
         self._initialize_schema()
 

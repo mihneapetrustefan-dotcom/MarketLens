@@ -163,7 +163,8 @@ def _parse(value: Optional[str]) -> Optional[datetime]:
 def load_model(conn: sqlite3.Connection,
                trained_model_id: Optional[str] = None,
                label_name: Optional[str] = None,
-               policy: SelectionPolicy = SelectionPolicy.ACTIVE_ONLY
+               policy: SelectionPolicy = SelectionPolicy.ACTIVE_ONLY,
+               label_version: Optional[str] = None
                ) -> Tuple[TrainedModel, ModelEligibility]:
     """
     Rebuild a `TrainedModel` from the database — if it is allowed to
@@ -185,7 +186,7 @@ def load_model(conn: sqlite3.Connection,
     """
     verdict = model_selection.select(
         conn, label_name=label_name, policy=policy,
-        trained_model_id=trained_model_id)
+        trained_model_id=trained_model_id, label_version=label_version)
 
     row = conn.execute("""
         SELECT trained_model_id, model_id, model_qualified_id, name, task,
@@ -391,7 +392,8 @@ def score(conn: sqlite3.Connection,
           now: Optional[datetime] = None,
           rescore: bool = False,
           engine: Optional[ModelingEngine] = None,
-          policy: SelectionPolicy = SelectionPolicy.ACTIVE_ONLY
+          policy: SelectionPolicy = SelectionPolicy.ACTIVE_ONLY,
+          label_version: Optional[str] = None
           ) -> Tuple[List[Any], ScoringReport]:
     """
     Apply a trained model to everything it has not scored yet.
@@ -405,7 +407,7 @@ def score(conn: sqlite3.Connection,
     `is_experimental=True` so the fact travels with the output instead
     of being lost at the call site.
     """
-    model, verdict = load_model(conn, trained_model_id, label_name, policy)
+    model, verdict = load_model(conn, trained_model_id, label_name, policy, label_version)
     report = ScoringReport(
         model_qualified_id=model.specification.qualified_id,
         trained_model_id=model.trained_model_id,
@@ -437,6 +439,12 @@ def score(conn: sqlite3.Connection,
 
     engine = engine or ModelingEngine()
     predictions = engine.predict(model, X, observation_ids, cutoffs)
+    # M04 (QB-111): every prediction records the model's status and the
+    # selection policy AT PREDICTION TIME, so an EXPERIMENTAL score stays
+    # recognisable after the model is later promoted or retired.
+    for prediction in predictions:
+        prediction.model_status = verdict.status.value
+        prediction.selection_policy = policy.value
     report.scored = len(predictions)
     report.abstained = sum(1 for p in predictions if p.is_abstention)
     return predictions, report
@@ -471,6 +479,7 @@ def save_predictions(conn: sqlite3.Connection,
     # prediction per pair (src/outcomes/pipeline.py).
     columns = {row[1] for row in conn.execute("PRAGMA table_info(predictions)")}
     supersede = {"superseded_by", "superseded_at"} <= columns
+    status_columns = {"model_status", "selection_policy"} <= columns
     for p in predictions:
         if supersede and p.trained_model_id and p.observation_id:
             conn.execute("""
@@ -503,5 +512,11 @@ def save_predictions(conn: sqlite3.Connection,
             p.predicted_at.isoformat() if p.predicted_at else None,
             int(p.is_abstention), p.abstention_reason,
         ))
+        if status_columns and (getattr(p, "model_status", None) or getattr(p, "selection_policy", None)):
+            # M04 (QB-111): additive columns, set once on the row just written.
+            conn.execute("UPDATE predictions SET model_status = ?, selection_policy = ? "
+                         "WHERE prediction_id = ? AND model_status IS NULL AND selection_policy IS NULL",
+                         (getattr(p, "model_status", None), getattr(p, "selection_policy", None),
+                          p.prediction_id))
     conn.commit()
     return len(predictions)

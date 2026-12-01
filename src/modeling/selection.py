@@ -338,19 +338,33 @@ def eligibility(conn: sqlite3.Connection,
 
 
 def candidates(conn: sqlite3.Connection,
-               label_name: Optional[str] = None) -> List[ModelEligibility]:
-    """Every trained model for a label, newest first, each judged."""
+               label_name: Optional[str] = None,
+               label_version: Optional[str] = None) -> List[ModelEligibility]:
+    """
+    Every trained model for a label, newest first, each judged.
+
+    M04 (QB-095): `label_version` narrows the pool to one label DEFINITION
+    (a NULL stored version reads as "v1"), so a newer point-in-time model can
+    never be picked to score the legacy label, or the reverse.
+    """
+    clauses, params = [], []
+    if label_name:
+        clauses.append("label_name = ?")
+        params.append(label_name)
+    if label_version:
+        clauses.append("COALESCE(label_version, 'v1') = ?")
+        params.append(label_version)
     sql = ("SELECT trained_model_id FROM trained_models"
-           + (" WHERE label_name = ?" if label_name else "")
+           + (" WHERE " + " AND ".join(clauses) if clauses else "")
            + " ORDER BY trained_at DESC")
-    params = (label_name,) if label_name else ()
     return [eligibility(conn, row[0]) for row in conn.execute(sql, params)]
 
 
 def select(conn: sqlite3.Connection,
            label_name: Optional[str] = None,
            policy: SelectionPolicy = SelectionPolicy.ACTIVE_ONLY,
-           trained_model_id: Optional[str] = None) -> ModelEligibility:
+           trained_model_id: Optional[str] = None,
+           label_version: Optional[str] = None) -> ModelEligibility:
     """
     Choose the model that may score observations.
 
@@ -373,7 +387,7 @@ def select(conn: sqlite3.Connection,
         # database by hand, which is worse.
         return pinned
 
-    pool = candidates(conn, label_name)
+    pool = candidates(conn, label_name, label_version)
     if not pool:
         raise NoValidatedModel(
             "No trained model exists"

@@ -154,6 +154,38 @@ def _parse_time(value: Any, what: str) -> datetime:
     return parsed
 
 
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def workflow_identity(env) -> str:
+    """
+    M04 (QB-203): the `workflow` a ledger entry records. It used to be the
+    display name alone (GITHUB_WORKFLOW), which two files share (daily.yml and
+    archive_articles.yml; monthly_backfill.yml and migrate_phase1.yml), and no
+    code version was recorded. When the runner provides them, the file and ref
+    (GITHUB_WORKFLOW_REF, without the owner/repository prefix) and the commit
+    (GITHUB_SHA) are appended:
+
+        MarketLens Daily Pipeline (.github/workflows/daily.yml@refs/heads/main, code <40-hex sha>)
+
+    The ledger SCHEMA and field set are unchanged (the value is still one
+    non-empty string), so every existing entry and every reader stays valid;
+    without the variables the value is exactly the old display name.
+    """
+    name = (env.get("GITHUB_WORKFLOW") or "").strip()
+    if not name:
+        return ""
+    parts = []
+    ref = (env.get("GITHUB_WORKFLOW_REF") or "").strip()
+    at = ref.find(".github/workflows/")
+    if at >= 0:
+        parts.append(ref[at:])
+    sha = (env.get("GITHUB_SHA") or "").strip()
+    if HEX40.match(sha):
+        parts.append(f"code {sha}")
+    return f"{name} ({', '.join(parts)})" if parts else name
+
+
 @dataclass(frozen=True)
 class Identity:
     workflow: str
@@ -161,7 +193,7 @@ class Identity:
 
     @staticmethod
     def from_env(workflow: Optional[str] = None, workflow_run: Optional[str] = None) -> "Identity":
-        wf = workflow or os.environ.get("GITHUB_WORKFLOW", "")
+        wf = workflow or workflow_identity(os.environ)
         run = workflow_run or (f"{os.environ['GITHUB_RUN_ID']}.{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"
                                if os.environ.get("GITHUB_RUN_ID") else "")
         if not wf or not run:

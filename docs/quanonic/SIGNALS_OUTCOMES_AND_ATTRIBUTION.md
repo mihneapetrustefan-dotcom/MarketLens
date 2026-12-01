@@ -161,3 +161,41 @@ outcomes into `signal_outcomes` (PK `(signal_id, horizon)`) and `signal_evaluati
   still use `INSERT OR REPLACE` (owner question O-M03-2).
 * **Data-health report.** `scripts/data_health_report.py` shows the PENDING outcome backlog by method version and
   UNKNOWN attributions on non-settled outcomes (OPERATIONS_AND_RUNBOOKS R13).
+
+## 7. M04 changes (2026-11-30 / 12-01)
+
+**Status of everything below: implemented and TESTED in disposable copies; committed locally on `quanonic-local-m01-m03` (second local commit, never pushed); NOT deployed.** A workflow change takes effect only after an owner-authorized push.
+
+* **QB-105 — `signal-identity-v2` (default for new signals).** One tuple (strategy id and version, strategy
+  configuration version, validation configuration version, instrument, cutoff) derives both the identity hash and
+  `signal_id`. The validator no longer overwrites `configuration_version`; it records
+  `validation_config_version` (new column), and `identity_version` is stored. A claim already recorded under v1 is
+  recognised as a duplicate (no population change). A different configuration's claim for a cutoff that already
+  has a live signal is RECORDED but never active (`configuration_variants`), so a configuration change never puts
+  two live views side by side; such a signal (and one that is out of date on arrival) is saved SUPERSEDED from the
+  start, so its log and provenance never show it active. The guard "a stored signal id is never overwritten by a
+  different claim" is unchanged. **Population effect (owner-triggered):** after an owner bumps a strategy or
+  validation configuration version, regeneration records a variant for every already-signalled cutoff (never
+  active); outcome measurement, attribution and memory read signals of every status, so those variants enter them.
+* **QB-112.** `signal_status_transitions` (append-only) logs every status change; `signals_as_of(moment)` returns the
+  status the signal HAD at that moment (`known_at_moment=True` also excludes signals created after it). Signals
+  saved before M04 have no log and keep their stored status.
+* **QB-113.** A prediction from an unknown model (no label) or without a specification is excluded and counted
+  (`unknown_horizon`, `unknown_specification`) instead of passing through.
+* **QB-121.** The attribution page and the `analytics`/`api` readers are pinned to ONE outcome method version by
+  default (the newest, stated on the page; `outcome_method_version=None` pools explicitly) and report subject kinds
+  separately. Changing the attribution identity key to include the outcome
+  version is DEFERRED (non-additive primary-key change).
+* **QB-122 — new opt-in version `memory-v3`.** `memory-v2` plus an as-of "unexpected" rule: each outcome is judged
+  against the outcomes available STRICTLY BEFORE it (expanding band, 10th–90th percentile); an incremental build
+  classifies exactly like a full one. `build_memory.py --memory-version memory-v3`; rows sit beside `memory-v2`
+  in `trading_experiences_v2` (version-keyed). `v1` and `memory-v2` are unchanged.
+* **P2 — signal provenance.** `signal_provenance` (append-only) is written in the SAME transaction as each new
+  signal: one signal-level row and one row per contributing prediction (model, label definition, evaluation
+  contract, model status and selection policy at prediction time). `scripts/explain_signal.py --db <copy> --explain
+  <signal_id> [--json]` (READ-ONLY) prints it; a signal from before M04 reads "provenance not recorded (pre-M04)".
+* **P1 — version comparison.** `scripts/version_comparison_report.py --db <copy> --out <dir>` (in-memory copy) and
+  the manual workflow `version_comparison.yml` compare outcome v1/v2, attribution v1/v2, memory v1/v2/v3,
+  corroboration v1/v2, labels v1/pit-session-v1 (d1, d5), feature inputs v1/v2, signal identity, evaluation
+  contract, window counting and the memory "unexpected" rule. Nothing is promoted.
+* **Unchanged (owner decisions):** the scheduled attribution stays `v1` (QB-120); Outcome v2 is not promoted.

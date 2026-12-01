@@ -115,3 +115,20 @@ and document; the owner decides and executes.
 | Bad publication under the committed `--clobber` flow | The previous asset is overwritten; recovery relies on preserved copies (e.g. the run #19 backup on the source machine) — TD-21. |
 | Adoption failure (workflows fail closed with `ledger_missing`) | Expected if merged before bootstrap; follow B-3, do not weaken the gate. |
 | Code regression | Revert by an owner-approved commit; never by rewriting history. |
+
+## 10. M04: what an owner-authorized push would change (2026-11-30 / 12-01)
+
+**Status of everything below: implemented and TESTED in disposable copies; committed locally on `quanonic-local-m01-m03` (second local commit, never pushed); NOT deployed.** A workflow change takes effect only after an owner-authorized push.
+
+* **Workflows.** Everything in [DATA_FLOW_AND_PIPELINE_ARCHITECTURE.md §8](DATA_FLOW_AND_PIPELINE_ARCHITECTURE.md):
+  stage gating, the verdict, the dashboard commit, failure e-mails (existing SMTP secrets), two report-only
+  steps, timeouts, permissions, requirements, the A1 working copy and the new manual `version_comparison.yml`.
+  `on:`, schedules and `concurrency` groups are unchanged (OG-3 territory).
+* **Action pinning (QB-010).** DEFERRED (needs network; OG-3): no commit SHA can be established offline, none is
+  invented. `actions/upload-artifact@v4` is newly used, tag-pinned like the others.
+* **Publication ledger (QB-203).** New entries record `workflow` as `<display name> (<.github/workflows/file>@<ref>,
+  code <40-hex sha>)` when the runner provides them; the schema and field set are unchanged, so every existing
+  entry and reader stays valid.
+* **Release check additions.** Before the push: the owner confirms the SMTP secrets exist (alerts log "not
+  configured" otherwise) and reads the first runs' summaries (skips by dependency, data-health and monitoring
+  reports). Rollback is an owner-approved revert commit.

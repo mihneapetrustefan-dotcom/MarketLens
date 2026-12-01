@@ -183,7 +183,13 @@ def main(argv=None) -> int:
 
     # --- 3. Persist, then load the FULL accumulated history ---
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    db = NewsDatabase(db_path)
+    # M04 (QB-189): opened through the shared M02 helper (guard re-checked,
+    # busy_timeout set). Foreign-key enforcement stays OFF here exactly as
+    # before: the registry and news writers use INSERT OR REPLACE on parent
+    # rows, and turning it on is the owner's decision (QB-187).
+    from src.data_access.connection import open_pipeline_db
+    db = NewsDatabase(db_path, conn=open_pipeline_db(db_path, apply=True, allow_protected=allow_from_args(args),
+                                                     create=True, foreign_keys=False))
     newly_stored = db.save_articles(processed)
     # M03 (WP-3, QB-026): every source's fetch outcome of this run (ok /
     # empty / error, attempts) is recorded, so "no news" and "source down"
@@ -384,7 +390,8 @@ def main(argv=None) -> int:
     # readers, and this keeps the dashboard's phase 3-10 queries (event
     # fusion, impact, research, models, signals, full recommendation
     # history) decoupled from NewsDatabase's own connection lifecycle.
-    dashboard_conn = sqlite3.connect(db_path)
+    dashboard_conn = open_pipeline_db(db_path, apply=True, allow_protected=allow_from_args(args),
+                                      foreign_keys=False)      # M04 (QB-189)
     dashboard = DashboardGenerator()
     report_html = dashboard.generate_report(
         conn=dashboard_conn,

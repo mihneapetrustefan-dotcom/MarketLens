@@ -209,6 +209,8 @@ class ScanReport:
     missing_entity_links: List[str] = field(default_factory=list)
     conflicts: List[Dict[str, str]] = field(default_factory=list)
     returned: int = 0
+    #: M04 (QB-256): archived-only rows left out by --since / --limit.
+    archive_bounded_out: int = 0
 
     @property
     def usable(self) -> int:
@@ -294,13 +296,17 @@ def load_articles_with_entities(conn: sqlite3.Connection,
 
     rows = conn.execute(sql, params).fetchall()
 
+    # M04 (QB-036): ONE batched lookup instead of one query per article. The
+    # order is stated (entity_id ascending): it is the order the per-article
+    # query returned through the (article_id, entity_type, entity_id) primary
+    # key, and the order the archive path already used. The first id becomes
+    # the PRIMARY participant, so the order is part of the research meaning
+    # (tests/safety/test_m04_orchestration.py checks the equivalence).
+    entities_by_article = _entity_ids_for(conn, [row[0] for row in rows])
+
     out = []
     for article_id, title, summary, source, published_at, collected_at in rows:
-        entity_rows = conn.execute(
-            "SELECT entity_id FROM article_entities WHERE article_id = ? AND entity_type = 'company'",
-            (article_id,),
-        ).fetchall()
-        entity_ids = [r[0] for r in entity_rows]
+        entity_ids = entities_by_article.get(article_id, [])
         if not entity_ids:
             continue
         out.append({
@@ -407,6 +413,28 @@ def load_articles_from_sources(
     # Entity links, for the archived candidates only, from the
     # authoritative table. The active rows already carry theirs.
     archived_only = [a for a in sorted(archived_raw) if a not in by_id]
+
+    # M04 (QB-256): --since and --limit bound the ARCHIVED rows exactly as
+    # they bound the active query (they used to bound only the active one, so
+    # a bounded run resolved and extracted every archived article). `since`
+    # is the same text comparison SQLite applies to `published_at`; a record
+    # without a published_at cannot be shown to be after it and is left out.
+    # `limit` caps the TOTAL returned, newest first, like `ORDER BY
+    # published_at DESC LIMIT n`. The archive files are still streamed (their
+    # names do not establish publication dates); out-of-bound rows are counted.
+    if since or limit:
+        candidates = archived_only
+        if since:
+            candidates = [a for a in candidates
+                          if isinstance(archived_raw[a].get("published_at"), str)
+                          and archived_raw[a]["published_at"] >= since]
+        if limit:
+            remaining = max(0, limit - len(active))
+            newest = sorted(candidates, key=lambda a: (archived_raw[a].get("published_at") or "", a),
+                            reverse=True)[:remaining]
+            candidates = sorted(newest)
+        report.archive_bounded_out = len(archived_only) - len(candidates)
+        archived_only = candidates
     entity_ids = _entity_ids_for(conn, archived_only)
 
     merged: List[Dict] = list(active)

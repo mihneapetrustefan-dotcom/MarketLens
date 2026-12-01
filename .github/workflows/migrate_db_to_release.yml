@@ -31,6 +31,7 @@ permissions:
 jobs:
   migrate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15   # M04 (QB-010)
     steps:
       - name: Refuse (retired by TD-35 scope B)
         run: |

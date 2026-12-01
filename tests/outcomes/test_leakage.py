@@ -363,7 +363,10 @@ class TestThePipelineStaysLastInTheChain(unittest.TestCase):
             if "outcome_measurements" in body or "outcome_aggregates" in body:
                 # M03: the read-only data-health report feeds no stage; it must
                 # open its database read-only with query_only, or it is an offender.
-                if name == "data_health_report.py" and "open_pipeline_db(args.db, apply=False" in body \
+                # M04: the read-only version-comparison report (P1) is held to
+                # exactly the same criterion.
+                if name in ("data_health_report.py", "version_comparison_report.py") \
+                        and "open_pipeline_db(args.db, apply=False" in body \
                         and "PRAGMA query_only = ON" in body and "apply=True" not in body:
                     continue
                 offenders.append(name)

@@ -72,6 +72,10 @@ class TestPurge(unittest.TestCase):
         self.assertEqual(purge_label_overlap([0, 1], [], [T0, T0], [None, None]), ([0, 1], 0))
 
     def test_label_end_times_reads_measured_at(self):
+        # M04 (QB-088, evaluation-contract-v2): measured_at is the START of the
+        # label's end session; the label is knowable no earlier than the
+        # legacy allowance after it (no observation row here, so no
+        # instrument and no close-publication bound).
         conn = sqlite3.connect(":memory:")
         initialize_research_schema(conn)
         conn.execute("INSERT INTO research_labels (observation_id, name, value_json, measured_at) "
@@ -79,7 +83,7 @@ class TestPurge(unittest.TestCase):
         conn.execute("INSERT INTO research_labels (observation_id, name, value_json, measured_at) "
                      "VALUES ('o2','d5.abnormal_return','0.02',NULL)")
         ends = label_end_times(conn, "d5.abnormal_return", ["o1", "o2", "o3"])
-        self.assertEqual(ends, {"o1": datetime(2026, 3, 10, 20, 0, tzinfo=timezone.utc), "o2": None})
+        self.assertEqual(ends, {"o1": datetime(2026, 3, 11, 20, 0, tzinfo=timezone.utc), "o2": None})
         conn.close()
 
     def test_the_training_script_applies_the_purge_after_the_split(self):

@@ -138,6 +138,61 @@ def initialize_signal_schema(conn: sqlite3.Connection) -> None:
         )
     """)
 
+    # M04 (QB-105): additive columns (NULL on rows written before M04).
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(signals)")}
+    for column in ("validation_config_version", "identity_version"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE signals ADD COLUMN {column} TEXT")
+    # M04 (QB-112): append-only lifecycle log, so a past moment's status can
+    # be answered (signals_as_of) instead of today's.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS signal_status_transitions (
+            signal_id    TEXT NOT NULL,
+            sequence     INTEGER NOT NULL,
+            from_status  TEXT,
+            to_status    TEXT NOT NULL,
+            at           TEXT NOT NULL,
+            reason       TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (signal_id, sequence)
+        )
+    """)
+    # M04 (Phase 4, P2): append-only lineage of each signal, written in the
+    # same transaction as the signal (src/signals/provenance.py). One
+    # signal-level row (prediction_id = '') and one per contributing
+    # prediction. Never updated or deleted.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS signal_provenance (
+            signal_id                    TEXT NOT NULL,
+            prediction_id                TEXT NOT NULL DEFAULT '',
+            recorded_at                  TEXT NOT NULL,
+            provenance_version           TEXT NOT NULL,
+            instrument_id                TEXT,
+            direction                    TEXT,
+            status_at_creation           TEXT,
+            strategy_id                  TEXT,
+            strategy_version             TEXT,
+            configuration_version        TEXT,
+            validation_config_version    TEXT,
+            identity_version             TEXT,
+            information_cutoff           TEXT,
+            trained_model_id             TEXT,
+            model_qualified_id           TEXT,
+            predicted_value              REAL,
+            observation_id               TEXT,
+            prediction_cutoff            TEXT,
+            feature_set_version          TEXT,
+            predicted_at                 TEXT,
+            model_status_at_prediction   TEXT,
+            selection_policy             TEXT,
+            model_family                 TEXT,
+            label_name                   TEXT,
+            label_version                TEXT,
+            train_start                  TEXT,
+            train_end                    TEXT,
+            evaluation_contract_version  TEXT,
+            PRIMARY KEY (signal_id, prediction_id)
+        )
+    """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signals_instrument ON signals(instrument_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signals_status ON signals(status)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_signals_identity ON signals(signal_identity_hash)")

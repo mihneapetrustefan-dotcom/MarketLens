@@ -121,4 +121,18 @@ def initialize_impact_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_volume_window ON event_study_volume(window_name)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_volatility_window ON event_study_volatility(window_name)")
 
+    # M04 (QB-078): the inputs each stored study was computed from, as one
+    # digest (`event-study-inputs-v1`, scripts/build_event_studies.py). An
+    # incremental build skips a study whose inputs are unchanged; additive,
+    # never read by any research stage.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS event_study_inputs (
+            study_id       TEXT PRIMARY KEY,
+            inputs_digest  TEXT NOT NULL,
+            recipe         TEXT NOT NULL,
+            code_version   TEXT NOT NULL DEFAULT '',
+            recorded_at    TEXT NOT NULL
+        )
+    """)
+
     conn.commit()

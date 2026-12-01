@@ -296,8 +296,12 @@ class TestValidator(unittest.TestCase):
         candidate = self._candidate([
             FakePrediction("pr-1", "tm-1", "m1:v1", 0.03, 0.7),
             FakePrediction("pr-2", "tm-2", "m2:v1", 0.02, 0.6)])
+        strategy_configuration = candidate.provenance.configuration_version
         signal = validator.validate(candidate, now=NOW)
-        self.assertEqual(signal.provenance.configuration_version, "v7")
+        # M04 (QB-105, signal-identity-v2): recorded in its own field; the
+        # strategy configuration version is no longer overwritten.
+        self.assertEqual(signal.provenance.validation_config_version, "v7")
+        self.assertEqual(signal.provenance.configuration_version, strategy_configuration)
 
     def test_signal_id_is_deterministic(self):
         candidate = self._candidate([FakePrediction("pr-1", "tm-1", "m1:v1", 0.03, 0.7)])

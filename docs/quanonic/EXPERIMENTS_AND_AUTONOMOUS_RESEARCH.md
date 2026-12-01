@@ -114,3 +114,25 @@ handoffs (`research_snapshot.py`), corpus versioning and recovery lineage (`corp
   label bias.
 * None of this subsystem was re-audited in the November 2026 transformations (listed as "not
   audited": attribution, memory, experiments, autonomous research, challengers). [REPORTED: 2026-11-12 report]
+
+## 8. M04 changes (2026-11-30 / 12-01)
+
+**Status of everything below: implemented and TESTED in disposable copies; committed locally on `quanonic-local-m01-m03` (second local commit, never pushed); NOT deployed.** A workflow change takes effect only after an owner-authorized push.
+
+* **QB-126 / QB-127 — code version.** `src/research/code_version.py` records `<sha>`, `<sha>+dirty.<12 hex>` (a
+  digest of `git diff HEAD` over CODE only: `src/`, `scripts/`, the root `*.py`, `requirements.txt`; data, docs and
+  the protected locations are excluded) or `""` (no git). Experiments, challengers, autoresearch candidates and promotions use
+  it. A run records the code that EXECUTED it, and the experiment and challenger caches are keyed on it: a
+  changed evaluator is never served from cache. A dirty tree whose diff could not be read never reuses anything.
+* **QB-129.** A challenger is refused when its test window starts on or before the end of the window its
+  originating experiment was selected on (from the autoresearch usage log); when that window was never recorded,
+  the result carries the limitation instead.
+* **QB-130.** Window reuse is counted by OVERLAP (`window-overlap-v1`, default); `exact-key-v1` (before M04)
+  stays selectable with `method=`.
+* **QB-131.** A period with a missing bound is refused when any protected window is declared (it used to pass).
+  Mirroring the D20 window itself is DEFERRED: its dates live only in the protected ledger.
+* **QB-132.** `model_status` and `quality` are classed as LATER STATE (refused like outcome fields); an
+  unclassified field is now refused instead of allowed.
+* **QB-253.** `scripts/audit_duplicate_comparisons.py --db <copy> [--out <dir>]` (READ-ONLY) groups experiments by
+  exactly the integrity check's `comparison_fingerprint` and classifies each group (different wording / results
+  differ / not all run). Running it on the real database is the owner's (OWNER DECISION).

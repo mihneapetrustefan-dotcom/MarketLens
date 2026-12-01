@@ -15,6 +15,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 60   # M04 (QB-010)
     env:
       # M02 (QB-202): every protected path (the databases, data/capture/,
       # research/protected_tests/, docs/recovery/) raises if anything resolves it.
@@ -44,5 +45,6 @@ jobs:
       # `scripts`, umbrind directorul scripts/ real din rădăcină.
       - name: Run full test suite
         run: PYTHONPATH=src python -m unittest discover -s tests -t . -v
+
       - name: Check company registry for collisions
         run: PYTHONPATH=src python src/check_registry_collisions.py

@@ -164,7 +164,9 @@ def current_predictions(predictions: List[Any],
     (kept, counts) with counts of what was left out and why.
     """
     models = models or {}
-    counts = {"superseded_refit": 0, "other_horizon": 0}
+    # M04 (QB-113): an unknown horizon or specification is EXCLUDED with a
+    # named, counted reason (it used to pass through: fail open).
+    counts = {"superseded_refit": 0, "other_horizon": 0, "unknown_horizon": 0, "unknown_specification": 0}
     wanted = f"d{int(horizon_days)}." if horizon_days else None
     newest: Dict[str, Any] = {}
     kept: List[Any] = []
@@ -176,12 +178,15 @@ def current_predictions(predictions: List[Any],
 
     for prediction in predictions:
         label = (models.get(prediction.trained_model_id, {}).get("label_name") or "")
-        if wanted and label and not label.startswith(wanted):
+        if wanted and not label:
+            counts["unknown_horizon"] += 1      # the model (or its label) is unknown
+            continue
+        if wanted and not label.startswith(wanted):
             counts["other_horizon"] += 1
             continue
         key = prediction.model_qualified_id
         if not key:
-            kept.append(prediction)             # cannot be shown to duplicate anything
+            counts["unknown_specification"] += 1
             continue
         if key not in newest:
             newest[key] = prediction

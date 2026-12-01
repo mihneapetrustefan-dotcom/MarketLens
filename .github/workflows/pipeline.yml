@@ -48,6 +48,18 @@ name: Research Pipeline (all stages, automatic)
 #
 # Rezumatul de la final spune exact ce a reusit si ce nu, ca o rulare
 # partiala sa nu arate verde.
+#
+# M04 (WP-5, not deployed until an owner-authorized push):
+#   * QB-001 a stage whose input stage FAILED is skipped, and the summary says
+#     "skipped (dependency ...)": 3<-2, 6<-5, 7<-6, 9<-7, 10<-9, 11<-10 (8<-7
+#     already), and the opt-in 6b<-6, 11b<-10;
+#   * QB-002 the opt-in stages 6b/8b/11b count in the verdict;
+#   * QB-003 the dashboard commit has an id, no `|| true`, and is reported;
+#   * QB-015 a failed run sends one e-mail (no data, no secret in it);
+#   * QB-188/QB-187 + QB-097 two READ-ONLY reports (data health, model
+#     monitoring), report-only: they never fail the run or gate publication;
+#   * A1 the CI working copy lives in $RUNNER_TEMP/marketlens-ci/ (`$ML_DB`),
+#     never under data/, so no step needs --allow-protected-db.
 
 on:
   schedule:
@@ -116,6 +128,22 @@ jobs:
           echo "Cache preturi : $PRICES"
           echo "Reantrenare   : $TRAIN"
 
+      # M04 (QB-010): Python is set up BEFORE the first python3 call, so the
+      # download runs on the pinned 3.12, not on the runner image's python3.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # M04 (A1, owner decision): the working copy lives OUTSIDE data/, in
+      # $RUNNER_TEMP/marketlens-ci/, so the M02 guard has nothing to waive and
+      # no step passes --allow-protected-db. One variable for the whole job
+      # (`runner.temp` is not available in job-level env, hence GITHUB_ENV).
+      - name: Prepare the CI working copy path (A1)
+        run: |
+          mkdir -p "$RUNNER_TEMP/marketlens-ci"
+          echo "ML_DB=$RUNNER_TEMP/marketlens-ci/marketlens_ci.db" >> "$GITHUB_ENV"
+
       - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -124,12 +152,7 @@ jobs:
         # chain is validated and the downloaded file must match its SHA-256.
         # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
         # there is no fallback to the legacy mutable db-latest/marketlens.db.
-        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Install dependencies
         run: pip install -r requirements.txt
@@ -140,24 +163,26 @@ jobs:
         # database is then provably the published asset. Marks the latest
         # populate run durable only if it verifies (never on upload alone),
         # and queues ledger events that `publish` records with the publication.
-        run: python scripts/db_publication.py verify-durability --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
+        run: python scripts/db_publication.py verify-durability --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       # ---------------- the chain, in dependency order ----------------
 
       - name: '1/16 Backfill article entities'
         id: s01
         continue-on-error: true
-        run: python scripts/backfill_article_entities.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/backfill_article_entities.py --apply --db "$ML_DB"
 
       - name: '2/16 Populate events'
         id: s02
         continue-on-error: true
-        run: python scripts/populate_events.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/populate_events.py --apply --db "$ML_DB" --archive-dir data/archives
 
       - name: '3/16 Fuse events'
         id: s03
         continue-on-error: true
-        run: python scripts/fuse_events.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/fuse_events.py --apply --db "$ML_DB"
+        # M04 (QB-001): skipped when its input stage did not succeed.
+        if: steps.s02.outcome == 'success'
 
       - name: '4/16 Cache price candles'
         id: s04
@@ -175,17 +200,23 @@ jobs:
         # companie, nu doar pe cele studiate. Costa ~13 minute in plus
         # si sare peste lumanarile pe minut pentru ele, care nu se
         # afiseaza nicaieri.
-        run: python scripts/cache_price_candles.py --include-unstudied --db data/marketlens.db --allow-protected-db
+        run: python scripts/cache_price_candles.py --include-unstudied --db "$ML_DB"
 
+      # M04 (QB-078): --incremental skips a study whose inputs digest is
+      # unchanged (identical result, first computed_at kept); it never skips
+      # when the code version is unknown. build_event_studies.yml (manual)
+      # still rebuilds everything.
       - name: '5/16 Build event studies'
         id: s05
         continue-on-error: true
-        run: python scripts/build_event_studies.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/build_event_studies.py --apply --incremental --db "$ML_DB"
 
       - name: '6/16 Build research observations'
         id: s06
         continue-on-error: true
-        run: python scripts/build_research_observations.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/build_research_observations.py --apply --db "$ML_DB"
+        # M04 (QB-001): skipped when its input stage did not succeed.
+        if: steps.s05.outcome == 'success'
 
       # POINT-IN-TIME PATH -- OPT-IN AND ADDITIVE (2026-11-13).
       #
@@ -202,14 +233,17 @@ jobs:
       # Until an owner sets it, this workflow behaves exactly as before.
       - name: '6b/16 Build point-in-time labels (opt-in)'
         id: s06b
-        if: vars.QUANT_PIT_PATH == 'enabled'
+        # M04 (QB-001): also requires this run's observations (stage 6).
+        if: vars.QUANT_PIT_PATH == 'enabled' && steps.s06.outcome == 'success'
         continue-on-error: true
-        run: python scripts/build_pit_labels.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/build_pit_labels.py --apply --db "$ML_DB"
 
       - name: '7/16 Compute features'
         id: s07
         continue-on-error: true
-        run: python scripts/compute_features.py --apply --db data/marketlens.db --allow-protected-db --archive-dir data/archives
+        run: python scripts/compute_features.py --apply --db "$ML_DB" --archive-dir data/archives
+        # M04 (QB-001): skipped when its input stage did not succeed.
+        if: steps.s06.outcome == 'success'
 
       - name: '8/16 Train models'
         id: s08
@@ -218,7 +252,7 @@ jobs:
         # model keeps scoring). The summary shows this stage as skipped.
         if: steps.plan.outputs.train == 'true' && steps.s07.outcome == 'success'
         continue-on-error: true
-        run: python scripts/train_models.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/train_models.py --apply --db "$ML_DB"
 
       # Opt-in (see 6b). Trains the SAME specification on the point-in-time
       # labels with the point-in-time feature policy, after the legacy model,
@@ -229,7 +263,7 @@ jobs:
         id: s08b
         if: vars.QUANT_PIT_PATH == 'enabled' && steps.plan.outputs.train == 'true' && steps.s07.outcome == 'success' && steps.s06b.outcome == 'success'
         continue-on-error: true
-        run: python scripts/train_models.py --apply --label-version pit-session-v1 --db data/marketlens.db --allow-protected-db
+        run: python scripts/train_models.py --apply --label-version pit-session-v1 --db "$ML_DB"
 
       # --experimental is deliberate and belongs HERE, in the open,
       # rather than as a default inside the code.
@@ -247,12 +281,16 @@ jobs:
       - name: '9/16 Predict (score current observations, EXPERIMENTAL)'
         id: s09
         continue-on-error: true
-        run: python scripts/predict.py --apply --experimental --db data/marketlens.db --allow-protected-db
+        run: python scripts/predict.py --apply --experimental --db "$ML_DB"
+        # M04 (QB-001): skipped when its input stage did not succeed.
+        if: steps.s07.outcome == 'success'
 
       - name: '10/16 Generate signals'
         id: s10
         continue-on-error: true
-        run: python scripts/generate_signals.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/generate_signals.py --apply --db "$ML_DB"
+        # M04 (QB-001): skipped when its input stage did not succeed.
+        if: steps.s09.outcome == 'success'
 
       # Outcome measurement is the ONLY stage allowed to read prices
       # dated after an information cutoff, because "what happened next"
@@ -265,7 +303,9 @@ jobs:
       - name: '11/16 Measure outcomes'
         id: s11
         continue-on-error: true
-        run: python scripts/measure_outcomes.py --apply --predictions --db data/marketlens.db --allow-protected-db
+        run: python scripts/measure_outcomes.py --apply --predictions --db "$ML_DB"
+        # M04 (QB-001): skipped when its input stage did not succeed.
+        if: steps.s10.outcome == 'success'
 
       # Opt-in (see 6b). Outcome method v2: point-in-time reference price,
       # exact session horizon, each forecast scored on its own horizon only.
@@ -273,9 +313,10 @@ jobs:
       # is. Aggregates are left to v1 so no published figure changes.
       - name: '11b/16 Measure outcomes, method v2 (opt-in)'
         id: s11b
-        if: vars.QUANT_PIT_PATH == 'enabled'
+        # M04 (QB-001): also requires this run's signals (stage 10).
+        if: vars.QUANT_PIT_PATH == 'enabled' && steps.s10.outcome == 'success'
         continue-on-error: true
-        run: python scripts/measure_outcomes.py --apply --predictions --method-version v2 --no-aggregates --db data/marketlens.db --allow-protected-db
+        run: python scripts/measure_outcomes.py --apply --predictions --method-version v2 --no-aggregates --db "$ML_DB"
 
       # Attribution reads outcomes and diagnoses where the deviation
       # occurred. It must run AFTER measurement for the same reason
@@ -289,7 +330,7 @@ jobs:
       - name: '12/16 Attribute errors'
         id: s12
         continue-on-error: true
-        run: python scripts/attribute_errors.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/attribute_errors.py --apply --db "$ML_DB"
 
       # Memory joins outcome, attribution and decision-time context into
       # structured experience. It runs after attribution for the same
@@ -303,7 +344,7 @@ jobs:
       - name: '13/16 Build trading memory'
         id: s13
         continue-on-error: true
-        run: python scripts/build_memory.py --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/build_memory.py --apply --db "$ML_DB"
 
       # Proposing only. The pipeline generates candidate experiments
       # from memory patterns and recurring errors; it does not run
@@ -318,7 +359,7 @@ jobs:
       - name: '14/16 Propose experiments (drafts only, nothing is run)'
         id: s14
         continue-on-error: true
-        run: python scripts/run_experiment.py --propose --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/run_experiment.py --propose --apply --db "$ML_DB"
 
       # Observe and triage only. The stage records what the researcher
       # can see, raises questions from it, and files each with the
@@ -343,12 +384,49 @@ jobs:
       - name: '15/16 Observe and triage research questions (no experiments)'
         id: s15
         continue-on-error: true
-        run: python scripts/run_research.py --questions --apply --db data/marketlens.db --allow-protected-db
+        run: python scripts/run_research.py --questions --apply --db "$ML_DB"
 
       - name: '16/16 Rebuild dashboard'
         id: s16
         continue-on-error: true
-        run: python scripts/build_dashboard.py --db data/marketlens.db --allow-protected-db
+        run: python scripts/build_dashboard.py --db "$ML_DB"
+
+      # ---------------- read-only reports (never gate anything) -------------
+      #
+      # M04 (Phase 3; owner decisions O-M03-8 report-only, O-M03-4 readiness
+      # only): orphans for every parent/child relation (QB-188), unique-index
+      # READINESS (no migration is applied by any workflow), coverage gaps and
+      # backlogs. Opened read-only (mode=ro + PRAGMA query_only); the working
+      # copy is byte-identical afterwards. JSON + Markdown go to the run summary
+      # and an artifact. A failure here never fails the run.
+      - name: Data-health report (read-only, report-only)
+        id: data_health
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/data-health"
+          python scripts/data_health_report.py --db "$ML_DB" --out "$RUNNER_TEMP/data-health"
+          cat "$RUNNER_TEMP"/data-health/data_health_*.md >> "$GITHUB_STEP_SUMMARY"
+
+      # M04 (QB-097): calibration and feature drift of the models that score,
+      # measured after their training window. READ-ONLY, report-only.
+      - name: Model monitoring report (read-only, report-only)
+        id: monitoring
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/model-monitoring"
+          python scripts/model_monitoring_report.py --db "$ML_DB" --out "$RUNNER_TEMP/model-monitoring"
+          cat "$RUNNER_TEMP"/model-monitoring/model_monitoring_*.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the read-only reports
+        if: always() && (steps.data_health.outcome == 'success' || steps.monitoring.outcome == 'success')
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-reports-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/data-health/
+            ${{ runner.temp }}/model-monitoring/
+          retention-days: 30
 
       # ---------------- persist, whatever happened --------------------
 
@@ -367,23 +445,41 @@ jobs:
         # based on the ledger commit read at download. If another workflow
         # published first, the push is rejected and this step FAILS (exit 4):
         # nothing is published, nothing is retried or rebased.
-        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Commit the rebuilt dashboard
         # Only a PUBLISHED database may back the committed dashboard (scope B).
+        # M04 (QB-003): no `|| true`. A rebase conflict or a rejected push FAILS
+        # this step (id commit_dashboard) and is counted in the verdict below:
+        # the published database and the committed dashboard must not diverge
+        # silently.
+        id: commit_dashboard
         if: always() && steps.publish.outcome == 'success'
         run: |
           git config user.name "marketlens-bot"
           git config user.email "actions@github.com"
-          git add docs/index.html || true
-          git diff --staged --quiet || git commit -m "Pipeline run $(date -u +'%Y-%m-%d %H:%M UTC')"
-          git pull --rebase origin main || true
-          git push || true
+          git add docs/index.html
+          if git diff --staged --quiet; then
+            echo "Dashboard unchanged: nothing to commit."
+            exit 0
+          fi
+          git commit -m "Pipeline run $(date -u +'%Y-%m-%d %H:%M UTC')"
+          git pull --rebase origin main
+          git push
 
       - name: Report what actually ran
         if: always()
         run: |
           # A partial run must not read as a clean one.
+          # M04 (QB-001): a stage skipped because its input stage did not
+          # succeed says so, instead of reading like a planned skip.
+          dep() {  # outcome, upstream outcome, upstream stage
+            if [ "$1" = "skipped" ] && [ "$2" != "success" ]; then
+              echo "skipped (dependency $3: ${2:-not run})"
+            else
+              echo "$1"
+            fi
+          }
           {
             echo "## Pipeline run"
             echo ""
@@ -391,15 +487,15 @@ jobs:
             echo "|---|---|---|"
             echo "| 1 | Backfill article entities | ${{ steps.s01.outcome }} |"
             echo "| 2 | Populate events | ${{ steps.s02.outcome }} |"
-            echo "| 3 | Fuse events | ${{ steps.s03.outcome }} |"
+            echo "| 3 | Fuse events | $(dep "${{ steps.s03.outcome }}" "${{ steps.s02.outcome }}" 2) |"
             echo "| 4 | Cache price candles | ${{ steps.s04.outcome }} |"
             echo "| 5 | Build event studies | ${{ steps.s05.outcome }} |"
-            echo "| 6 | Build research observations | ${{ steps.s06.outcome }} |"
-            echo "| 7 | Compute features | ${{ steps.s07.outcome }} |"
-            echo "| 8 | Train models | ${{ steps.s08.outcome }} |"
-            echo "| 9 | Predict | ${{ steps.s09.outcome }} |"
-            echo "| 10 | Generate signals | ${{ steps.s10.outcome }} |"
-            echo "| 11 | Measure outcomes | ${{ steps.s11.outcome }} |"
+            echo "| 6 | Build research observations | $(dep "${{ steps.s06.outcome }}" "${{ steps.s05.outcome }}" 5) |"
+            echo "| 7 | Compute features | $(dep "${{ steps.s07.outcome }}" "${{ steps.s06.outcome }}" 6) |"
+            echo "| 8 | Train models | $(dep "${{ steps.s08.outcome }}" "${{ steps.s07.outcome }}" 7) |"
+            echo "| 9 | Predict | $(dep "${{ steps.s09.outcome }}" "${{ steps.s07.outcome }}" 7) |"
+            echo "| 10 | Generate signals | $(dep "${{ steps.s10.outcome }}" "${{ steps.s09.outcome }}" 9) |"
+            echo "| 11 | Measure outcomes | $(dep "${{ steps.s11.outcome }}" "${{ steps.s10.outcome }}" 10) |"
             echo "| 12 | Attribute errors | ${{ steps.s12.outcome }} |"
             echo "| 13 | Build trading memory | ${{ steps.s13.outcome }} |"
             echo "| 6b | Point-in-time labels (opt-in) | ${{ steps.s06b.outcome }} |"
@@ -408,13 +504,18 @@ jobs:
             echo "| 14 | Propose experiments (drafts) | ${{ steps.s14.outcome }} |"
             echo "| 15 | Observe and triage research questions | ${{ steps.s15.outcome }} |"
             echo "| 16 | Rebuild dashboard | ${{ steps.s16.outcome }} |"
+            echo "| - | Data-health report (report-only) | ${{ steps.data_health.outcome }} |"
+            echo "| - | Model monitoring report (report-only) | ${{ steps.monitoring.outcome }} |"
             echo "| - | Verify durability (TD-35 Stage 2) | ${{ steps.verify_durability.outcome }} |"
             echo "| - | Publish database (compare-and-swap) | ${{ steps.publish.outcome }} |"
+            echo "| - | Commit the rebuilt dashboard | ${{ steps.commit_dashboard.outcome }} |"
             echo ""
-            echo "\`skipped\` on stage 4 or 8 is expected on a refresh run."
+            echo "\`skipped\` on stage 4 or 8 is expected on a refresh run; on 6b, 8b and 11b while"
+            echo "QUANT_PIT_PATH is not enabled. The two reports never count as failures."
           } >> "$GITHUB_STEP_SUMMARY"
 
           FAILED=0
+          # M04 (QB-002, QB-003): the opt-in stages and the dashboard commit count.
           for o in "${{ steps.s01.outcome }}" "${{ steps.s02.outcome }}" \
                    "${{ steps.s03.outcome }}" "${{ steps.s04.outcome }}" \
                    "${{ steps.s05.outcome }}" "${{ steps.s06.outcome }}" \
@@ -422,7 +523,9 @@ jobs:
                    "${{ steps.s09.outcome }}" "${{ steps.s10.outcome }}" \
                    "${{ steps.s11.outcome }}" "${{ steps.s12.outcome }}" \
                    "${{ steps.s13.outcome }}" "${{ steps.s14.outcome }}" \
-                   "${{ steps.s15.outcome }}" "${{ steps.s16.outcome }}"; do
+                   "${{ steps.s15.outcome }}" "${{ steps.s16.outcome }}" \
+                   "${{ steps.s06b.outcome }}" "${{ steps.s08b.outcome }}" \
+                   "${{ steps.s11b.outcome }}" "${{ steps.commit_dashboard.outcome }}"; do
             [ "$o" = "failure" ] && FAILED=$((FAILED+1))
           done
           echo "Etape esuate: $FAILED"
@@ -441,3 +544,18 @@ jobs:
             echo "continua de unde s-a oprit."
             exit 1
           fi
+
+      # M04 (QB-015): a red run is no longer silent. One e-mail through the
+      # existing helper (src/email_notifier.py) naming only the workflow file,
+      # the run link and the commit -- no stage output, no data, no secret.
+      # Never fails the job further; without the SMTP secrets it only logs.
+      - name: Alert on failure (no data, no secret in the message)
+        if: failure()
+        continue-on-error: true
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+        run: python scripts/notify_workflow_failure.py

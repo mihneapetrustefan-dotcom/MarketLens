@@ -47,6 +47,7 @@ concurrency:
 jobs:
   bootstrap:
     runs-on: ubuntu-latest
+    timeout-minutes: 120   # M04 (QB-010)
     steps:
       - name: Verify confirmation
         env:
@@ -67,6 +68,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/legacy"
           gh release download db-latest --repo "${{ github.repository }}" --pattern 'marketlens.db' --dir "$RUNNER_TEMP/legacy"
           sha256sum "$RUNNER_TEMP/legacy/marketlens.db"
+
+      # M04 (QB-010): Python is set up BEFORE the first python3 call, so the
+      # database download runs on the pinned 3.12, not the runner image's python3.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # M04 (QB-014): project code runs below; its requirements are installed.
+      - name: Install dependencies
+        run: pip install -r requirements.txt
 
       - name: Bootstrap the publication ledger
         env:

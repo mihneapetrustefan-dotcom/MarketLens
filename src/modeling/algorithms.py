@@ -87,10 +87,18 @@ def fit_majority_class_baseline(X: Sequence[Row], Y: Sequence[Optional[float]],
 
 
 def fit_random_baseline(X: Sequence[Row], Y: Sequence[Optional[float]], seed: int = 42) -> Dict[str, Any]:
-    """Random guessing at the observed base rate — the true zero-information reference."""
+    """
+    Random guessing at the observed base rate — the true zero-information reference.
+
+    M04 (QB-094, evaluation-contract-v2): the draw is made PER ROW from the
+    seed and the row's position (`per_row`), so the baseline really varies
+    across rows, deterministically. Parameters stored before M04 carry no
+    `per_row` key and keep their old single-draw behaviour.
+    """
     _, clean_Y = _clean_rows(X, Y)
     base_rate = round(sum(1 for y in clean_Y if y > 0) / len(clean_Y), 6) if clean_Y else 0.5
-    return {"family": ModelFamily.BASELINE_RANDOM.value, "base_rate": base_rate, "seed": seed}
+    return {"family": ModelFamily.BASELINE_RANDOM.value, "base_rate": base_rate, "seed": seed,
+            "per_row": True}
 
 
 # ============================================================
@@ -98,7 +106,8 @@ def fit_random_baseline(X: Sequence[Row], Y: Sequence[Optional[float]], seed: in
 # ============================================================
 
 def fit_ridge(X: Sequence[Row], Y: Sequence[Optional[float]],
-              alpha: float = 1.0, standardize: bool = True) -> Dict[str, Any]:
+              alpha: float = 1.0, standardize: bool = True,
+              family: ModelFamily = ModelFamily.RIDGE_REGRESSION) -> Dict[str, Any]:
     """
     Ridge regression via the normal equations with L2 regularization.
 
@@ -113,8 +122,11 @@ def fit_ridge(X: Sequence[Row], Y: Sequence[Optional[float]],
     disagree.
     """
     clean_X, clean_Y = _clean_rows(X, Y)
+    # M04 (QB-093): the family actually fitted is recorded (LINEAR_REGRESSION
+    # is ridge with alpha=0 but used to be stored as "ridge_regression").
+    family_value = family.value
     if len(clean_X) < 2:
-        return {"family": ModelFamily.RIDGE_REGRESSION.value, "coefficients": [],
+        return {"family": family_value, "coefficients": [],
                  "intercept": 0.0, "insufficient_data": True}
 
     n_features = len(clean_X[0])
@@ -139,11 +151,11 @@ def fit_ridge(X: Sequence[Row], Y: Sequence[Optional[float]],
 
     coefficients = _solve_linear_system(XtX, Xty)
     if coefficients is None:
-        return {"family": ModelFamily.RIDGE_REGRESSION.value, "coefficients": [],
+        return {"family": family_value, "coefficients": [],
                  "intercept": round(y_mean, 8), "singular": True}
 
     return {
-        "family": ModelFamily.RIDGE_REGRESSION.value,
+        "family": family_value,
         "coefficients": [round(c, 8) for c in coefficients],
         "intercept": round(y_mean, 8),
         "means": means, "stds": stds, "standardized": standardize, "alpha": alpha,
@@ -281,6 +293,10 @@ def predict_one(parameters: Dict[str, Any], row: Row) -> Optional[float]:
 
 def predict_batch(parameters: Dict[str, Any], X: Sequence[Row]) -> List[Optional[float]]:
     """Apply a model across rows. Abstentions come back as None, never as a filler value."""
+    if parameters.get("family") == ModelFamily.BASELINE_RANDOM.value and parameters.get("per_row"):
+        # M04 (QB-094): one deterministic draw per row (seed + position).
+        seed, rate = parameters.get("seed", 42), parameters.get("base_rate", 0.5)
+        return [1.0 if random.Random(f"{seed}:{index}").random() < rate else 0.0 for index in range(len(X))]
     return [predict_one(parameters, row) for row in X]
 
 
@@ -317,7 +333,8 @@ FITTERS: Dict[ModelFamily, Callable[..., Dict[str, Any]]] = {
     ModelFamily.BASELINE_MAJORITY_CLASS: fit_majority_class_baseline,
     ModelFamily.BASELINE_RANDOM: fit_random_baseline,
     ModelFamily.RIDGE_REGRESSION: fit_ridge,
-    ModelFamily.LINEAR_REGRESSION: lambda X, Y, **kw: fit_ridge(X, Y, alpha=kw.pop("alpha", 0.0), **kw),
+    ModelFamily.LINEAR_REGRESSION: lambda X, Y, **kw: fit_ridge(X, Y, alpha=kw.pop("alpha", 0.0),
+                                                                family=ModelFamily.LINEAR_REGRESSION, **kw),
     ModelFamily.LOGISTIC_REGRESSION: fit_logistic,
 }
 

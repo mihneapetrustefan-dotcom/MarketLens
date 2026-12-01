@@ -179,3 +179,42 @@ Details, prerequisites and the adoption order: [DEPLOYMENT_AND_RELEASE_GOVERNANC
   this laptop; last known state on the source laptop: Disabled. [VERIFIED/REPORTED]
 * **Isolated research artifacts**: T6B, T7, TD-29/30 artifact, first/V4 baselines, corpus v2 —
   each built from a read-only source into a new file. See [SECURITY_GOVERNANCE_AND_DATA_PROTECTION.md](SECURITY_GOVERNANCE_AND_DATA_PROTECTION.md).
+
+## 8. M04 changes to the pipeline and workflows (2026-11-30 / 12-01)
+
+**Status of everything below: implemented and TESTED in disposable copies; committed locally on `quanonic-local-m01-m03` (second local commit, never pushed); NOT deployed.** A workflow change takes effect only after an owner-authorized push. Triggers, schedules and concurrency groups are unchanged in every workflow (static test).
+
+**`pipeline.yml`.**
+
+| Item | Change |
+|---|---|
+| QB-001 | A stage whose input stage did not succeed is skipped: 3←2, 6←5, 7←6, 9←7, 10←9, 11←10 (8←7 already), opt-in 6b←6 and 11b←10. The summary says `skipped (dependency N: outcome)`. |
+| QB-002 | 6b, 8b and 11b count in the verdict. |
+| QB-003 | The dashboard commit has an id (`commit_dashboard`), no `\|\| true`, and counts in the verdict. |
+| QB-015 | `if: failure()` → `scripts/notify_workflow_failure.py`: one e-mail with the workflow file, run link and commit only. Also in `daily.yml`. |
+| QB-188 / QB-187, O-M03-8, O-M03-4 | Report-only `scripts/data_health_report.py` step (orphans, unique-index READINESS — no migration is applied), summary + artifact. |
+| QB-097 | Report-only `scripts/model_monitoring_report.py` step. |
+| QB-078 | Stage 5 runs `--incremental`: a study whose inputs digest is unchanged is skipped (identical result, first `computed_at` kept). The digest includes the committed trees of the study code (`STUDY_CODE_PATHS`), so a dashboard or docs commit changes nothing; never skipped when that version is unknown. `build_event_studies.yml` (manual) still rebuilds everything. |
+
+**All workflows.** QB-010: `timeout-minutes` on every job (240 cache prices/pipeline, 60 tests, 15 small, 120
+others); Python is set up BEFORE the first `python3` call. QB-011: `permissions` everywhere (`test_email.yml` now
+`contents: read`). QB-014: `pip install -r requirements.txt` wherever project code runs. Action pinning to SHAs is
+DEFERRED (needs network; OG-3). QB-018: in `daily.yml` and `archive_articles.yml` the canonical sync (now also in
+`archive_articles.yml`) must succeed before archiving; a skipped archive is stated in the summary.
+
+**A1 (owner decision).** The CI working copy is `$RUNNER_TEMP/marketlens-ci/marketlens_ci.db` (`$ML_DB`, set once
+per job through `GITHUB_ENV`); no workflow names `data/marketlens.db` or passes `--allow-protected-db`. Scripts that
+default to an archive beside the database get `--archive-dir data/archives` (archives stay git-tracked);
+`reduce_database_size.py` gets none (raw pruning stays unwired, O-M03-5).
+
+**Effect of gating to know (OWNER awareness).** Stage 11 now needs stage 10 to succeed, which needs 9, 7, 6
+and 5: a failure in any of them also postpones the measurement of EARLIER signals to the next successful run.
+
+**New workflow.** `version_comparison.yml` (manual, `contents: read`, downloads, never publishes) — 28 workflows.
+
+**Stage code.** QB-036: one batched entity lookup in `populate_events` (same id order). QB-256: `--since`/`--limit`
+also bound archived rows. QB-057: fusion hydrates reports and reads stored decisions in batches. QB-058: a fusion
+output naming an unmapped canonical id fails closed before any write (`fusion_timeline` untouched, D5). QB-240:
+the counts the price cache REPORTS are rows actually inserted; the stored `row_count` of `price_cache_requests` and
+`price_fetch_outcomes` keeps its meaning (rows fetched). QB-189: `run_daily.py`, `run_weekly_backfill.py` and
+`migrate_registries_to_canonical.py` open through `open_pipeline_db` (foreign keys stay OFF there, unchanged).

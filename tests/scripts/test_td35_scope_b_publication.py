@@ -714,6 +714,9 @@ INVENTORY = {
     "verify_phases.yml": "reader",
     "migrate_db_to_release.yml": "retired", "bootstrap_db_publication.yml": "bootstrap",
     "tests.yml": "none", "test_email.yml": "none",
+    # M04 (P1): a manual, read-only report. It downloads the published database
+    # and never publishes; new at M04, so it has no HEAD version to compare.
+    "version_comparison.yml": "report",
 }
 #: Readers that legitimately keep contents: write for a NON-database reason.
 READER_WRITE_EXCEPTIONS = {"rebuild_dashboard.yml": "commits docs/index.html"}
@@ -778,7 +781,7 @@ class TestWorkflowMigration(unittest.TestCase):
                 elif role == "reader":
                     expected = "write" if name in READER_WRITE_EXCEPTIONS else "read"
                     self.assertEqual(perms, {"contents": expected})
-                elif role == "retired":
+                elif role in ("retired", "report"):
                     self.assertEqual(perms, {"contents": "read"})
 
     def test_schedules_and_concurrency_groups_are_unchanged(self):
@@ -800,7 +803,9 @@ class TestWorkflowMigration(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertEqual(len(verify), 1)
                 between = [s.get("name") for s in steps[download + 1:verify[0]]]
-                self.assertEqual(between, ["Set up Python", "Install dependencies"])
+                # M04 (QB-010): Python is now set up BEFORE the download, so the
+                # only step between download and verification installs packages.
+                self.assertEqual(between, ["Install dependencies"])
 
     def test_pipeline_does_not_present_an_unpublished_database_as_current(self):
         doc, steps = workflow_steps("pipeline.yml")

@@ -12,9 +12,25 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 120   # M04 (QB-010)
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # M04 (QB-010): Python is set up BEFORE the first python3 call, so the
+      # database download runs on the pinned 3.12, not the runner image's python3.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # M04 (A1, owner decision): the working copy lives OUTSIDE data/, in
+      # $RUNNER_TEMP/marketlens-ci/, so no step needs --allow-protected-db.
+      # One variable for the job (`runner.temp` is not available in job-level env).
+      - name: Prepare the CI working copy path (A1)
+        run: |
+          mkdir -p "$RUNNER_TEMP/marketlens-ci"
+          echo "ML_DB=$RUNNER_TEMP/marketlens-ci/marketlens_ci.db" >> "$GITHUB_ENV"
 
       - name: Download database (verified publication pointer)
         env:
@@ -24,12 +40,7 @@ jobs:
         # chain is validated and the downloaded file must match its SHA-256.
         # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
         # there is no fallback to the legacy mutable db-latest/marketlens.db.
-        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Install dependencies
         run: pip install -r requirements.txt

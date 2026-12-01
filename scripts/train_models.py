@@ -103,8 +103,8 @@ from src.safety.protected_paths import add_db_arguments, allow_from_args, resolv
 from src.data_access.model_schema import initialize_model_schema
 from src.data_access.walk_forward_schema import persist_walk_forward
 from src.domain.model_models import (
-    BaselineComparison, ModelEvaluation, ModelSpecification, ModelFamily, ModelStatus,
-    PredictionTask, TrainedModel, TrainingWindow,
+    BaselineComparison, EVALUATION_CONTRACT_VERSION, ModelEvaluation, ModelSpecification, ModelFamily,
+    ModelStatus, PredictionTask, TrainedModel, TrainingWindow,
 )
 from src.marketdata.candle_availability import AVAILABILITY_RULE_VERSION
 from src.modeling import dataset as training_dataset
@@ -237,21 +237,32 @@ def chronological_split(cutoffs: Sequence[datetime], train_fraction: float,
 
 def label_end_times(conn: sqlite3.Connection, label_name: str,
                     observation_ids: Sequence[str]) -> Dict[str, Optional[datetime]]:
-    """When each observation's label window ENDED (`research_labels.measured_at`)."""
+    """
+    When each observation's label became KNOWABLE.
+
+    M04 (QB-088, evaluation-contract-v2): not the raw `research_labels.measured_at`
+    (the START stamp of the label's end session, ~16 h before its close is
+    published) but `dataset.legacy_label_resolution` -- the same allowance the
+    walk-forward path uses, and never before the end session's close
+    publication. The purge below then drops a training row whose label is
+    still unknown at the first test cutoff, including an intraday one.
+    """
     ends: Dict[str, Optional[datetime]] = {}
     for offset in range(0, len(observation_ids), 500):
         chunk = list(observation_ids[offset:offset + 500])
         rows = conn.execute(
-            f"SELECT observation_id, measured_at FROM research_labels WHERE name = ? "
-            f"AND observation_id IN ({','.join('?' * len(chunk))})", [label_name, *chunk]).fetchall()
-        for observation_id, measured_at in rows:
+            f"SELECT l.observation_id, l.measured_at, o.instrument_id FROM research_labels l "
+            f"LEFT JOIN research_observations o ON o.observation_id = l.observation_id "
+            f"WHERE l.name = ? AND l.observation_id IN ({','.join('?' * len(chunk))})",
+            [label_name, *chunk]).fetchall()
+        for observation_id, measured_at, instrument_id in rows:
             try:
                 moment = datetime.fromisoformat(measured_at) if measured_at else None
             except (TypeError, ValueError):
                 moment = None
             if moment is not None and moment.tzinfo is None:
                 moment = moment.replace(tzinfo=timezone.utc)
-            ends[observation_id] = moment
+            ends[observation_id] = training_dataset.legacy_label_resolution(moment, instrument_id)
     return ends
 
 
@@ -299,8 +310,8 @@ def persist(conn: sqlite3.Connection, model, evaluation) -> None:
             model_version, label_name, label_version, feature_set_id, feature_set_version,
             dataset_version, hyperparameters_json, parameters_json, feature_names_json,
             train_start, train_end, train_sample_size, train_cluster_count,
-            status, training_notes_json, trained_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            status, training_notes_json, trained_at, evaluation_contract_version
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (
         model.trained_model_id, spec.model_id, spec.qualified_id, spec.name,
         spec.task.value, spec.family.value, spec.version, spec.label_name,
@@ -309,15 +320,16 @@ def persist(conn: sqlite3.Connection, model, evaluation) -> None:
         json.dumps(model.parameters, default=str), json.dumps(model.feature_names),
         _iso(model.train_start), _iso(model.train_end), model.train_sample_size,
         model.train_cluster_count, model.status.value,
-        json.dumps(model.training_notes), _iso(model.trained_at),
+        json.dumps(model.training_notes), _iso(model.trained_at), EVALUATION_CONTRACT_VERSION,
     ))
 
     conn.execute("""
         INSERT OR REPLACE INTO model_evaluations (
             evaluation_id, trained_model_id, model_qualified_id, window_label,
             sample_size, cluster_count, effective_sample_size, small_sample,
-            beats_all_baselines, abstention_rate, metrics_json, notes_json, evaluated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            beats_all_baselines, abstention_rate, metrics_json, notes_json, evaluated_at,
+            evaluation_contract_version
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (
         evaluation.evaluation_id, evaluation.trained_model_id, evaluation.model_qualified_id,
         evaluation.window_label, evaluation.sample_size, evaluation.cluster_count,
@@ -332,6 +344,7 @@ def persist(conn: sqlite3.Connection, model, evaluation) -> None:
         else int(evaluation.beats_all_baselines),
         evaluation.abstention_rate,
         json.dumps(evaluation.metrics), json.dumps(evaluation.notes), _iso(evaluation.evaluated_at),
+        EVALUATION_CONTRACT_VERSION,
     ))
 
     conn.execute("DELETE FROM model_baseline_comparisons WHERE evaluation_id = ?",
@@ -364,23 +377,32 @@ def _iso(value) -> Optional[str]:
 # Walk-forward validation (the scheduled default since 2026-11-13)
 # ======================================================================
 
+#: M04 (QB-096): the model identity version of each label definition. The
+#: point-in-time specification gets its OWN version, so a legacy and a PIT
+#: model never share a `qualified_id` (consumers group by it). Legacy keeps
+#: "v1"; models already stored are never renamed.
+MODEL_IDENTITY_VERSION = {training_dataset.LEGACY_LABEL_VERSION: "v1",
+                          training_dataset.PIT_LABEL_VERSION: "pit-v1"}
+
+
 def specification_for(family: str, label_name: str, label_version: str):
     """The model specification the pipeline deploys, and its walk-forward counterpart."""
     pit = label_version == training_dataset.PIT_LABEL_VERSION
     feature_set = "pit_numeric_v1" if pit else "all_numeric_v1"
+    identity_version = MODEL_IDENTITY_VERSION.get(label_version, label_version)
     if family == "logistic":
         spec = next(s for s in wf.DEFAULT_MODELS if s.name == "logistic_l2")
         return spec, ModelSpecification(
             model_id="logistic_direction",
             name="Logistic regression on direction of abnormal return",
-            task=PredictionTask.DIRECTION, family=ModelFamily.LOGISTIC_REGRESSION, version="v1",
+            task=PredictionTask.DIRECTION, family=ModelFamily.LOGISTIC_REGRESSION, version=identity_version,
             label_name=label_name, label_version=label_version,
             feature_set_id=feature_set, feature_set_version="v1", dataset_version="v1",
             hyperparameters=dict(spec.hyperparameters))
     spec = wf.RIDGE_SCHEDULED
     return spec, ModelSpecification(
         model_id="ridge_abnormal_return", name="Ridge regression on abnormal return",
-        task=PredictionTask.ABNORMAL_RETURN, family=ModelFamily.RIDGE_REGRESSION, version="v1",
+        task=PredictionTask.ABNORMAL_RETURN, family=ModelFamily.RIDGE_REGRESSION, version=identity_version,
         label_name=label_name, label_version=label_version,
         feature_set_id=feature_set, feature_set_version="v1", dataset_version="v1",
         hyperparameters=dict(spec.hyperparameters))
@@ -447,6 +469,28 @@ def walk_forward_evaluation(result, spec_name: str, model) -> ModelEvaluation:
             f"effective sample {evaluation.effective_sample_size} is below "
             f"{ModelEvaluation.MIN_EFFECTIVE_SAMPLE} -- descriptive only")
     return evaluation
+
+
+def deployed_column_differences(result, feature_names: Sequence[str],
+                                 deployed: Sequence[str]) -> List[str]:
+    """
+    M04 (QB-101): one note per walk-forward fold whose feature columns differ
+    from the deployed model's (which were selected on every row and were
+    therefore never themselves evaluated out of sample).
+    """
+    notes = []
+    deployed_set = set(deployed)
+    for fold in getattr(result, "folds", []) or []:
+        columns = getattr(fold, "columns", None)
+        if columns is None or getattr(fold, "status", "valid") != "valid":
+            continue
+        fold_set = {feature_names[c] for c in columns if 0 <= c < len(feature_names)}
+        if fold_set != deployed_set:
+            added = sorted(deployed_set - fold_set)
+            missing = sorted(fold_set - deployed_set)
+            notes.append(f"deployed feature set differs from fold {getattr(fold, 'index', '?')}: "
+                         f"+{added[:10]} -{missing[:10]}")
+    return notes
 
 
 def run_walk_forward(conn: sqlite3.Connection, args) -> int:
@@ -530,6 +574,9 @@ def run_walk_forward(conn: sqlite3.Connection, args) -> int:
         if final["parameters"].get("insufficient_data") or final["parameters"].get("singular"):
             model.training_notes.append("the final fit is degenerate: the model will abstain")
         evaluation = walk_forward_evaluation(result, spec.name, model)
+        # M04 (QB-101): the deployed model's columns are selected on ALL rows,
+        # each fold on its own; any difference is put on the record.
+        evaluation.notes.extend(deployed_column_differences(result, feature_names, final["feature_names"]))
         print()
         print(f"Model final: {final['n_train']:,} randuri, {len(final['feature_names'])} caracteristici, "
               f"antrenat pana la {final['train_end'].isoformat()[:19]}")
@@ -702,6 +749,7 @@ def main() -> int:
     model, evaluation = engine.train_and_evaluate(
         specification, X_train, Y_train, X_test, Y_test,
         feature_names=feature_names, window=window, cluster_count=test_clusters,
+        test_cluster_ids=[cluster_ids[i] for i in test_idx],
     )
 
     # Predictions on the TEST set only. Training-set predictions are

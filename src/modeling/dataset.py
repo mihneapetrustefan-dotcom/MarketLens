@@ -47,7 +47,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from src.impact.session_labels import LABEL_DEFINITION
-from src.marketdata.candle_availability import AVAILABILITY_RULE_VERSION
+from src.marketdata.candle_availability import AVAILABILITY_RULE_VERSION, availability
 from src.modeling.walk_forward import Row
 
 LEGACY_LABEL_VERSION = "v1"
@@ -78,6 +78,30 @@ REASON_AS_OF = "as_of is after the observation's cutoff"
 LEGACY_RESOLUTION_ALLOWANCE = timedelta(days=1)
 
 _LABEL_NAME = re.compile(r"^(d\d+)\.(abnormal_return|raw_return)$")
+
+#: M04 (QB-083): a resolved PIT label whose stored cutoff is not the
+#: observation's current cutoff describes a different decision moment.
+REASON_PIT_CUTOFF_MISMATCH = "pit label cutoff differs from the observation's information_cutoff"
+
+
+def legacy_label_resolution(measured_at: Optional[datetime],
+                            instrument_id: Optional[str] = None) -> Optional[datetime]:
+    """
+    M04 (QB-077/QB-088, evaluation-contract-v2): when a legacy label became
+    KNOWABLE. `measured_at` is the start stamp of the label's end session
+    (New York midnight), ~16 h before that session's close is published. The
+    label is never treated as known before BOTH the allowance (+1 day) and
+    the end session's close publication (`close_available_at`) have passed.
+    Computed at training time; stored label rows are never rewritten.
+    """
+    if measured_at is None:
+        return None
+    resolved = measured_at + LEGACY_RESOLUTION_ALLOWANCE
+    if instrument_id:
+        published = availability(instrument_id, "1d", measured_at).close_available_at
+        if published is not None and published > resolved:
+            resolved = published
+    return resolved
 
 
 def _parse(value) -> Optional[datetime]:
@@ -195,6 +219,7 @@ def load_rows(conn: sqlite3.Connection, label_name: str,
     usable = [row for row in observations if row[3] != "invalid"]
     report["observations_usable"] = len(usable)
     cutoffs = {row[0]: _parse(row[1]) for row in usable}
+    instruments = {row[0]: row[5] for row in usable}
 
     # ---- labels ---------------------------------------------------------
     labels: Dict[str, Tuple[float, Optional[datetime], Optional[str], Optional[float]]] = {}
@@ -207,13 +232,21 @@ def load_rows(conn: sqlite3.Connection, label_name: str,
         report["label_status"] = {}
         if _table_exists(conn, "pit_event_labels"):
             aux = "open_to_close_abnormal" if target == "abnormal_return" else "open_to_close_return"
-            for observation_id, status, value, resolved_at, session, reachable in conn.execute(
-                    f"SELECT observation_id, status, {target}, resolved_at, reaction_session, {aux} "
-                    f"FROM pit_event_labels WHERE label_definition = ? AND window_name = ?",
+            mismatched = 0
+            for observation_id, status, value, resolved_at, session, reachable, label_cutoff in conn.execute(
+                    f"SELECT observation_id, status, {target}, resolved_at, reaction_session, {aux}, "
+                    f"information_cutoff FROM pit_event_labels WHERE label_definition = ? AND window_name = ?",
                     (PIT_LABEL_VERSION, window)):
                 report["label_status"][status] = report["label_status"].get(status, 0) + 1
                 if status == "resolved" and value is not None:
+                    # M04 (QB-083): a label resolved for an OLD cutoff is not
+                    # joined to the observation's current cutoff and features.
+                    stored, current = _parse(label_cutoff), cutoffs.get(observation_id)
+                    if observation_id in cutoffs and (stored is None or current is None or stored != current):
+                        mismatched += 1
+                        continue
                     labels[observation_id] = (float(value), _parse(resolved_at), session, reachable)
+            report["label_exclusions"] = {REASON_PIT_CUTOFF_MISMATCH: mismatched} if mismatched else {}
         else:
             report["note"] = "pit_event_labels does not exist: run scripts/build_pit_labels.py first"
     else:
@@ -224,7 +257,7 @@ def load_rows(conn: sqlite3.Connection, label_name: str,
             if value is None:
                 continue
             end = _parse(measured_at)
-            labels[observation_id] = (value, end + LEGACY_RESOLUTION_ALLOWANCE if end else None,
+            labels[observation_id] = (value, legacy_label_resolution(end, instruments.get(observation_id)),
                                       None, None)
 
     # ---- features -------------------------------------------------------

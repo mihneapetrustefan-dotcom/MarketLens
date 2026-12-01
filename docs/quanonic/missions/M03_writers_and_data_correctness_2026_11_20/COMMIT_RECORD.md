@@ -539,3 +539,48 @@ excluded on the conservative reading of Section 3.1 (they are named under the pr
 | Disposable copies | `_m03_verify` absent (every copy deleted after its run) |
 | Temporary helpers | deleted after `postflight_hashes.txt` was written (the last helper output), before staging |
 
+
+## 5. Staging and line endings (2026-11-30)
+
+* `git switch -c quanonic-local-m01-m03` from `f224abc` (the branch did not exist; working tree carried over).
+* `git --literal-pathspecs add -- <paths>` over the 420 listed paths (via `xargs`); the staged set was compared with
+  the list: **identical, 420 entries** (191 tracked files modified, 229 new). Git printed only its usual `core.autocrlf`
+  notices ("LF will be replaced by CRLF the next time Git touches it"); `core.autocrlf` was not changed.
+* `git diff --cached --numstat`, each tracked file compared with its HEAD line count: **no file with whole-file
+  churn** (none deletes ≥ 80 % of its HEAD lines). The highest ratios are genuine content changes made by earlier
+  missions, confirmed by identical counts under `--ignore-cr-at-eol`:
+
+  | File | added / deleted (plain) | added / deleted (`--ignore-cr-at-eol`) | HEAD lines |
+  |---|---|---|---|
+  | `.github/workflows/migrate_db_to_release.yml` | 23 / 71 | 23 / 71 | 89 |
+  | `tests/trading/helpers.py` | 7 / 147 | 7 / 147 | 236 |
+
+  Staged total: 420 files, 100,342 insertions, 1,940 deletions. No line-ending restoration was needed.
+* No active git hook (`.git/hooks` holds samples only); no `--no-verify`.
+
+## 6. Commit
+
+| Field | Value |
+|---|---|
+| Commit | `3ef3be88acdf1a4ea6b285e2d9b24bfbe19068f5` |
+| Parent | `f224abc5689ae8b99680c19d16064ca80726d767` (`fix-historical-retention`) |
+| Branch | `quanonic-local-m01-m03` (local only) |
+| Subject | `Quanonic local preservation: M01 audit, M02 safety perimeter, M03 writers and data correctness (not deployed)` |
+| Body | the three mission directories; "Local only, not pushed, not deployed."; Co-Authored-By trailer |
+| Files | 420 |
+
+## 7. Post-commit checks (read-only, 2026-11-30)
+
+| Check | Result |
+|---|---|
+| Commit and parent | `3ef3be8` → parent `f224abc` |
+| Other branches | `backup-before-redact` 7cd520f, `fix-historical-retention` f224abc, `fix-nullable-evaluation-verdict` 8c5ab63, `fix/daily-pipeline-collision` f05ce23, `ibkr-paper-validation-fixes` 3eb8436, `main` 3a664d7 — **unchanged** |
+| Upstream of the new branch | **none** (`@{u}` unresolved); remote configuration unchanged; nothing pushed or fetched |
+| `git status --porcelain -uall` | only the 5 intentionally excluded files (3 `docs/QUANT_MODELS_V4_*`, 2 `docs/recovery/*.json`) — then this file, once §5–§7 were appended |
+| Stash | 0 |
+| Protected metadata (size, mtime only) | unchanged: `data/marketlens.db` 195,997,696 B 2026-09-11T08:21:56Z; `data/marketlens_corpus_v2.db` 205,807,616 B 2026-10-04T16:55:40Z; `research/protected_tests/ledger.jsonl` 633 B 2026-09-14T09:08:36Z; `docs/recovery/` 1,124,132 B, 5,307 B |
+
+**After this commit this file is the only modified tracked file** (it records the commit, so it cannot be inside
+it). `CHANGE_MANIFEST.md`'s rows for `COMMIT_RECORD.md` and `postflight_hashes.txt` show their state when the
+manifest was generated; the committed `postflight_hashes.txt` holds the final pre-commit hash of every other listed
+file. Nothing was pushed, merged or deployed.

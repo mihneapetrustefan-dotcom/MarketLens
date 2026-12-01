@@ -650,6 +650,12 @@ class TestMemoryChangesNothing(unittest.TestCase):
             with open(os.path.join(scripts, name), encoding="utf-8") as handle:
                 body = handle.read()
             if "trading_experiences" in body or "memory_patterns" in body:
+                # M04 (P1): the read-only version-comparison report feeds no
+                # stage; it is held to the M03 read-only criterion (opened
+                # apply=False, query_only, never apply=True) or it is an offender.
+                if name == "version_comparison_report.py" and "open_pipeline_db(args.db, apply=False" in body \
+                        and "PRAGMA query_only = ON" in body and "apply=True" not in body:
+                    continue
                 offenders.append(name)
         self.assertEqual(offenders, [])
 

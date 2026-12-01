@@ -197,23 +197,39 @@ class RepositoryCase(unittest.TestCase):
 
 class TestSignalHistory(RepositoryCase):
     def test_a_stored_signal_is_never_replaced_by_a_different_claim(self):
-        """Same signal id, different identity (a new validation config version)."""
+        """
+        A new validation config version. Under signal-identity-v1 it kept the
+        signal id but changed the identity (a history conflict: the new claim
+        was not written). M04 (QB-105, signal-identity-v2): one tuple derives
+        both, so it is a DISTINCT claim with its own id. The stored signal is
+        untouched and stays the live view; the new one is recorded, never active.
+        """
         first, _ = self.process(0.04, CUTOFF)
-        stored = self.conn.execute("SELECT direction, signal_identity_hash FROM signals").fetchone()
+        stored = self.conn.execute("SELECT signal_id, direction, signal_identity_hash, status "
+                                   "FROM signals").fetchone()
         other = SignalValidator(ValidationConfig(version="v2"))
         second, report = self.process(-0.04, CUTOFF, validator=other)
-        self.assertEqual(self.conn.execute("SELECT direction, signal_identity_hash FROM signals").fetchall(),
-                         [stored])                                                 # history intact
-        self.assertEqual(report.history_conflicts, 1)
+        self.assertEqual(self.conn.execute("SELECT signal_id, direction, signal_identity_hash, status "
+                                           "FROM signals WHERE signal_id = ?", (first.signal_id,)).fetchone(),
+                         stored)                                                   # history intact
+        self.assertEqual(report.history_conflicts, 0)
+        self.assertEqual(report.configuration_variants, 1)
         self.assertTrue(report.is_balanced)
-        self.assertEqual(second.signal_id, first.signal_id)
-        self.assertEqual(second.direction, SignalDirection.LONG)                   # the stored one is returned
+        self.assertNotEqual(second.signal_id, first.signal_id)
+        self.assertEqual(second.status, SignalStatus.SUPERSEDED)                  # recorded, never active
+        self.assertEqual(second.superseded_by, first.signal_id)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM signals WHERE status = 'active'").fetchone()[0], 1)
 
     def test_the_repository_itself_refuses_the_overwrite(self):
+        # The guard is unchanged: a signal id that already records a claim
+        # is never overwritten by a different one (forced collision here,
+        # since signal-identity-v2 ids no longer collide by construction).
         first, _ = self.process(0.04, CUTOFF)
         candidate = self.strategy.generate(context([prediction("p", "tm", -0.04)], cutoff=CUTOFF))[0]
         clash = SignalValidator(ValidationConfig(version="v2")).validate(candidate, now=NOW)
-        self.assertEqual(clash.signal_id, first.signal_id)
+        self.assertNotEqual(clash.signal_id, first.signal_id)
+        clash.signal_id = first.signal_id
         with self.assertRaises(SignalHistoryConflict):
             self.repository.save(clash)
 
@@ -277,7 +293,9 @@ class TestGenerationScriptSelection(RepositoryCase):
         contexts = generate.load_contexts(self.conn, None)
         self.assertEqual(len(contexts), 1)
         self.assertEqual([p.prediction_id for p in contexts[0].predictions], ["p-new"])
-        self.assertEqual(generate.SELECTION_COUNTS, {"superseded_refit": 1, "other_horizon": 1})
+        # M04 (QB-113): the two fail-closed reasons are always counted.
+        self.assertEqual(generate.SELECTION_COUNTS, {"superseded_refit": 1, "other_horizon": 1,
+                                                     "unknown_horizon": 0, "unknown_specification": 0})
 
 
 if __name__ == "__main__":

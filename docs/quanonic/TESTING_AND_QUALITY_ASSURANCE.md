@@ -170,3 +170,18 @@ It never runs the unrestricted suite on a machine holding protected files (`CLAU
 New hermetic modules from M03: `tests/safety/test_m03_regression_fixes.py`, `test_m03_writers.py`,
 `test_m03_data_correctness.py`, `test_table_owners.py` (static one-writer-per-table map) and
 `test_data_health_report.py`.
+
+## 10. M04 (2026-11-30 / 12-01)
+
+**Status: TESTED in disposable copies; committed locally; not deployed.** Procedure as §9 (M03), copy scope
+extended by owner decision P3 (`config/`, `deploy/`, `docs/PHASE_25_9B_PREREGISTRATION.md`).
+
+* **Final regression** (2026-12-01): 222 modules, 6,163 tests, 2 skips. Failures only environmental
+  (c): the 23 `git show HEAD:` sub-tests (verified statically instead) and the Windows venv-launcher supervisor
+  case. No (a), no unexplained failure. Phase 0 baseline: 219 modules, 6,057 tests.
+  Details: [`missions/M04_models_signals_orchestration_2026_11_30/REGRESSION_REPORT.md`](missions/M04_models_signals_orchestration_2026_11_30/REGRESSION_REPORT.md).
+* **New hermetic modules:** `tests/safety/test_m04_models_signals.py` (WP-4), `test_m04_orchestration.py` (WP-5,
+  Phase 3, workflow text checks, strict JSON, doc counts), `test_m04_provenance_and_versions.py` (P1, P2).
+* **Static checks:** ALL PASS ([`STATIC_CHECKS.md`](missions/M04_models_signals_orchestration_2026_11_30/STATIC_CHECKS.md)).
+* **Not covered here:** no workflow was run on GitHub; no real database was used (synthetic fixtures only);
+  `TestDocumentedCounts` skips in a copy without `docs/` and is checked statically.

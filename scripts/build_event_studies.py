@@ -102,6 +102,41 @@ def study_id_for(event_id: str, instrument_id: str) -> str:
 #: so it is a version, promoted only by the owner (OG-1).
 PRICE_SOURCE_RULES = {"all-sources": None, "research-sources-v1": ("polygon",)}
 
+#: M04 (QB-078): what a study is a function of. `EventStudyEngine.build_study`
+#: is pure apart from `computed_at`: the instrument's candle series (merged and
+#: daily), the benchmark series, the anchor time, the ids, the price-source
+#: rule and the CODE. Equal digests mean an equal study.
+STUDY_INPUTS_RECIPE = "event-study-inputs-v1"
+#: The code a study is a function of (M04 review F7): keyed on these paths'
+#: committed trees, not on HEAD, so a dashboard or docs commit does not make
+#: every study look new.
+STUDY_CODE_PATHS = ("src/impact", "src/domain", "src/marketdata", "src/data_access/impact_schema.py",
+                    "scripts/build_event_studies.py", "scripts/cache_price_candles.py")
+
+
+def series_digest(candles: List[Candle], daily_timestamps: List[datetime]) -> str:
+    """SHA-256 over every candle field the engine can read, and the session calendar."""
+    h = hashlib.sha256(STUDY_INPUTS_RECIPE.encode("utf-8"))
+    for c in candles:
+        h.update(json.dumps([c.timestamp.isoformat(), c.open, c.high, c.low, c.close, c.adjusted_close,
+                             c.volume, bool(getattr(c, "is_halted", False))]).encode("utf-8"))
+        h.update(b"\n")
+    h.update(b"|sessions|")
+    for moment in daily_timestamps:
+        h.update(moment.isoformat().encode("utf-8") + b"\n")
+    return h.hexdigest()
+
+
+def study_inputs_digest(canonical_event_id: str, instrument_id: str, anchor: Optional[datetime],
+                        instrument_series: str, benchmark_series: str, price_sources: str,
+                        code: str) -> str:
+    payload = json.dumps({"recipe": STUDY_INPUTS_RECIPE, "event": canonical_event_id,
+                          "instrument": instrument_id, "anchor": _iso(anchor),
+                          "instrument_series": instrument_series, "benchmark_series": benchmark_series,
+                          "benchmark_model": BenchmarkModel.MARKET_ADJUSTED.value,
+                          "price_sources": price_sources, "code": code}, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
 
 def load_candles(conn: sqlite3.Connection, instrument_id: str,
                  price_sources: str = "all-sources") -> Tuple[List[Candle], List[datetime]]:
@@ -224,6 +259,11 @@ def main() -> int:
                         help="all-sources (default, unchanged) or research-sources-v1 (opt-in, M03 "
                              "QB-070): read only the split-adjusted research source, never raw "
                              "operational IBKR bars.")
+    parser.add_argument("--incremental", action="store_true",
+                        help="M04 (QB-078): skip a study whose stored inputs digest "
+                             f"({STUDY_INPUTS_RECIPE}) equals this run's -- the result would be "
+                             "identical; its first computed_at is kept. Never skips when the code "
+                             "version is unknown. Without it every study is rebuilt (unchanged).")
     parser.add_argument("--apply", action="store_true",
                         help="Actually write. Without this the script is a dry run.")
     args = parser.parse_args()
@@ -242,27 +282,55 @@ def main() -> int:
         event_instruments = event_instruments[:args.limit]
     print(f"Evenimente de studiat: {len(event_instruments):,}")
 
-    benchmark_candles, _ = load_candles(conn, BENCHMARK_INSTRUMENT_ID, args.price_sources)
+    benchmark_candles, benchmark_sessions = load_candles(conn, BENCHMARK_INSTRUMENT_ID, args.price_sources)
     if not benchmark_candles:
         print("ATENTIE: niciun candle de benchmark (SPY) in cache. "
               "Randamentele ajustate la piata vor lipsi din toate studiile.")
 
     engine = EventStudyEngine()
     candle_cache: Dict[str, Tuple[List[Candle], List[datetime]]] = {}
+    series_cache: Dict[str, str] = {}
     studies = []
     quality_counts: Counter = Counter()
 
+    # M04 (QB-078): the anchors are read in one query, not one per event.
+    anchors: Dict[str, Optional[str]] = {}
+    wanted = sorted({row[0] for row in event_instruments})
+    for start in range(0, len(wanted), 500):
+        part = wanted[start:start + 500]
+        for canonical_event_id, first_reported_at in conn.execute(
+                "SELECT canonical_event_id, first_reported_at FROM canonical_events "
+                f"WHERE canonical_event_id IN ({','.join('?' * len(part))})", part):
+            anchors[canonical_event_id] = first_reported_at
+
+    from src.research.code_version import code_version_of, is_known
+    code = code_version_of(STUDY_CODE_PATHS)
+    benchmark_series = series_digest(benchmark_candles, benchmark_sessions)
+    stored_digests: Dict[str, str] = {}
+    can_skip = bool(args.incremental and code and is_known(code))
+    if args.incremental and not can_skip:
+        print("INCREMENTAL: code version unknown -- nothing is skipped, every study is rebuilt.")
+    if can_skip:
+        stored_digests = dict(conn.execute(
+            "SELECT i.study_id, i.inputs_digest FROM event_study_inputs i "
+            "JOIN event_studies s ON s.study_id = i.study_id WHERE i.recipe = ?", (STUDY_INPUTS_RECIPE,)))
+    skipped = 0
+
     for canonical_event_id, instrument_id, _ticker, _asset_class in event_instruments:
         anchor_publication = None
-        row = conn.execute(
-            "SELECT first_reported_at FROM canonical_events WHERE canonical_event_id = ?",
-            (canonical_event_id,)).fetchone()
-        if row and row[0]:
-            anchor_publication = datetime.fromisoformat(row[0])
+        first_reported_at = anchors.get(canonical_event_id)
+        if first_reported_at:
+            anchor_publication = datetime.fromisoformat(first_reported_at)
 
         if instrument_id not in candle_cache:
             candle_cache[instrument_id] = load_candles(conn, instrument_id, args.price_sources)
+            series_cache[instrument_id] = series_digest(*candle_cache[instrument_id])
         candles, daily_timestamps = candle_cache[instrument_id]
+        digest = study_inputs_digest(canonical_event_id, instrument_id, anchor_publication,
+                                     series_cache[instrument_id], benchmark_series, args.price_sources, code)
+        if can_skip and stored_digests.get(study_id_for(canonical_event_id, instrument_id)) == digest:
+            skipped += 1
+            continue
 
         study = engine.build_study(
             event_id=canonical_event_id,
@@ -276,23 +344,31 @@ def main() -> int:
             is_direct=True,
             session_timestamps=daily_timestamps,
         )
-        studies.append(study)
+        studies.append((study, digest))
         quality_counts[study.quality.level.value] += 1
 
     print("Calitate studii:")
     for level, n in quality_counts.most_common():
         print(f"  {level:16s} {n:>6,}")
 
-    usable = sum(1 for s in studies if s.quality.level.value != "unusable")
+    usable = sum(1 for s, _d in studies if s.quality.level.value != "unusable")
     print(f"Studii utilizabile: {usable:,} / {len(studies):,}")
+    if args.incremental:
+        print(f"INCREMENTAL ({STUDY_INPUTS_RECIPE}): {skipped:,} studii neschimbate, sarite")
 
     if not args.apply:
         print("DRY RUN — nimic nu a fost scris. Adaugati --apply pentru a scrie.")
         conn.close()
         return 0
 
-    for study in studies:
+    recorded_at = datetime.now(timezone.utc).isoformat()
+    for study, digest in studies:
         persist(conn, study)
+        # M04 (QB-078): the inputs this study was computed from (same transaction).
+        conn.execute("INSERT OR REPLACE INTO event_study_inputs "
+                     "(study_id, inputs_digest, recipe, code_version, recorded_at) VALUES (?,?,?,?,?)",
+                     (study_id_for(study.event_id, study.instrument_id), digest, STUDY_INPUTS_RECIPE,
+                      code, recorded_at))
     conn.commit()
     conn.close()
     print(f"SCRIS: {len(studies):,} studii de impact")

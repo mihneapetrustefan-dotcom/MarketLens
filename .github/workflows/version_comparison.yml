@@ -1,0 +1,57 @@
+name: Version comparison report (read-only, manual)
+
+# Mission M04, Phase 4 (P1). Compares the coexisting methodology versions
+# side by side on the PUBLISHED database (scripts/version_comparison_report.py)
+# and attaches the report to the run. Nothing is promoted, nothing is written
+# back, nothing is published: the database is read into an in-memory copy.
+#
+# Manual only (workflow_dispatch). Read-only permissions. No concurrency
+# group: the publication pointer is compare-and-swap, so a download always
+# reads one complete published database.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # A1: the working copy lives outside data/ (no --allow-protected-db).
+      - name: Prepare the CI working copy path (A1)
+        run: |
+          mkdir -p "$RUNNER_TEMP/marketlens-ci"
+          echo "ML_DB=$RUNNER_TEMP/marketlens-ci/marketlens_ci.db" >> "$GITHUB_ENV"
+
+      - name: Download database (verified publication pointer)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compare versions (read-only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/version-comparison"
+          python scripts/version_comparison_report.py --db "$ML_DB" --out "$RUNNER_TEMP/version-comparison"
+          cat "$RUNNER_TEMP"/version-comparison/version_comparison_*.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: version-comparison-${{ github.run_id }}
+          path: ${{ runner.temp }}/version-comparison/
+          retention-days: 30

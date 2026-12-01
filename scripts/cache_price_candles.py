@@ -435,13 +435,16 @@ def store_vintage(conn: sqlite3.Connection, instrument_id: str, interval: str, c
          c.close, c.adjusted_close, c.volume, "polygon", now)
         for c in candles
     ]
+    # M04 (QB-240): the count is the rows actually INSERTED; INSERT OR
+    # IGNORE skips a vintage row already stored, which len(rows) counted.
+    before = conn.total_changes
     conn.executemany("""
         INSERT OR IGNORE INTO price_candle_vintages
         (instrument_id, interval, timestamp, vintage_id, open, high, low, close,
          adjusted_close, volume, source, fetched_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
     """, rows)
-    return len(rows)
+    return conn.total_changes - before
 
 
 def store_candles(conn: sqlite3.Connection, instrument_id: str, interval: str, candles) -> int:
@@ -451,12 +454,14 @@ def store_candles(conn: sqlite3.Connection, instrument_id: str, interval: str, c
          c.close, c.adjusted_close, c.volume, "polygon", now)
         for c in candles
     ]
+    # M04 (QB-240): rows actually INSERTED (a refetch of stored bars is 0).
+    before = conn.total_changes
     conn.executemany("""
         INSERT OR IGNORE INTO price_candle_cache
         (instrument_id, interval, timestamp, open, high, low, close, adjusted_close, volume, source, fetched_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)
     """, rows)
-    return len(rows)
+    return conn.total_changes - before
 
 
 def record_fetch_outcome(conn: sqlite3.Connection, instrument_id: str, interval: str,
@@ -528,8 +533,11 @@ def refresh_minutes(conn: sqlite3.Connection, connector, instrument_id: str, sym
                              result.http_status, detail=result.detail)
         return 0
     n = store_candles(conn, instrument_id, "1m", result.candles)
-    record_request(conn, instrument_id, "1m", m_start, m_end, n)
-    record_fetch_outcome(conn, instrument_id, "1m", m_start, m_end, result.reason, row_count=n)
+    # M04 review (F13): the stored row_count keeps its meaning (rows FETCHED);
+    # the inserted count (QB-240) is what this function reports.
+    fetched = len(result.candles)
+    record_request(conn, instrument_id, "1m", m_start, m_end, fetched)
+    record_fetch_outcome(conn, instrument_id, "1m", m_start, m_end, result.reason, row_count=fetched)
     return n
 
 
@@ -572,14 +580,14 @@ def refresh_daily(conn: sqlite3.Connection, connector, instrument_id: str, symbo
     if vintage is not None:
         n = store_vintage(conn, instrument_id, "1d", candles, vintage)
         record_fetch_outcome(conn, instrument_id, "1d", fetch_start, fetch_end, "basis_break",
-                             row_count=n, partial_dropped=partial, detail=f"vintage {vintage}")
+                             row_count=len(candles), partial_dropped=partial, detail=f"vintage {vintage}")
         return "basis_break", n
     n = store_candles(conn, instrument_id, "1d", candles)
     # The recorded end is never in the future any more, so a range cannot
     # be marked complete before it happened.
-    record_request(conn, instrument_id, "1d", d_start, fetch_end, n)
+    record_request(conn, instrument_id, "1d", d_start, fetch_end, len(candles))
     record_fetch_outcome(conn, instrument_id, "1d", fetch_start, fetch_end, result.reason,
-                         row_count=n, partial_dropped=partial)
+                         row_count=len(candles), partial_dropped=partial)
     return "stored", n
 
 

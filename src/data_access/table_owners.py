@@ -172,6 +172,7 @@ OWNERS = {
     'event_participants': 'src/data_access/event_repository.py',
     'event_sectors': 'src/data_access/event_repository.py',
     'event_studies': 'scripts/build_event_studies.py',
+    'event_study_inputs': 'scripts/build_event_studies.py',  # M04 (QB-078)
     'event_study_returns': 'scripts/build_event_studies.py',
     'event_study_volatility': 'scripts/build_event_studies.py',
     'event_study_volume': 'scripts/build_event_studies.py',
@@ -279,6 +280,8 @@ OWNERS = {
     'signal_eligibility': 'src/trading/repository.py',
     'signal_evaluations': 'scripts/evaluate_signals.py',
     'signal_outcomes': 'scripts/evaluate_signals.py',
+    'signal_provenance': 'src/signals/provenance.py',  # M04 (P2), append-only
+    'signal_status_transitions': 'src/data_access/signal_repository.py',  # M04 (QB-112), append-only
     'signal_strategies': 'src/data_access/signal_repository.py',
     'signal_suppressions': 'src/data_access/signal_repository.py',
     'signals': 'src/data_access/signal_repository.py',

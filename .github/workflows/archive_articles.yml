@@ -66,9 +66,25 @@ concurrency:
 jobs:
   run-pipeline:
     runs-on: ubuntu-latest
+    timeout-minutes: 120   # M04 (QB-010)
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # M04 (QB-010): Python is set up BEFORE the first python3 call, so the
+      # database download runs on the pinned 3.12, not the runner image's python3.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # M04 (A1, owner decision): the working copy lives OUTSIDE data/, in
+      # $RUNNER_TEMP/marketlens-ci/, so no step needs --allow-protected-db.
+      # One variable for the job (`runner.temp` is not available in job-level env).
+      - name: Prepare the CI working copy path (A1)
+        run: |
+          mkdir -p "$RUNNER_TEMP/marketlens-ci"
+          echo "ML_DB=$RUNNER_TEMP/marketlens-ci/marketlens_ci.db" >> "$GITHUB_ENV"
 
       - name: Download database (verified publication pointer)
         env:
@@ -78,12 +94,7 @@ jobs:
         # chain is validated and the downloaded file must match its SHA-256.
         # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
         # there is no fallback to the legacy mutable db-latest/marketlens.db.
-        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+        run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Install dependencies
         run: pip install -r requirements.txt
@@ -98,18 +109,35 @@ jobs:
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
-        run: python run_daily.py --db data/marketlens.db --allow-protected-db
+        run: python run_daily.py --db "$ML_DB"
+
+      # M04 (QB-018): the canonical sync runs BEFORE archiving here too; archiving
+      # proceeds only when it succeeded, so no row leaves `articles` before it
+      # reaches `news_articles`. Idempotent, like in daily.yml.
+      - name: Sync canonical news table (TD-02)
+        id: sync_canonical
+        continue-on-error: true
+        run: python scripts/migrate_news_to_canonical.py --db "$ML_DB" --archive-dir data/archives
 
       # Fereastra de 60 de zile (nu 180): diagnosticul a aratat ca
       # aproape tot volumul provine din articole RECENTE, generate de
       # rularile zilnice — o fereastra de 180 de zile elibera doar 87
       # de articole. Istoricul NU se pierde: tot ce depaseste 60 de
       # zile ajunge in data/archives/, comprimat si complet.
+      # M04 (QB-018): archive only rows the canonical sync has copied.
       - name: Archive old articles (preserves history, shrinks live DB)
-        run: python scripts/archive_old_articles.py --keep-days 60 data/marketlens.db --allow-protected-db
+        if: steps.sync_canonical.outcome == 'success'
+        run: python scripts/archive_old_articles.py --keep-days 60 "$ML_DB" --archive-dir data/archives
+
+      # M04 (QB-018): said out loud when the archive step was skipped.
+      - name: Note a skipped archive (canonical sync did not succeed)
+        if: steps.sync_canonical.outcome != 'success'
+        run: |
+          echo "Archiving SKIPPED: the canonical news sync did not succeed (QB-018)." >> "$GITHUB_STEP_SUMMARY"
+          echo "The rows stay in articles; the next run syncs and archives them." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep database size under control (safety net)
-        run: python scripts/reduce_database_size.py --keep-days 14 data/marketlens.db --allow-protected-db
+        run: python scripts/reduce_database_size.py --keep-days 14 "$ML_DB"
 
       - name: Commit and push article archives (BEFORE the database is published)
         # The archive step moved old articles out of the database into
@@ -148,7 +176,7 @@ jobs:
         # based on the ledger commit read at download. If another workflow
         # published first, the push is rejected and this step FAILS (exit 4):
         # nothing is published, nothing is retried or rebased.
-        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db data/marketlens.db --allow-protected-db --state "$RUNNER_TEMP/db-publication-state.json"
+        run: python3 scripts/db_publication.py publish --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Commit and push the report (after the database is published)
         # Archives were pushed before publication (see above); only the

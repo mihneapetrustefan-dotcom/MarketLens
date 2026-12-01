@@ -100,6 +100,10 @@ def main() -> int:
                              "For research and for keeping the chain "
                              "exercised while no model passes the gate. "
                              "Everything produced is marked experimental.")
+    parser.add_argument("--label-version", default="v1",
+                        help="M04 (QB-095): the label DEFINITION the model must have been trained "
+                             "on (default v1, the legacy labels; pit-session-v1 for point-in-time). "
+                             "A newer model of another definition is never selected.")
     parser.add_argument("--apply", action="store_true",
                         help="Actually write. Without this the script is a "
                              "dry run.")
@@ -130,7 +134,8 @@ def main() -> int:
             max_age_days=(None if args.max_age_days == 0 else args.max_age_days),
             min_feature_coverage=args.min_feature_coverage,
             rescore=args.rescore,
-            policy=policy)
+            policy=policy,
+            label_version=args.label_version)
     except NoValidatedModel as error:
         line("NO VALIDATED MODEL AVAILABLE")
         print(error.report())

@@ -537,7 +537,8 @@ def executed_sql(source: str):
 #: M03: read-only diagnostics that may READ every table because they feed no
 #: stage (they write only report files). Each must open its database through
 #: the guard read-only with `query_only`, checked below, or it is an offender.
-READ_ONLY_REPORTS = {"data_health_report.py"}
+READ_ONLY_REPORTS = {"data_health_report.py",
+                     "version_comparison_report.py"}   # M04 (P1): same read-only criterion
 
 
 def _is_read_only_report(body):

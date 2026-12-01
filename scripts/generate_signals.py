@@ -161,11 +161,13 @@ def load_contexts(conn: sqlite3.Connection, limit: Optional[int]) -> List[Genera
     catalogue = load_model_catalogue(conn)
     horizon_days = STRATEGY.parameters.get("horizon_days")
     SELECTION_COUNTS.clear()
-    SELECTION_COUNTS.update({"superseded_refit": 0, "other_horizon": 0})
+    SELECTION_COUNTS.update({"superseded_refit": 0, "other_horizon": 0,
+                             # M04 (QB-113): excluded with a named reason.
+                             "unknown_horizon": 0, "unknown_specification": 0})
     for observation_id in list(by_observation):
         kept, counts = current_predictions(by_observation[observation_id], catalogue, horizon_days)
         for key, value in counts.items():
-            SELECTION_COUNTS[key] += value
+            SELECTION_COUNTS[key] = SELECTION_COUNTS.get(key, 0) + value
         if kept:
             by_observation[observation_id] = kept
             flagged[observation_id] = any(p.trained_model_id in small_sample_models for p in kept)
@@ -293,6 +295,11 @@ def main() -> int:
         print(f"  predictii lasate deoparte: {SELECTION_COUNTS.get('superseded_refit', 0):,} de la "
               f"reantrenari mai vechi ale aceleiasi specificatii, "
               f"{SELECTION_COUNTS.get('other_horizon', 0):,} de la modele pe alt orizont")
+    if SELECTION_COUNTS.get("unknown_horizon") or SELECTION_COUNTS.get("unknown_specification"):
+        # M04 (QB-113): fail closed, and say so.
+        print(f"  predictii excluse (M04): {SELECTION_COUNTS.get('unknown_horizon', 0):,} de la modele "
+              f"necunoscute sau fara eticheta, {SELECTION_COUNTS.get('unknown_specification', 0):,} "
+              f"fara specificatie")
 
     config = ValidationConfig(
         version="v1",

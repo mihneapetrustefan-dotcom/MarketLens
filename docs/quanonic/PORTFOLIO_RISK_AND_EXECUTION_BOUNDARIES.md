@@ -219,3 +219,20 @@ Unmeasurable loss (no equity, no baseline, an UNKNOWN order) refuses exposure-in
 trip no order passes, reductions included (the existing kill-switch rule). Baselines are recorded at the
 first `--apply` check of each UTC day/week, so a loss before that first check is not counted; equity is
 not reconstructed from fill history (gap).
+
+## 12. IBKR documentary notes (M04, 2026-11-30 / 12-01)
+
+**Documented by IBKR, not yet verified on a live paper session.** No code changed; no gateway, account or session
+was used. The sources were given by the owner and were not fetched in M04 (no network). [REPORTED]
+
+* **QB-159 — telling a paper account from a live one.** IBKR documents an `isPaper` field in the brokerage
+  accounts response (`/iserver/accounts`) and in the unsolicited account-update messages. A future paper-account
+  guard could check it before any session; until verified on a live paper session it is not relied on.
+  Sources: https://www.interactivebrokers.com/docs/web-api/v1/endpoints/accounts/receive-brokerage-accounts and
+  https://www.interactivebrokers.com/docs/web-api/v1/ws/unsolicited-messages/account-updates
+* **O-M03-1 — realized P&L.** IBKR documents realized P&L as NET of commissions. Any reconciliation that adds
+  commissions to IBKR's realized figure would double-count them. Source:
+  https://www.interactivebrokers.com/support/faq/content/profit-loss-calculated-86690221
+
+Unchanged: no broker connection, no orders, no paper or live session; `MARKETLENS_ALLOW_REAL_ORDERS`,
+`IBKR_PAPER_ORDERING_ENABLED` and `IBKR_ENVIRONMENT` were not touched.

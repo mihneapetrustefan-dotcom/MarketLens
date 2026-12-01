@@ -88,12 +88,9 @@ def code_version() -> str:
     records everything else rather than failing. An empty string is
     honest; a fabricated hash would not be.
     """
-    try:
-        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
-                             capture_output=True, text=True, timeout=5)
-        return out.stdout.strip() if out.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    # M04 (QB-126): a dirty working tree is visible in the promotion record.
+    from src.research.code_version import code_version as _current
+    return _current()
 
 
 def _write(conn: sqlite3.Connection, verdict: ModelEligibility, *,
@@ -175,10 +172,13 @@ def promote(conn: sqlite3.Connection, trained_model_id: str, *,
 
     # Retire the incumbent for this label FIRST, so there is never a
     # moment — even inside the transaction — when two models are active.
+    # M04 (QB-095): the incumbent is the active model of the same label NAME
+    # and label VERSION; a point-in-time model never retires the legacy one.
     incumbents = conn.execute("""
         SELECT trained_model_id FROM trained_models
-        WHERE status = ? AND label_name = ? AND trained_model_id != ?
-    """, (ModelStatus.ACTIVE.value, verdict.label_name,
+        WHERE status = ? AND label_name = ? AND COALESCE(label_version, 'v1') = ?
+          AND trained_model_id != ?
+    """, (ModelStatus.ACTIVE.value, verdict.label_name, verdict.label_version or "v1",
           verdict.trained_model_id)).fetchall()
     for (incumbent_id,) in incumbents:
         incumbent = eligibility(conn, incumbent_id)

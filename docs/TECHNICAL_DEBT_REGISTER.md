@@ -5382,3 +5382,67 @@ workflow run or deployment was used; no protected file was opened.
 
 **State.** Base HEAD `f224abc5689ae8b99680c19d16064ca80726d767`; see `COMMIT_RECORD.md` for the local commit (or why
 none was made).
+
+---
+
+## 2026-12-01 — Mission M04: models, signals, orchestration and CI (local commit, not deployed)
+
+Mission directory: `docs/quanonic/missions/M04_models_signals_orchestration_2026_11_30/` (report, closure matrix,
+versioning decisions, regression report, static checks, owner decisions, change manifest, commit record). No TD
+identifier is created, renumbered or removed. Everything below is implemented and TESTED in disposable copies,
+committed locally on `quanonic-local-m01-m03` (never pushed) and **not deployed**.
+
+**WP-4 (models, signals, outcomes).** `evaluation-contract-v2` is the default for NEW training/evaluation runs
+(label-availability purge QB-077/088, PIT cutoff mismatch excluded QB-083, answered clusters QB-089, untrainable
+families refused QB-091, linear family QB-093, per-row random baseline QB-094, deployed-vs-fold columns QB-101);
+NULL = v1, nothing stored is rewritten. Label-version selection (QB-095), PIT model identity `pit-v1` (QB-096),
+prediction status columns (QB-111), `signal-identity-v2` (QB-105), signal status log and status-as-of (QB-112),
+fail-closed prediction selection (QB-113), attribution readers pinned to one outcome version (QB-121, identity key
+change DEFERRED), as-of band as the new opt-in version `memory-v3` (QB-122), code version with dirty marker in every
+lineage record and cache key (QB-126/127), challenger origin-window refusal (QB-129), overlap window counting (QB-130), missing bound
+refused (QB-131, D20 mirroring DEFERRED), later-state and unclassified fields refused (QB-132), the
+`model_evaluations` rebuild refuses inside a transaction (QB-190), the three metadata-reading features cache-keyed
+on their context (QB-249; definitions unchanged; stage 7 corrects affected stored values with revisions; owner
+question O-M04-9), RSI text (QB-255), read-only duplicate-comparison audit (QB-253; the real-database cause is the owner's run).
+
+**WP-5 (orchestration, CI, documentation).** Stage gating and dependency skips named (QB-001), opt-in stages in the
+verdict (QB-002), dashboard commit without `|| true` (QB-003), timeouts and Python before the first call (QB-010;
+SHA pinning DEFERRED, needs network, OG-3), permissions (QB-011), requirements (QB-014), failure e-mails (QB-015),
+archive only after a successful sync (QB-018), batched populate and fusion lookups (QB-036, QB-057 partial), fusion
+fails closed on an unmapped id (QB-058), incremental event studies (QB-078 partial: observations still rebuilt),
+monitoring report (QB-097), ledger identity names file and commit (QB-203), true insert counts (QB-240), strict
+dashboard JSON (QB-248), archive bounds (QB-256); documentation corrections QB-187, 208, 209, 213, 243, 251, 252 in
+`docs/quanonic/M04_DOCUMENTATION_CORRECTIONS.md` and the suite.
+
+**Phase 3–4.** A1: the CI working copy is `$RUNNER_TEMP/marketlens-ci/marketlens_ci.db`; no workflow passes
+`--allow-protected-db`. Report-only data-health step. QB-189 remainder adopted. P1 version-comparison report and
+manual workflow; P2 append-only `signal_provenance` with `scripts/explain_signal.py --explain`.
+
+**Unchanged (owner decisions):** scheduled attribution v1, Outcome v2 not promoted, no M03 opt-in promoted,
+`QUANT_PIT_PATH` not enabled, no re-basing, `fusion_timeline`, canonical identities and recipes, raw pruning
+unwired, unique indexes readiness-only, O-M03-2.
+
+### By-reference note (QB-244) — the 2026-11-13 entry and the scheduled default
+
+The 2026-11-13 entry is titled "(local, uncommitted, opt-in)". Read with that entry: only the point-in-time labels
+(`pit-study-v1` / `pit-session-v1`, gated by `QUANT_PIT_PATH`) and outcome method `v2` are opt-in. Walk-forward
+validation (`train_models.py` default), the price-basis vintage handling (`price_candle_vintages`) and the signal
+fixes listed there become the scheduled default as soon as that work is merged and pushed. As of this entry none of
+it is deployed.
+
+### By-reference note (QB-245) — TD-29, TD-30, TD-31 after the 12–13 November and M04 work
+
+The latest TD-29/TD-30/TD-31 statements predate the 2026-11-12 and 2026-11-13 local fixes. Read with them:
+**TD-29** — the opt-in point-in-time path uses `pit-availability-v1`. M04's training purge (evaluation-contract-v2)
+never treats a legacy label as known before its end session's published close, but for New-York-midnight US
+stamps the existing +1 day allowance is already later, so that bound does not bind today. The scheduled legacy
+studies (stages 5–6) still treat a day bar as known from its stamp: OPEN for the scheduled default. **TD-30** — `pit-session-v1`
+defines dN as exactly N sessions (opt-in); the legacy labels are unchanged: OPEN for the scheduled default.
+**TD-31** — the two context-reading event features are cache-keyed on their context by M04 (QB-249; definitions
+unchanged); their constancy in T7 was not re-measured (T7 is protected): OPEN.
+
+### By-reference note (QB-246) — TD-20's "owner decision" on `fingerprint`
+
+The TD-20 T4 entry offers the owner a decision on when to run with `--identity-scheme fingerprint`. Decision D3
+(do not change the canonical identity scheme, fingerprints or recipes) now rules that option out: the switch stays
+implemented, gated and unused. Taking it would need a new owner decision superseding D3.

@@ -310,8 +310,13 @@ class EventRepository:
 
     # ---------------- read ----------------
 
-    def _hydrate(self, row: sqlite3.Row) -> StructuredEvent:
+    def _hydrate(self, row: sqlite3.Row, children: Optional[Dict[str, list]] = None) -> StructuredEvent:
         event_id = row["event_id"]
+        if children is not None:
+            # M04 (QB-057): the child lists were read in one batch by
+            # get_many(), in exactly the per-event order below.
+            return self._build(row, children["participants"], children["evidence"],
+                               children["instruments"], children["sectors"])
 
         # CHILD-ROW ORDER IS EXPLICIT (TD-35 review finding L-1).
         # Consumers read these lists positionally: fusion takes
@@ -340,6 +345,11 @@ class EventRepository:
         sectors = [r["sector_id"] for r in self._conn.execute(
             "SELECT sector_id FROM event_sectors WHERE event_id = ? ORDER BY sector_id",
             (event_id,)).fetchall()]
+        return self._build(row, participants, evidence, instruments, sectors)
+
+    def _build(self, row: sqlite3.Row, participants: list, evidence: list, instruments: list,
+               sectors: list) -> StructuredEvent:
+        event_id = row["event_id"]
 
         confidence_data = json.loads(row["confidence_json"] or "{}").get("components", {})
         confidence = EventConfidence(**{name: data["value"] for name, data in confidence_data.items()}) \
@@ -365,6 +375,51 @@ class EventRepository:
     def get(self, event_id: str) -> Optional[StructuredEvent]:
         row = self._conn.execute("SELECT * FROM events WHERE event_id = ?", (event_id,)).fetchone()
         return self._hydrate(row) if row else None
+
+    def get_many(self, event_ids: List[str], chunk: int = 500) -> Dict[str, StructuredEvent]:
+        """
+        M04 (QB-057): many events in five queries per chunk instead of five
+        per event. Each child list keeps EXACTLY the order `_hydrate` uses
+        (participants by entity_id, role; evidence by article_id; instruments
+        and sectors by id -- each a primary-key order, so total); the result
+        equals `{id: get(id)}` for every id that exists (tested).
+        """
+        out: Dict[str, StructuredEvent] = {}
+        ids = list(dict.fromkeys(event_ids))
+        for start in range(0, len(ids), chunk):
+            part = ids[start:start + chunk]
+            marks = ",".join("?" * len(part))
+            rows = {row["event_id"]: row for row in self._conn.execute(
+                f"SELECT * FROM events WHERE event_id IN ({marks})", part).fetchall()}
+            children: Dict[str, Dict[str, list]] = {
+                event_id: {"participants": [], "evidence": [], "instruments": [], "sectors": []}
+                for event_id in rows}
+            for r in self._conn.execute(f"SELECT * FROM event_participants WHERE event_id IN ({marks}) "
+                                        f"ORDER BY event_id, entity_id, role", part).fetchall():
+                if r["event_id"] in children:
+                    children[r["event_id"]]["participants"].append(EventParticipant(
+                        entity_id=r["entity_id"], role=ParticipationRole(r["role"]),
+                        entity_type=r["entity_type"], resolution_confidence=r["resolution_confidence"]))
+            for r in self._conn.execute(f"SELECT * FROM event_evidence WHERE event_id IN ({marks}) "
+                                        f"ORDER BY event_id, article_id", part).fetchall():
+                if r["event_id"] in children:
+                    children[r["event_id"]]["evidence"].append(EventEvidence(
+                        article_id=r["article_id"], source_id=r["source_id"], source_name=r["source_name"],
+                        published_at=_parse(r["published_at"]), excerpt=r["excerpt"],
+                        is_syndicated=bool(r["is_syndicated"])))
+            for r in self._conn.execute(f"SELECT event_id, instrument_id FROM event_instruments "
+                                        f"WHERE event_id IN ({marks}) ORDER BY event_id, instrument_id",
+                                        part).fetchall():
+                if r["event_id"] in children:
+                    children[r["event_id"]]["instruments"].append(r["instrument_id"])
+            for r in self._conn.execute(f"SELECT event_id, sector_id FROM event_sectors "
+                                        f"WHERE event_id IN ({marks}) ORDER BY event_id, sector_id",
+                                        part).fetchall():
+                if r["event_id"] in children:
+                    children[r["event_id"]]["sectors"].append(r["sector_id"])
+            for event_id, row in rows.items():
+                out[event_id] = self._hydrate(row, children[event_id])
+        return out
 
     def find_candidate_events(self, event: StructuredEvent, window_days: int = 7) -> List[StructuredEvent]:
         """

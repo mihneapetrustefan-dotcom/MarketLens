@@ -119,6 +119,12 @@ Used throughout the suite:
 Pages state the tag where the distinction matters; untagged statements about code are VERIFIED
 against source.
 
+## Mission M04 (2026-11-30 / 12-01)
+
+Models, signals, orchestration and CI — implemented and tested in disposable copies, committed locally (never
+pushed), **not deployed**: [`missions/M04_models_signals_orchestration_2026_11_30/`](missions/M04_models_signals_orchestration_2026_11_30/00_MISSION_REPORT.md).
+Corrections to earlier pages: [M04_DOCUMENTATION_CORRECTIONS.md](M04_DOCUMENTATION_CORRECTIONS.md).
+
 ## Maintaining this suite
 
 * Each topic has one canonical page; other pages link to it rather than repeating it.

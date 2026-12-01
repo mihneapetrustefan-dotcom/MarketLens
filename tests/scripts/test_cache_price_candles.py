@@ -167,7 +167,9 @@ class TestRangeCaching(unittest.TestCase):
         n2 = store_candles(self.conn, "inst-1", "1d", candles)
         self.conn.commit()
         count = self.conn.execute("SELECT COUNT(*) FROM price_candle_cache").fetchone()[0]
-        self.assertEqual((n1, n2, count), (1, 1, 1))
+        # M04 (QB-240): the second call inserts nothing and now says so (it
+        # used to report len(rows) = 1 for a write INSERT OR IGNORE skipped).
+        self.assertEqual((n1, n2, count), (1, 0, 1))
 
 
 class TestMainDryRun(unittest.TestCase):
