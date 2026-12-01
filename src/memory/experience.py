@@ -93,11 +93,17 @@ def load_outcomes(conn: sqlite3.Connection, *,
                   outcome_version: str = OUTCOME_METHOD_VERSION,
                   since: Optional[str] = None,
                   limit: Optional[int] = None,
-                  exclude_horizons: Optional[Tuple[str, ...]] = None) -> List[Dict[str, Any]]:
+                  exclude_horizons: Optional[Tuple[str, ...]] = None,
+                  exclude_sql: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Phase 19 measurements, optionally only those that became knowable
     after `since` — which is how incremental updates avoid rebuilding
     the whole record (§55).
+
+    M05: `exclude_sql` is a trusted, module-built predicate (the protected-
+    content exclusion of src/safety/protected_content.py) ANDed into the
+    query, so a read-only report never reads the rows it excludes. Unused
+    by the pipeline stages; None keeps the query exactly as before.
     """
     if not _table_exists(conn, "outcome_measurements"):
         return []
@@ -112,6 +118,8 @@ def load_outcomes(conn: sqlite3.Connection, *,
         # study) exclude them in the query itself.
         sql += f" AND COALESCE(horizon, '') NOT IN ({','.join('?' * len(exclude_horizons))})"
         params.extend(exclude_horizons)
+    if exclude_sql:
+        sql += f" AND ({exclude_sql})"
     sql += " ORDER BY window_end, subject_id, horizon"
     if limit:
         sql += " LIMIT ?"

@@ -58,8 +58,9 @@ KEY_COLUMNS = ("experiment_id", "baseline_evaluator", "baseline_params_json", "c
                "label_version", "metric", "created_at", "name")
 
 #: Never read: the protected D20 experiment(s) (`exp-d20-reversal-anchor-v2-protected`).
+#: M05 (P4): the name is checked for "protected" too (brief §3.4: id OR name contains d20 or protected).
 PROTECTED_EXPERIMENT_SQL = ("experiment_id NOT LIKE '%d20%' AND experiment_id NOT LIKE '%protected%' "
-                            "AND COALESCE(name, '') NOT LIKE '%d20%'")
+                            "AND COALESCE(name, '') NOT LIKE '%d20%' AND COALESCE(name, '') NOT LIKE '%protected%'")
 
 #: The result columns compared between members of one group.
 RESULT_COLUMNS = ("effect", "effect_low", "effect_high", "baseline_oos_json", "candidate_oos_json")

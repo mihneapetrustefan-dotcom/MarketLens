@@ -236,3 +236,23 @@ was used. The sources were given by the owner and were not fetched in M04 (no ne
 
 Unchanged: no broker connection, no orders, no paper or live session; `MARKETLENS_ALLOW_REAL_ORDERS`,
 `IBKR_PAPER_ORDERING_ENABLED` and `IBKR_ENVIRONMENT` were not touched.
+
+## 13. Model selection pinned to one label definition (M05 P8, 2026-12-01)
+
+Owner decision O-M04-10, QB-095 remainder. Implemented locally, **not deployed**.
+
+| What | Before | After |
+|---|---|---|
+| Trading loop model gate (`TradingLoop._model_governance`, `src/trading/loop.py`) | judged **every** trained model, any label and any label version | judges only models of `SELECTION_LABEL_NAME` / `SELECTION_LABEL_VERSION` = `d5.abnormal_return` / `v1` (`src/modeling/selection.py`); a model of another label or version is never in the deployable map, so its signals read as not deployable |
+| No model of that definition, but other models exist | n/a | **fails closed**: the existing "model gate unreadable" path blocks the cycle with the message "no trained model of the pinned label …; models of other label definitions are never used" |
+| Empty registry | an answer, not a failure | unchanged |
+| `scripts/promote_model.py` | `--label` default: every label | `--label` / `--label-version` default to the pinned pair; promoting a model of another definition is refused (exit 2); demotion of any model stays possible |
+
+**Why that pair.** It is what the scheduled pipeline trains and scores: `pipeline.yml` stage 8 runs
+`train_models.py` with no `--label`/`--label-version` (`DEFAULT_LABEL = "d5.abnormal_return"`, default label version
+`LEGACY_LABEL_VERSION = "v1"`) and stage 9 runs `predict.py` with the same defaults (tested statically).
+
+**No order path, gate or broker code changed.** The diff touches only the model-gate method, the promotion CLI and
+one constant pair; a static test proves `_model_governance` is the only loop function that uses the pin and that it
+calls no submit/order/broker/IBKR/transport/risk/sizing code (`tests/safety/test_m05_model_selection_pin.py`).
+Nothing is promoted; real orders remain refused by the three layers of §6.

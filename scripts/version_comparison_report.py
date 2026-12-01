@@ -50,8 +50,12 @@ if REPO_ROOT not in sys.path:
 
 from src.data_access.connection import open_pipeline_db  # noqa: E402
 from src.safety.protected_paths import add_db_arguments, allow_from_args  # noqa: E402
+from src.safety.protected_content import PROTECTED_CONTENT_VERSION, exclusion_predicate  # noqa: E402
 
-REPORT_VERSION = "version-comparison-v1"
+#: M05 (P4): v2 = v1 plus the shared protected-content exclusion (rows derived
+#: from d20/d60 models, signals by horizon, protected experiments' window use,
+#: evaluations of d20/d60 models), applied in the SQL of every section.
+REPORT_VERSION = "version-comparison-v2"
 #: Never read (D20 study, protected): windows/horizons and the predictor.
 EXCLUDED_WINDOWS = ("d20", "20d", "60d", "d60")
 EXCLUDED_FEATURES = ("market.return_60d",)
@@ -79,6 +83,11 @@ def _columns(conn: sqlite3.Connection, table: str) -> set:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
+def _keep(conn: sqlite3.Connection, table: str, alias: str = "") -> str:
+    """M05: the protected-content exclusion for `table` (a predicate; never reads the rows it excludes)."""
+    return exclusion_predicate(table, lambda name: _columns(conn, name), alias=alias)
+
+
 def _absent(*names: str) -> Dict[str, Any]:
     return {"status": "absent", "missing": list(names)}
 
@@ -102,10 +111,12 @@ def _pair(conn: sqlite3.Connection, sql_a: str, sql_b: str, params: Tuple = ()) 
 def outcomes(conn) -> Dict[str, Any]:
     if "outcome_measurements" not in _tables(conn):
         return _absent("outcome_measurements")
+    keep = _keep(conn, "outcome_measurements")
     by_version = dict(conn.execute(f"SELECT method_version, COUNT(*) FROM outcome_measurements "
-                                   f"WHERE {_excluded_sql('horizon')} GROUP BY 1"))
+                                   f"WHERE {_excluded_sql('horizon')} AND {keep} GROUP BY 1"))
     base = ("SELECT subject_kind, subject_id, horizon, direction_result FROM outcome_measurements "
-            f"WHERE method_version = '{{v}}' AND status = 'available' AND {_excluded_sql('horizon')}")
+            f"WHERE method_version = '{{v}}' AND status = 'available' AND {_excluded_sql('horizon')} "
+            f"AND {keep.replace('{', '{{').replace('}', '}}')}")
     agreement = _pair(conn, base.format(v="v1"), base.format(v="v2"))
     return {"status": "ok", "rows_by_version": by_version, "direction_result_v1_vs_v2": agreement}
 
@@ -113,10 +124,12 @@ def outcomes(conn) -> Dict[str, Any]:
 def attribution(conn) -> Dict[str, Any]:
     if "error_attributions" not in _tables(conn):
         return _absent("error_attributions")
+    keep = _keep(conn, "error_attributions")
     by_version = dict(conn.execute(f"SELECT method_version, COUNT(*) FROM error_attributions "
-                                   f"WHERE role = 'primary' AND {_excluded_sql('horizon')} GROUP BY 1"))
+                                   f"WHERE role = 'primary' AND {_excluded_sql('horizon')} AND {keep} GROUP BY 1"))
     base = ("SELECT subject_kind, subject_id, horizon, error_type FROM error_attributions "
-            f"WHERE role = 'primary' AND method_version = '{{v}}' AND {_excluded_sql('horizon')}")
+            f"WHERE role = 'primary' AND method_version = '{{v}}' AND {_excluded_sql('horizon')} "
+            f"AND {keep.replace('{', '{{').replace('}', '}}')}")
     return {"status": "ok", "primaries_by_version": by_version,
             "error_type_v1_vs_v2": _pair(conn, base.format(v="v1"), base.format(v="attribution-v2"))}
 
@@ -125,22 +138,24 @@ def memory(conn) -> Dict[str, Any]:
     tables = _tables(conn)
     if "trading_experiences" not in tables:
         return _absent("trading_experiences")
+    keep_v1 = _keep(conn, "trading_experiences")
     out: Dict[str, Any] = {"status": "ok", "v1_rows": conn.execute(
-        f"SELECT COUNT(*) FROM trading_experiences WHERE {_excluded_sql('horizon')}").fetchone()[0]}
+        f"SELECT COUNT(*) FROM trading_experiences WHERE {_excluded_sql('horizon')} AND {keep_v1}").fetchone()[0]}
     if "trading_experiences_v2" not in tables:
         out["memory-v2"] = "not stored (build_memory.py --memory-version memory-v2 never ran)"
         return out
+    keep_v2 = _keep(conn, "trading_experiences_v2")
     out["rows_by_version"] = dict(conn.execute(f"SELECT memory_version, COUNT(*) FROM trading_experiences_v2 "
-                                               f"WHERE {_excluded_sql('horizon')} GROUP BY 1"))
-    base = (f"SELECT subject_kind, subject_id, horizon, experience_class FROM {{t}} "
-            f"WHERE {_excluded_sql('horizon')}{{v}}")
-    out["experience_class_v1_vs_v2"] = _pair(conn, base.format(t="trading_experiences", v=""),
-                                             base.format(t="trading_experiences_v2",
-                                                         v=" AND memory_version = 'memory-v2'"))
-    out["experience_class_v2_vs_v3"] = _pair(conn, base.format(t="trading_experiences_v2",
-                                                               v=" AND memory_version = 'memory-v2'"),
-                                             base.format(t="trading_experiences_v2",
-                                                         v=" AND memory_version = 'memory-v3'"))
+                                               f"WHERE {_excluded_sql('horizon')} AND {keep_v2} GROUP BY 1"))
+
+    def select(table: str, version: str = "") -> str:
+        return (f"SELECT subject_kind, subject_id, horizon, experience_class FROM {table} "
+                f"WHERE {_excluded_sql('horizon')} AND {_keep(conn, table)}{version}")
+    out["experience_class_v1_vs_v2"] = _pair(conn, select("trading_experiences"),
+                                             select("trading_experiences_v2", " AND memory_version = 'memory-v2'"))
+    out["experience_class_v2_vs_v3"] = _pair(conn, select("trading_experiences_v2",
+                                                          " AND memory_version = 'memory-v2'"),
+                                             select("trading_experiences_v2", " AND memory_version = 'memory-v3'"))
     return out
 
 
@@ -197,29 +212,32 @@ def feature_inputs(conn) -> Dict[str, Any]:
 def signal_identity(conn) -> Dict[str, Any]:
     if "signals" not in _tables(conn):
         return _absent("signals")
+    keep = _keep(conn, "signals")
     if "identity_version" not in _columns(conn, "signals"):
         return {"status": "ok", "by_identity_version": {"signal-identity-v1 (column absent)": conn.execute(
-            "SELECT COUNT(*) FROM signals").fetchone()[0]}}
+            f"SELECT COUNT(*) FROM signals WHERE {keep}").fetchone()[0]}}
     return {"status": "ok", "by_identity_version": dict(conn.execute(
-        "SELECT COALESCE(identity_version, 'signal-identity-v1'), COUNT(*) FROM signals GROUP BY 1"))}
+        f"SELECT COALESCE(identity_version, 'signal-identity-v1'), COUNT(*) FROM signals WHERE {keep} GROUP BY 1"))}
 
 
 def evaluation_contract(conn) -> Dict[str, Any]:
     if "model_evaluations" not in _tables(conn):
         return _absent("model_evaluations")
+    keep = _keep(conn, "model_evaluations")
     if "evaluation_contract_version" not in _columns(conn, "model_evaluations"):
         return {"status": "ok", "by_contract": {"evaluation-contract-v1 (column absent)": conn.execute(
-            "SELECT COUNT(*) FROM model_evaluations").fetchone()[0]}}
+            f"SELECT COUNT(*) FROM model_evaluations WHERE {keep}").fetchone()[0]}}
     return {"status": "ok", "by_contract": dict(conn.execute(
         "SELECT COALESCE(evaluation_contract_version, 'evaluation-contract-v1'), COUNT(*) "
-        "FROM model_evaluations GROUP BY 1"))}
+        f"FROM model_evaluations WHERE {keep} GROUP BY 1"))}
 
 
 def window_reuse(conn) -> Dict[str, Any]:
     if "autoresearch_window_usage" not in _tables(conn):
         return _absent("autoresearch_window_usage")
     from src.autoresearch import governance
-    recorded = [r[0] for r in conn.execute("SELECT window_key FROM autoresearch_window_usage")]
+    recorded = [r[0] for r in conn.execute(                              # M05: protected experiments excluded
+        f"SELECT window_key FROM autoresearch_window_usage WHERE {_keep(conn, 'autoresearch_window_usage')}")]
     rows = []
     for key in sorted(set(recorded), key=str):
         start, _, end = (key or "").partition("..")
@@ -238,7 +256,8 @@ def unexpectedness(conn) -> Dict[str, Any]:
         return _absent("outcome_measurements")
     from src.domain.memory_models import MIN_PATTERN_SAMPLE
     from src.memory.experience import expanding_unexpectedness, load_outcomes, load_unexpectedness
-    rows = load_outcomes(conn, exclude_horizons=EXCLUDED_WINDOWS)            # excluded in the SQL
+    rows = load_outcomes(conn, exclude_horizons=EXCLUDED_WINDOWS,            # excluded in the SQL
+                         exclude_sql=_keep(conn, "outcome_measurements"))   # M05: d20/d60-model subjects too
     bands = load_unexpectedness(conn, exclude_horizons=EXCLUDED_WINDOWS)
     as_of = expanding_unexpectedness(rows, minimum=MIN_PATTERN_SAMPLE)
     changed = same = undecided = 0
@@ -278,7 +297,8 @@ SECTIONS: List[Tuple[str, str, Callable]] = [
 def build_report(conn: sqlite3.Connection) -> Dict[str, Any]:
     report: Dict[str, Any] = {"report_version": REPORT_VERSION,
                               "generated_at": datetime.now(timezone.utc).isoformat(),
-                              "excluded": {"windows": list(EXCLUDED_WINDOWS), "features": list(EXCLUDED_FEATURES)},
+                              "excluded": {"windows": list(EXCLUDED_WINDOWS), "features": list(EXCLUDED_FEATURES),
+                                           "rule": PROTECTED_CONTENT_VERSION},
                               "sections": {}, "not_computable_here": NOT_COMPUTABLE_HERE}
     for key, _title, function in SECTIONS:
         try:

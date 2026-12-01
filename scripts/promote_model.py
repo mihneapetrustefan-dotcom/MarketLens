@@ -42,7 +42,9 @@ from src.data_access.model_promotion_schema import (
 )
 from src.data_access.model_schema import initialize_model_schema
 from src.modeling.promotion import PromotionRefused, demote, history, promote
-from src.modeling.selection import candidates
+from src.modeling.selection import (
+    SELECTION_LABEL_NAME, SELECTION_LABEL_VERSION, candidates, eligibility,
+)
 
 
 
@@ -50,11 +52,12 @@ def line(title: str) -> None:
     print(f"\n--- {title} " + "-" * max(0, 68 - len(title)))
 
 
-def show_candidates(conn, label_name) -> int:
-    pool = candidates(conn, label_name)
+def show_candidates(conn, label_name, label_version=SELECTION_LABEL_VERSION) -> int:
+    # M05 (P8, O-M04-10): the pool is one label DEFINITION (name AND version).
+    pool = candidates(conn, label_name, label_version)
     if not pool:
-        print("  No trained model exists"
-              + (f" for label {label_name!r}." if label_name else "."))
+        print(f"  No trained model exists for label {label_name!r} (label version {label_version!r}).")
+        print("  There is no fallback to another label or label version.")
         return 0
 
     line("MODELS")
@@ -86,8 +89,12 @@ def show_candidates(conn, label_name) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_db_arguments(parser)
-    parser.add_argument("--label", default=None,
-                        help="Restrict to models fitted against this label.")
+    # M05 (P8, O-M04-10): pinned by default to the label definition the
+    # scheduled pipeline trains (src/modeling/selection.py). Never "any".
+    parser.add_argument("--label", default=SELECTION_LABEL_NAME,
+                        help=f"Models fitted against this label (default {SELECTION_LABEL_NAME}).")
+    parser.add_argument("--label-version", default=SELECTION_LABEL_VERSION,
+                        help=f"Label version (definition) of those models (default {SELECTION_LABEL_VERSION}).")
     parser.add_argument("--list", action="store_true",
                         help="Show every model and why it passes or fails.")
     parser.add_argument("--history", action="store_true",
@@ -103,6 +110,11 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true",
                         help="Actually write. Without it this is a dry run.")
     args = parser.parse_args()
+
+    if not (args.label or "").strip() or not (args.label_version or "").strip():
+        # M05 (P8, review F8): an empty value would mean "every label" downstream.
+        print("REFUSED: --label and --label-version must name one label definition (no empty value).")
+        return 2
 
     if not os.path.exists(args.db):
         print(f"No database at {args.db}.")
@@ -133,7 +145,7 @@ def main() -> int:
         return 0
 
     if args.list or not args.model:
-        result = show_candidates(conn, args.label)
+        result = show_candidates(conn, args.label, args.label_version)
         if not args.model:
             print()
             print("  To promote:  --model <id> --approved-by <name> "
@@ -151,9 +163,24 @@ def main() -> int:
         return 2
 
     action = "DEMOTION" if args.demote else "PROMOTION"
+    if not args.demote:
+        # M05 (P8): a model is promoted only within the selected label
+        # definition. Demotion (withdrawal) stays possible for any model.
+        target = eligibility(conn, args.model)
+        exists = "no such trained model" not in target.reasons       # review F8: existence, not a field
+        if exists and (target.label_name != args.label
+                       or (target.label_version or "v1") != args.label_version):
+            line("REFUSED")
+            print(f"  {args.model} is trained on label {target.label_name!r} "
+                  f"(label version {target.label_version or 'v1'!r}); the selected definition is "
+                  f"{args.label!r} ({args.label_version!r}).")
+            print("  Promotion never falls back to another label definition; name it explicitly")
+            print("  with --label / --label-version if that is the intent.")
+            conn.close()
+            return 2
     if not args.apply:
         line(f"DRY RUN - {action}")
-        show_candidates(conn, args.label)
+        show_candidates(conn, args.label, args.label_version)
         print(f"  Would {action.lower()} {args.model}.")
         print("  Add --apply to write it.")
         conn.close()

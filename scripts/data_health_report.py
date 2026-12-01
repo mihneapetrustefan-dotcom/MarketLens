@@ -57,8 +57,15 @@ from src.safety.protected_paths import (  # noqa: E402
 )
 from src.data_access.connection import open_pipeline_db  # noqa: E402
 from src.data_access import unique_index_migrations as uim  # noqa: E402
+from src.safety.protected_content import (  # noqa: E402
+    PROTECTED_CONTENT_VERSION, exclusion_predicate,
+)
 
-REPORT_VERSION = "data-health-v1"
+#: M05 (P4): v2 = v1 with the protected D20 study excluded IN THE SQL of every
+#: section that can hold its rows (labels, windows, horizons, the predictor
+#: `market.return_60d`, rows derived from d20/d60 models); see
+#: src/safety/protected_content.py. Its rows are never selected or counted.
+REPORT_VERSION = "data-health-v2"
 #: Owner-configurable: a gap between consecutive daily bars longer than this
 #: many calendar days is reported (a long weekend plus a holiday is 4).
 PRICE_GAP_CALENDAR_DAYS = 5
@@ -149,9 +156,13 @@ def orphans(r: Reader) -> Dict[str, Any]:
             out[name] = {"status": "absent", "missing": str(missing)}
             continue
         where = f"AND {extra}" if extra else ""
+        # M05: the protected D20 study's rows are excluded before anything is counted.
+        keep = exclusion_predicate(child, r.columns)
+        keep_c = exclusion_predicate(child, r.columns, alias="c")
         total, nulls = r.one(f"SELECT COUNT(*), SUM(CASE WHEN {ccol} IS NULL THEN 1 ELSE 0 END) "
-                             f"FROM {child} WHERE 1=1 {where}")
+                             f"FROM {child} WHERE 1=1 {where} AND {keep}")
         dangling_sql = (f"FROM {child} c WHERE c.{ccol} IS NOT NULL {where.replace('AND ', 'AND c.', 1)} "
+                        f"AND {keep_c} "
                         f"AND NOT EXISTS (SELECT 1 FROM {parent} p WHERE p.{pcol} = c.{ccol})")
         rows, ids = r.one(f"SELECT COUNT(*), COUNT(DISTINCT c.{ccol}) {dangling_sql}")
         sample = [x[0] for x in r.all(f"SELECT DISTINCT c.{ccol} {dangling_sql} ORDER BY 1 LIMIT ?",
@@ -281,18 +292,22 @@ def review_cases(r: Reader) -> Dict[str, Any]:
 
 def pending_outcomes(r: Reader) -> Dict[str, Any]:
     r.need("outcome_measurements", "status", "method_version", "subject_kind")
-    rows = r.all("""
+    keep = exclusion_predicate("outcome_measurements", r.columns)          # M05: D20 never counted
+    rows = r.all(f"""
         SELECT method_version, subject_kind, COUNT(*) FROM outcome_measurements
-        WHERE status = 'pending' GROUP BY method_version, subject_kind ORDER BY method_version, subject_kind
+        WHERE status = 'pending' AND {keep}
+        GROUP BY method_version, subject_kind ORDER BY method_version, subject_kind
     """)
-    by_status = dict(r.all("SELECT status, COUNT(*) FROM outcome_measurements GROUP BY status"))
+    by_status = dict(r.all(f"SELECT status, COUNT(*) FROM outcome_measurements WHERE {keep} GROUP BY status"))
     return {"status": "ok", "pending": sum(x[2] for x in rows), "by_status": by_status,
             "pending_by_method": [{"method_version": m, "subject_kind": k, "pending": n} for m, k, n in rows]}
 
 
 def unknown_attributions(r: Reader) -> Dict[str, Any]:
     r.need("error_attributions", "subject_kind", "subject_id", "horizon", "error_type")
-    unknown_total = r.one("SELECT COUNT(*) FROM error_attributions WHERE error_type = 'unknown'")[0]
+    keep = exclusion_predicate("error_attributions", r.columns)            # M05: D20 never counted
+    keep_a = exclusion_predicate("error_attributions", r.columns, alias="a")
+    unknown_total = r.one(f"SELECT COUNT(*) FROM error_attributions WHERE error_type = 'unknown' AND {keep}")[0]
     if not r.has("outcome_measurements", "subject_kind", "subject_id", "horizon", "status", "method_version"):
         return {"status": "ok", "unknown": unknown_total, "outcomes": "absent",
                 "note": "outcome_measurements absent: settlement cannot be checked"}
@@ -304,7 +319,7 @@ def unknown_attributions(r: Reader) -> Dict[str, Any]:
         FROM error_attributions a
         LEFT JOIN outcome_measurements o ON o.subject_kind = a.subject_kind AND o.subject_id = a.subject_id
              AND o.horizon = a.horizon {version_join}
-        WHERE a.error_type = 'unknown' GROUP BY 1 ORDER BY 1
+        WHERE a.error_type = 'unknown' AND {keep_a} GROUP BY 1 ORDER BY 1
     """)
     by_outcome = dict(rows)
     stuck = sum(n for status, n in rows if status not in SETTLED_OUTCOME_STATUSES)
@@ -339,7 +354,8 @@ def unique_index_readiness(r: Reader) -> Dict[str, Any]:
         elif r.one("SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?", (spec.name,)):
             item["state"] = "exists"
         else:
-            dup = uim.duplicate_count(r.conn, spec)
+            dup = uim.duplicate_count(r.conn, spec,                             # M05: D20 never counted
+                                      extra_where=exclusion_predicate(spec.table, r.columns))
             item.update(state="duplicates" if dup["groups"] else "ready", duplicate_groups=dup["groups"],
                         duplicate_rows=dup["rows"],
                         examples=[list(map(str, e)) for e in list(dup["examples"])[:SAMPLE_SIZE]])
@@ -396,6 +412,7 @@ def build_report(conn: sqlite3.Connection, database_label: str, now: Optional[da
     now = now or datetime.now(timezone.utc)
     report: Dict[str, Any] = {"report_version": REPORT_VERSION, "generated_at": now.isoformat(),
                               "database": database_label, "tables_present": len(reader.tables),
+                              "protected_exclusion": PROTECTED_CONTENT_VERSION,
                               "sections": {}, "errors": []}
     for key, _title, section in SECTIONS:
         try:

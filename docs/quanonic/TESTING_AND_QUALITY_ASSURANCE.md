@@ -185,3 +185,23 @@ extended by owner decision P3 (`config/`, `deploy/`, `docs/PHASE_25_9B_PREREGIST
 * **Static checks:** ALL PASS ([`STATIC_CHECKS.md`](missions/M04_models_signals_orchestration_2026_11_30/STATIC_CHECKS.md)).
 * **Not covered here:** no workflow was run on GitHub; no real database was used (synthetic fixtures only);
   `TestDocumentedCounts` skips in a copy without `docs/` and is checked statically.
+
+## 11. M05 (2026-12-01)
+
+Runs on this laptop, in disposable copies, same procedure as §9/§10 (M04 `REGRESSION_REPORT.md` §1); details in
+[`missions/M05_real_data_and_release_preparation_2026_12_01/REGRESSION_REPORT.md`](missions/M05_real_data_and_release_preparation_2026_12_01/REGRESSION_REPORT.md).
+
+| Run | Modules | Tests | Skips | Failures |
+|---|---|---|---|---|
+| Phase 0 baseline (HEAD `50e0517`) | 222 | 6,163 | 2 | only class (c): 23 `git show HEAD:` sub-tests, the Windows launcher case |
+| Final (`final2`, final code) | 225 | 6,195 | 2 | the same (c) cases |
+
+New modules (all in `tests/safety/`): `test_m05_protected_content.py` (13: the SQL exclusion of the protected D20
+study in the read-only reports, on a synthetic database built with the project's schema initialisers),
+`test_m05_model_selection_pin.py` (14: P8 label-definition pin, fail-closed, CLI, static proof that no execution path
+changed), `test_m05_action_pinning.py` (5: every `uses:` pinned to a SHA; `on:`/`concurrency` fingerprints frozen from
+HEAD, so the schedule/concurrency property is now also checked **without `.git`**). No existing test was changed.
+
+**Real data.** M05 is the first mission to run project code on a copy of the published database (read-only reports
+and network-free shadow stages, outside the repository). Those runs are diagnostics, not tests: their results are
+in `REAL_DATA_DIAGNOSTICS.md` and `SHADOW_COMPARISON.md`, and they prove nothing about trading performance.

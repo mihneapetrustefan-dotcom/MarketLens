@@ -70,8 +70,14 @@ def _index_exists(conn: sqlite3.Connection, name: str) -> bool:
                         (name,)).fetchone() is not None
 
 
-def duplicate_count(conn: sqlite3.Connection, spec: UniqueIndex) -> Dict[str, object]:
-    """Duplicate groups/rows for the key (the partial predicate applied when its columns exist)."""
+def duplicate_count(conn: sqlite3.Connection, spec: UniqueIndex, *, extra_where: str = "") -> Dict[str, object]:
+    """
+    Duplicate groups/rows for the key (the partial predicate applied when its columns exist).
+
+    M05: `extra_where` (a trusted, module-built predicate, e.g. the protected-content
+    exclusion of src/safety/protected_content.py) narrows the rows a READ-ONLY report
+    counts. The migration itself never passes it, so what it checks is unchanged.
+    """
     cols = ", ".join(spec.columns)
     where = ""
     if spec.where:
@@ -80,6 +86,8 @@ def duplicate_count(conn: sqlite3.Connection, spec: UniqueIndex) -> Dict[str, ob
             where = f"WHERE {spec.where}"
     nonnull = " AND ".join(f"{c} IS NOT NULL" for c in spec.columns)
     where = f"{where} AND {nonnull}" if where else f"WHERE {nonnull}"
+    if extra_where:
+        where = f"{where} AND ({extra_where})"
     rows = conn.execute(f"SELECT {cols}, COUNT(*) FROM {spec.table} {where} "
                         f"GROUP BY {cols} HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC").fetchall()
     return {"groups": len(rows), "rows": sum(r[-1] for r in rows), "examples": rows[:5]}

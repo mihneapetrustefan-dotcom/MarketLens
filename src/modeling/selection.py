@@ -93,6 +93,20 @@ class SelectionPolicy(str, Enum):
 #: so the string in a log, a test and a report cannot drift apart.
 NO_VALIDATED_MODEL_AVAILABLE = "NO_VALIDATED_MODEL_AVAILABLE"
 
+#: M05 (P8, owner decision O-M04-10): the label DEFINITION -- (label name,
+#: label version) -- by which the trading loop (`src/trading/loop.py`) and the
+#: promotion CLI (`scripts/promote_model.py`) select models. Owner-configurable.
+#: Default = what the scheduled pipeline trains and scores: `pipeline.yml`
+#: stage 8 runs `train_models.py --apply` with no --label/--label-version
+#: (DEFAULT_LABEL "d5.abnormal_return", --label-version default "v1"), and
+#: stage 9 runs `predict.py` with no --label/--label-version (defaults
+#: "d5.abnormal_return" / "v1"). The opt-in 8b trains pit-session-v1 models,
+#: which are therefore NOT selected unless an owner changes this pair.
+#: There is no fallback to "any label version": a caller that finds no
+#: model of this definition fails closed and says so.
+SELECTION_LABEL_NAME = "d5.abnormal_return"
+SELECTION_LABEL_VERSION = "v1"
+
 
 class NoUsableModel(Exception):
     """

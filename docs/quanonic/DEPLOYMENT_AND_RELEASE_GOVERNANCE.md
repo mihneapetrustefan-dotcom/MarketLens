@@ -132,3 +132,25 @@ and document; the owner decides and executes.
 * **Release check additions.** Before the push: the owner confirms the SMTP secrets exist (alerts log "not
   configured" otherwise) and reads the first runs' summaries (skips by dependency, data-health and monitoring
   reports). Rollback is an owner-approved revert commit.
+
+## 11. M05: real-data contact, action pinning and the release plan (2026-12-01)
+
+Implemented locally, committed only locally, **not deployed**.
+
+* **What is published today (VERIFIED 2026-12-01).** The deployed workflows still use the legacy mutable asset
+  `db-latest/marketlens.db` (319,500,288 B, SHA-256 `483b63d7…3c6e`, `Last-Modified` 2026-12-01 09:58:42 GMT); the
+  publication ledger is **not bootstrapped** (no `db-publication-ledger` branch is known locally). Read-only
+  diagnostics of that asset: `missions/M05_…/REAL_DATA_DIAGNOSTICS.md`.
+* **Shadow rehearsal.** The M04 code and the pre-remediation code (`f224abc`) were run back-to-back on two copies of
+  that asset, network-free stages only. No unexplained difference; the M03 history guarantees held on real data;
+  the M04 training stage fits a model where the deployed one abstains on every prediction. Details and limits:
+  `missions/M05_…/SHADOW_COMPARISON.md`.
+* **Action pinning (P7, QB-010 remainder, O-M04-6).** Every `uses:` (56 references, 3 actions) is pinned to a full
+  commit SHA with its tag as a comment: `actions/checkout@11d5960a… # v4` (= v4.4.0),
+  `actions/setup-python@a26af69b… # v5` (= v5.6.0), `actions/upload-artifact@ea165f8d… # v4` (= v4.6.2), resolved
+  with `git ls-remote` on 2026-12-01. No trigger, schedule or concurrency group changed (static test
+  `tests/safety/test_m05_action_pinning.py`, fingerprints frozen from HEAD `50e0517`). Nothing is deferred.
+* **Release and rollback plan (P6):** [`RELEASE_AND_ROLLBACK_PLAN.md`](RELEASE_AND_ROLLBACK_PLAN.md): preconditions,
+  options A (push the branch) / B (PR) / C (merge, first run manual or scheduled), the first-run checklist, rollback
+  with owner-run commands, and what M05 did not prove. A plan only: it authorises nothing.
+* The B-1, B-2, B-3 and B-6 blockers of §4 are unchanged (**OPEN**).

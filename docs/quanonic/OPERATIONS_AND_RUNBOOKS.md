@@ -221,3 +221,37 @@ source's manifest hashes are recorded in the new file; every recovered record ke
 and the recovery instant separately. Recovered history creates a new dataset version; it never rewrites the past
 experiment. Any recovery task follows this pattern (on copies only, never on `data/marketlens.db`, whose access
 rules are unchanged) rather than writing into an existing database. [VERIFIED: docstring and CLI; not run in M04]
+
+## R16. Read-only diagnostics on a copy of the published database (M05, 2026-12-01)
+
+The procedure Mission M05 used, for an owner who wants to repeat it. READ-ONLY for the published state; LOCAL-WRITE
+only in a folder **outside** the repository. Full record: [`missions/M05_real_data_and_release_preparation_2026_12_01/`](missions/M05_real_data_and_release_preparation_2026_12_01/).
+
+1. Make a workspace outside the repository: `…\marketlens\_m05_realdata\<UTC timestamp>\` with `download\`,
+   `pristine\`, `reports\`, `code_reports\`.
+2. Export the code (never run it from the repository): `git archive --format=zip -o <workspace>\code.zip HEAD --
+   src scripts tests .github config deploy requirements.txt README.md <root *.py>`; extract to `code_reports\`.
+3. Download the asset the deployed workflows use (today the legacy `db-latest/marketlens.db`; after the TD-35
+   bootstrap, the asset named by the ledger pointer) **as `published_copy.db`**, never as `marketlens.db` under a
+   `data\` folder. Check the length against `Content-Length`, the ETag before and after, and record the SHA-256.
+4. Prove the name is not protected: `protected_category(<path>)` → `None` (run from the code copy).
+5. Move it to `pristine\`, set the read-only attribute, then run only the vetted read-only reports with cwd = the code
+   copy: `data_health_report.py`, `version_comparison_report.py`, `model_monitoring_report.py`,
+   `audit_duplicate_comparisons.py`, each `--db <pristine> --out <workspace>\reports\<name>`. Re-check SHA-256 and
+   mtime after each.
+6. Copy only counts into any document; never titles, URLs, prices of rows or personal data.
+7. Delete every database copy at the end; keep the reports folder.
+
+The reports exclude the protected D20 study in their SQL (`src/safety/protected_content.py`,
+`protected-content-exclusion-v1`; M05). No ad-hoc SQL, no `sqlite3` shell on the copy.
+
+**Release and rollback** are planned (not executed) in [`RELEASE_AND_ROLLBACK_PLAN.md`](RELEASE_AND_ROLLBACK_PLAN.md).
+
+### M05 command-line changes (implemented locally, not deployed)
+
+| Command | Change |
+|---|---|
+| `scripts/promote_model.py` | `--label` now defaults to `d5.abnormal_return` (was: every label) and a new `--label-version` defaults to `v1`; `--list` shows that one label definition; promoting a model of another definition is REFUSED (exit 2) unless both flags name it; demotion stays possible for any model (P8, O-M04-10) |
+| `scripts/data_health_report.py` | report version `data-health-v2`: the protected D20 study is excluded in the SQL |
+| `scripts/version_comparison_report.py` | `version-comparison-v2`: the same exclusion in every section |
+| `scripts/audit_duplicate_comparisons.py` | also excludes an experiment whose NAME contains "protected" |

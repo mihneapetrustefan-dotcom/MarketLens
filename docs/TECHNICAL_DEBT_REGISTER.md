@@ -5446,3 +5446,43 @@ unchanged); their constancy in T7 was not re-measured (T7 is protected): OPEN.
 The TD-20 T4 entry offers the owner a decision on when to run with `--identity-scheme fingerprint`. Decision D3
 (do not change the canonical identity scheme, fingerprints or recipes) now rules that option out: the switch stays
 implemented, gated and unused. Taking it would need a new owner decision superseding D3.
+
+---
+
+## 2026-12-01 — Mission M05: first contact with real data (read-only), shadow rehearsal, release preparation (local commit, not deployed)
+
+Mission directory: `docs/quanonic/missions/M05_real_data_and_release_preparation_2026_12_01/`. No TD identifier is
+created, renumbered or removed. Implemented and TESTED in disposable copies, committed locally on
+`quanonic-local-m01-m03` (never pushed), **not deployed**.
+
+**Real data (P4).** The published asset `db-latest/marketlens.db` (319,500,288 B, SHA-256
+`483b63d79fc8d79f627925e22679f95ad665179772b5ae14768c3f0c14c83c6e`, downloaded 2026-12-01) was diagnosed read-only
+by the four vetted reports, after the protected D20 study was excluded in their SQL (`src/safety/protected_content.py`;
+`data-health-v2`, `version-comparison-v2`). Findings (counts in `REAL_DATA_DIAGNOSTICS.md`): 1,173 of 1,358 research
+observations and event studies and 428 of 592 signals reference a canonical event absent from `canonical_events`
+(F-R1, owner question O-M05-1); `events.ingestion_time` NULL on all 226 events (F-R2; filled by the TD-36 code once
+deployed); the 5 monitored d5 models have no non-abstention prediction after training (F-R4); unique keys ready (0
+duplicates); no opt-in version stored; memory-v3 would reclassify 964 of 25,067 outcomes. **QB-253 cause:** 18
+redundant drafts = 10 stage-14 proposal batches in which one recurring-error template proposes the same comparison
+once per error type; none was ever run.
+
+**Shadow rehearsal (P5).** `f224abc` vs `50e0517` on two copies of the asset, network-free stages: no unexplained
+difference. The M03 history guarantees held on real data (QB-123, QB-045, QB-191, TD-35 Stage 1 timestamps); the
+deployed training stage abstains on every prediction where the new code fits a walk-forward model (QB-231…235);
+QB-218 (`pit-availability-v1` in the scheduled feature stage) changes the value of 17,574 stored v1 features in place,
+prior values kept (owner question O-M05-5); `fusion_timeline.occurred_at`, `memory_patterns` and
+`outcome_aggregates` are rebuilt on every run by both codes (O-M05-6; `fusion_timeline` frozen by D5). Self-reported incident I-2: stages 7–9 compute or use `market.return_60d` and were rehearsed before that was
+noticed; no value of the predictor was compared or written to the repository. Every scheduled model consumes
+that predictor, so model-derived rows are reported as counts only (owner question O-M05-10). The independent
+review found two gaps in M05's own exclusion rule (signals via contributions/provenance, per-model cohorts);
+both were fixed and the re-run reports and comparison gave identical numbers.
+
+**Closed here.** QB-010 remainder (every `uses:` pinned to a commit SHA resolved with `git ls-remote`; nothing
+deferred; triggers/concurrency unchanged, static test); QB-095 remainder (O-M04-10: the trading loop and
+`promote_model.py` select only `d5.abnormal_return` / `v1`, fail closed otherwise; no order path changed); P6
+`docs/quanonic/RELEASE_AND_ROLLBACK_PLAN.md` (a plan only).
+
+**Owner decisions recorded as accepted (M05 brief §10):** O-M04-9 — QB-249 stays an in-place correction with
+revisions kept; O-M04-11 — stage-11 measurement of earlier signals waits for a successful 5→6→7→9→10 chain. Also
+applied: O-M04-1 (pandas Application Control errors stay environmental; not observed in M05), O-M04-2 (duplicate
+audit run on the real copy), O-M04-3/4/5/7 unchanged.

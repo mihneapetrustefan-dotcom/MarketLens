@@ -1493,13 +1493,28 @@ class TradingLoop:
         them.
         """
         try:
-            from src.modeling.selection import candidates
+            from src.modeling.selection import (
+                SELECTION_LABEL_NAME, SELECTION_LABEL_VERSION, candidates,
+            )
             from src.domain.model_models import ModelStatus
         except ImportError as error:
             return {}, {}, f"Phase 18 is not importable here: {error}"
 
         try:
-            verdicts = candidates(self.conn)
+            # M05 (P8, O-M04-10): only models of the pinned label DEFINITION
+            # (name AND version) are judged. A model of another label, or of
+            # another version of this label, is never deployable here.
+            if not SELECTION_LABEL_NAME or not SELECTION_LABEL_VERSION:
+                # An empty pin would mean "no filter" to candidates(): refuse it.
+                return {}, {}, ("the model-selection pin (SELECTION_LABEL_NAME / SELECTION_LABEL_VERSION "
+                                "in src/modeling/selection.py) is empty; no model is judged")
+            verdicts = candidates(self.conn, SELECTION_LABEL_NAME, SELECTION_LABEL_VERSION)
+            if not verdicts and candidates(self.conn):
+                # Models exist, none of the pinned definition: fail closed,
+                # visibly. No fallback to another label or label version.
+                return {}, {}, (f"no trained model of the pinned label {SELECTION_LABEL_NAME!r} "
+                                f"(label version {SELECTION_LABEL_VERSION!r}); models of other label "
+                                f"definitions are never used (src/modeling/selection.py)")
         except sqlite3.OperationalError as error:
             if "no such table" in str(error).lower():
                 # Nothing has ever been trained or promoted here. That

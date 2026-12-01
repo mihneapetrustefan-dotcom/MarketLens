@@ -125,6 +125,15 @@ Models, signals, orchestration and CI — implemented and tested in disposable c
 pushed), **not deployed**: [`missions/M04_models_signals_orchestration_2026_11_30/`](missions/M04_models_signals_orchestration_2026_11_30/00_MISSION_REPORT.md).
 Corrections to earlier pages: [M04_DOCUMENTATION_CORRECTIONS.md](M04_DOCUMENTATION_CORRECTIONS.md).
 
+## Mission M05 (2026-12-01)
+
+First contact with real data, read-only: the published database was downloaded and verified, diagnosed by the four
+vetted reports, and used for a shadow rehearsal of the pre-remediation code against the M04 code. Also: GitHub
+Actions pinned to commit SHAs, trading-loop and promotion model selection pinned to one label definition, and a
+[release and rollback plan](RELEASE_AND_ROLLBACK_PLAN.md) (a plan only). Everything is implemented locally and
+committed only locally: **not deployed**. Mission record:
+[`missions/M05_real_data_and_release_preparation_2026_12_01/`](missions/M05_real_data_and_release_preparation_2026_12_01/).
+
 ## Maintaining this suite
 
 * Each topic has one canonical page; other pages link to it rather than repeating it.

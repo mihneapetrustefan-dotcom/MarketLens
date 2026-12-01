@@ -28,3 +28,13 @@ every other branch untouched.
 
 (appended after the commit, in the working tree only — like M03's record, this file cannot contain its own commit
 id)
+
+| Field | Value |
+|---|---|
+| Commit | `50e051799244167a8d252235284aa7da6ef469db` |
+| Branch after the commit | `quanonic-local-m01-m03` at `50e0517` (no upstream; **not pushed**) |
+| Files | 114 changed (+6,718 / −1,091; includes the manifest, this record as committed, and `postflight_hashes.txt`) |
+| Pre-commit checks | staged list = planned list (114 = 114); no protected or pinned path staged; no binary entry; `docs/TECHNICAL_DEBT_REGISTER.md` +64 / −0 with the staged blob's first 268,244 bytes identical to HEAD's blob |
+| Left untracked (never staged) | the 3 `docs/QUANT_MODELS_V4_*` files and the 2 `docs/recovery/` files |
+| Other branches | unchanged (same tips as pre-flight: `backup-before-redact` 7cd520f, `fix-historical-retention` f224abc, `fix-nullable-evaluation-verdict` 8c5ab63, `fix/daily-pipeline-collision` f05ce23, `ibkr-paper-validation-fixes` 3eb8436, `main` 3a664d7) |
+| Hooks | none skipped (`--no-verify` not used) |
