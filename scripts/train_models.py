@@ -128,7 +128,8 @@ TRAIN_FRACTION = 0.7
 EMBARGO_DAYS = 6.0
 
 
-def load_dataset(conn: sqlite3.Connection, label_name: str
+def load_dataset(conn: sqlite3.Connection, label_name: str, *,
+                 exclude_protected_predictors: bool = False
                   ) -> Tuple[List[str], List[List[Optional[float]]], List[Optional[float]],
                              List[datetime], List[str], List[str], Counter]:
     """
@@ -158,10 +159,15 @@ def load_dataset(conn: sqlite3.Connection, label_name: str
     # ones (event_type, ticker, exchange) are excluded rather than
     # silently encoded — an arbitrary integer encoding would imply an
     # ordering that does not exist.
+    # M06 (A, feature-policy-v2): when asked (main() always asks), the protected
+    # predictors are excluded in the SQL, so no new model ever uses them. The
+    # frozen research scripts importing this function keep their recipe (review F2).
+    not_protected, protected_params = (training_dataset._not_protected_sql("qualified_name")
+                                       if exclude_protected_predictors else ("1=1", ()))
     feature_rows = conn.execute(f"""
         SELECT observation_id, qualified_name, value_json
-        FROM research_features WHERE observation_id IN ({placeholders})
-    """, observation_ids).fetchall()
+        FROM research_features WHERE observation_id IN ({placeholders}) AND {not_protected}
+    """, observation_ids + list(protected_params)).fetchall()
 
     by_observation: Dict[str, Dict[str, Optional[float]]] = defaultdict(dict)
     numeric_names = set()
@@ -187,7 +193,9 @@ def load_dataset(conn: sqlite3.Connection, label_name: str
             value = None
         labels[observation_id] = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
-    feature_names = sorted(numeric_names)
+    feature_names = sorted(name for name in numeric_names
+                           if not (exclude_protected_predictors
+                                   and name in training_dataset.PROTECTED_PREDICTORS))
     X, Y, cutoffs, cluster_ids, row_observation_ids = [], [], [], [], []
     for observation_id, cutoff_str, cluster_id, _quality in usable:
         if observation_id not in labels or labels[observation_id] is None:
@@ -504,9 +512,13 @@ def run_walk_forward(conn: sqlite3.Connection, args) -> int:
     nothing is written to `predictions` here (live scoring is predict.py's,
     and it refuses rows inside the model's training window).
     """
-    feature_names, rows, report = training_dataset.load_rows(conn, args.label, args.label_version)
+    # M06 (A): every model this script trains follows feature-policy-v2.
+    feature_names, rows, report = training_dataset.load_rows(conn, args.label, args.label_version,
+                                                             exclude_protected_predictors=True)
     print(f"Eticheta modelata      : {args.label}  (versiune: {args.label_version})")
     print(f"Politica de caracteristici: {report['feature_policy']}")
+    print(f"Politica de antrenare  : {report['training_feature_policy']} "
+          f"(predictori protejati exclusi: {', '.join(report['protected_predictors_excluded'])})")
     print("Observatii pe calitate :")
     for level, count in sorted(report["observations_by_quality"].items(), key=lambda kv: -kv[1]):
         print(f"  {level:12s} {count:>6,}")
@@ -526,6 +538,7 @@ def run_walk_forward(conn: sqlite3.Connection, args) -> int:
                                   bootstrap=args.bootstrap)
     versions = {"label_name": args.label, "label_version": args.label_version,
                 "feature_policy": report["feature_policy"],
+                "training_feature_policy": report["training_feature_policy"],
                 "availability_rule": AVAILABILITY_RULE_VERSION}
     result = wf.run(rows, feature_names, config, versions=versions)
     summary = result.summary
@@ -571,6 +584,7 @@ def run_walk_forward(conn: sqlite3.Connection, args) -> int:
             status=ModelStatus.EVALUATED, trained_at=datetime.now(timezone.utc))
         model.training_notes.append(
             f"fitted on every row with a resolved label; evaluated by walk-forward run {result.run_id}")
+        model.training_notes.append(training_dataset.TRAINING_POLICY_NOTE)
         if final["parameters"].get("insufficient_data") or final["parameters"].get("singular"):
             model.training_notes.append("the final fit is degenerate: the model will abstain")
         evaluation = walk_forward_evaluation(result, spec.name, model)
@@ -653,7 +667,7 @@ def main() -> int:
         return 1
 
     feature_names, X, Y, cutoffs, cluster_ids, row_observation_ids, quality_counts = load_dataset(
-        conn, args.label)
+        conn, args.label, exclude_protected_predictors=True)        # M06 (A): feature-policy-v2
 
     print(f"Eticheta modelata      : {args.label}")
     print("Observatii pe calitate :")
@@ -661,6 +675,8 @@ def main() -> int:
         print(f"  {level:12s} {count:>6,}")
     print(f"Randuri utilizabile (cu eticheta rezolvata): {len(X):,}")
     print(f"Caracteristici numerice: {len(feature_names)}")
+    print(f"Politica de antrenare  : {training_dataset.TRAINING_FEATURE_POLICY} (predictori protejati exclusi: "
+          f"{', '.join(training_dataset.PROTECTED_PREDICTORS)})")
 
     if len(X) < 10:
         print("\nPREA PUTINE DATE: sub 10 randuri utilizabile. Nu antrenez nimic.")
@@ -751,6 +767,7 @@ def main() -> int:
         feature_names=feature_names, window=window, cluster_count=test_clusters,
         test_cluster_ids=[cluster_ids[i] for i in test_idx],
     )
+    model.training_notes.append(training_dataset.TRAINING_POLICY_NOTE)
 
     # Predictions on the TEST set only. Training-set predictions are
     # in-sample and must never become signals — a signal derived from

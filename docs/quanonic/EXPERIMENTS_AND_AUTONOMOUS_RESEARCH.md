@@ -136,3 +136,27 @@ handoffs (`research_snapshot.py`), corpus versioning and recovery lineage (`corp
 * **QB-253.** `scripts/audit_duplicate_comparisons.py --db <copy> [--out <dir>]` (READ-ONLY) groups experiments by
   exactly the integrity check's `comparison_fingerprint` and classifies each group (different wording / results
   differ / not all run). Running it on the real database is the owner's (OWNER DECISION).
+
+## 9. M06: proposal de-duplication (2026-12-02)
+
+**Owner decision O-M05-4a. Implemented locally, TESTED on synthetic data, not deployed; stage 14 itself was never
+run by M06.** M05 traced the 18 redundant drafts (QB-253) to one template: three recurring error types resolve to
+ONE comparison (same arms, dataset and metric), and every proposal batch proposed it again.
+
+* `src/experiments/templates.propose_batch` (used by `run_experiment.py --propose`; `propose_all` returns its drafts)
+  groups the batch's proposals by `Experiment.comparison_fingerprint`: one draft per comparison, its name, source
+  reference and notes listing every trigger (`proposal-dedup-v1`).
+* A comparison that already exists as a NON-PROTECTED experiment, in any status, creates no draft: it is counted
+  ("deduplicated: N") and logged against the existing experiment. A different dataset snapshot (a longer record,
+  a later data cutoff) is a different comparison and gets a new draft.
+* The lookup excludes protected experiments in the SQL (protection rule v2); the protected experiment is never loaded.
+* A draft whose deterministic `experiment_id` already exists is never written again (the engine stores with
+  `INSERT OR REPLACE`): it is counted as deduplicated ("experiment_id already exists"), checked by existence only. A
+  draft that rule v2 itself excludes from the lookup (e.g. one naming a 20- or 60-day horizon) is therefore not
+  re-created either; a comparison that matches only a protected experiment does get its own (non-protected) draft
+  once. Drafts and log rows are committed separately, not in one transaction (M06 review F10).
+* `experiment_proposal_log` (new, additive, owner `src/experiments/templates.py`): APPEND-ONLY, one row per created
+  draft and per deduplicated comparison, written only with `--apply`. No experiment row is ever updated or deleted;
+  the 18 existing drafts stay as they are.
+* Tests: `tests/safety/test_m06_proposal_dedup.py`; the experiments write-allowlist test gains the log table.
+  Record: [`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).

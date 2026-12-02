@@ -50,7 +50,15 @@ if REPO_ROOT not in sys.path:
 
 from src.data_access.connection import open_pipeline_db  # noqa: E402
 from src.domain.experiment_models import DatasetSnapshot  # noqa: E402
+from src.safety.protected_content import (  # noqa: E402
+    PROTECTED_CONTENT_VERSION, exclusion_predicate, sqlite_columns_of,
+)
 from src.safety.protected_paths import add_db_arguments, allow_from_args  # noqa: E402
+
+#: M06 (B, O-M05-11b): v2 = the M05 audit with protection rule v2 applied to the
+#: experiments it reads (also experiments whose definition JSON names a protected
+#: label, window or predictor). The M05 audit had no version field (v1).
+REPORT_VERSION = "duplicate-comparisons-v2"
 
 #: The stored columns `comparison_fingerprint` is computed from.
 KEY_COLUMNS = ("experiment_id", "baseline_evaluator", "baseline_params_json", "candidate_evaluator",
@@ -126,8 +134,10 @@ def audit(conn: sqlite3.Connection) -> Dict[str, Any]:
                         and set(RESULT_COLUMNS) <= _columns(conn, "experiment_results"))
 
     by_key: Dict[str, List[Dict[str, Any]]] = {}
+    # M06 (B): the M05 filter AND protection rule v2 (never weaker than M05).
+    keep = exclusion_predicate("experiments", sqlite_columns_of(conn))
     for row in conn.execute(f"SELECT {', '.join(KEY_COLUMNS)} FROM experiments "
-                            f"WHERE {PROTECTED_EXPERIMENT_SQL} ORDER BY experiment_id"):
+                            f"WHERE {PROTECTED_EXPERIMENT_SQL} AND {keep} ORDER BY experiment_id"):
         record = dict(zip(KEY_COLUMNS, row))
         by_key.setdefault(comparison_key(record), []).append(record)
 
@@ -160,6 +170,9 @@ def to_markdown(report: Dict[str, Any]) -> str:
     lines = ["# Duplicate comparisons audit (QB-253)", "",
              f"- redundant experiments: {report.get('redundant', 0)}",
              f"- groups: {len(report.get('groups', []))}", ""]
+    if report.get("report_version"):
+        lines[1:1] = [f"- report version: {report['report_version']}; protection rule: "
+                      f"{report.get('protected_exclusion')}"]
     for group in report.get("groups", []):
         lines.append(f"## {group['cause']}: {group['experiments']} experiments, "
                      f"{group['distinct_results']} distinct result(s)")
@@ -178,7 +191,9 @@ def main(argv=None) -> int:
     conn = open_pipeline_db(args.db, apply=False, allow_protected=allow_from_args(args))
     try:
         conn.execute("PRAGMA query_only = ON")
-        report = audit(conn)
+        # M06 (B): the report names its version and the protection rule it applied.
+        report = {"report_version": REPORT_VERSION, "protected_exclusion": PROTECTED_CONTENT_VERSION,
+                  **audit(conn)}
     finally:
         conn.close()
     print(to_markdown(report))

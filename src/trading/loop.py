@@ -593,6 +593,11 @@ class TradingLoop:
                 entry.detail = "MODEL GATE UNREADABLE: " + governance_detail
                 result.block(BlockReason.MODEL_NOT_DEPLOYABLE,
                              governance_detail)
+            refused_models = getattr(self, "protected_predictor_refusals", None) or {}
+            if refused_models:
+                # M06 (A): display only; the refusal itself is in _model_governance.
+                entry.detail = ((entry.detail + "; ") if entry.detail else "") + (
+                    f"{len(refused_models)} model(s) {next(iter(refused_models.values()))}")
             eligibility_context = EligibilityContext(
                 as_of=anchor, prices=prices, price_ages_days=price_ages,
                 tradeable_instruments=None,
@@ -1492,9 +1497,12 @@ class TradingLoop:
         the two answers could disagree if the database moved between
         them.
         """
+        # M06 (A): reset on every call; filled below once the verdicts are read.
+        self.protected_predictor_refusals = {}
         try:
             from src.modeling.selection import (
-                SELECTION_LABEL_NAME, SELECTION_LABEL_VERSION, candidates,
+                REASON_PROTECTED_PREDICTOR_MODEL, SELECTION_LABEL_NAME, SELECTION_LABEL_VERSION,
+                candidates, protected_predictor_models,
             )
             from src.domain.model_models import ModelStatus
         except ImportError as error:
@@ -1515,6 +1523,9 @@ class TradingLoop:
                 return {}, {}, (f"no trained model of the pinned label {SELECTION_LABEL_NAME!r} "
                                 f"(label version {SELECTION_LABEL_VERSION!r}); models of other label "
                                 f"definitions are never used (src/modeling/selection.py)")
+            # M06 (A, O-M05-10c): a model whose stored feature list contains a
+            # protected predictor is never deployable, whatever its status.
+            refused = protected_predictor_models(self.conn) if verdicts else {}
         except sqlite3.OperationalError as error:
             if "no such table" in str(error).lower():
                 # Nothing has ever been trained or promoted here. That
@@ -1525,10 +1536,13 @@ class TradingLoop:
             return {}, {}, (f"the model gate raised "
                             f"{type(error).__name__}: {error}")
 
-        deployable = {v.trained_model_id: (v.status == ModelStatus.ACTIVE)
+        deployable = {v.trained_model_id: (v.status == ModelStatus.ACTIVE
+                                           and v.trained_model_id not in refused)
                       for v in verdicts if v.trained_model_id}
         statuses = {v.trained_model_id: getattr(v.status, "value", str(v.status))
                     for v in verdicts if v.trained_model_id}
+        self.protected_predictor_refusals = {
+            model_id: REASON_PROTECTED_PREDICTOR_MODEL for model_id in sorted(deployable) if model_id in refused}
         return deployable, statuses, ""
 
     def _lineage(self, result: CycleResult, evaluation: Any,

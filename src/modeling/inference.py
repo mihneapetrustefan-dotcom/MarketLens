@@ -67,15 +67,15 @@ from src.modeling.engine import ModelingEngine
 # this file already has one that means something entirely different.
 from src.modeling import selection as model_selection
 from src.modeling.selection import (
-    NO_VALIDATED_MODEL_AVAILABLE, ModelEligibility, NoUsableModel,
-    NoValidatedModel, SelectionPolicy,
+    NO_VALIDATED_MODEL_AVAILABLE, REASON_PROTECTED_PREDICTOR_MODEL, ModelEligibility,
+    NoUsableModel, NoValidatedModel, ProtectedPredictorModel, SelectionPolicy,
 )
 
 # Re-exported, not redefined. `NoUsableModel` lives in `selection` so
 # that `NoValidatedModel` can inherit from it; callers importing it
 # from here are unaffected, and catching the base still catches both.
 __all__ = [
-    "FeatureContractBroken", "NoUsableModel", "NoValidatedModel",
+    "FeatureContractBroken", "NoUsableModel", "NoValidatedModel", "ProtectedPredictorModel",
     "ScoringReport", "SelectionPolicy", "build_matrix", "candidates",
     "load_model", "save_predictions", "score",
 ]
@@ -208,6 +208,12 @@ def load_model(conn: sqlite3.Connection,
             f"Trained model {row[0]} stores no feature_names. Its "
             f"coefficients are positional and there is no way to know "
             f"which column each belongs to, so it cannot be applied.")
+    # M06 (A, O-M05-10c): fail closed on a model that uses a protected predictor.
+    protected = model_selection.protected_predictors_in(feature_names)
+    if protected:
+        raise ProtectedPredictorModel(
+            f"Trained model {row[0]} {REASON_PROTECTED_PREDICTOR_MODEL} "
+            f"[{', '.join(protected)}]")
 
     specification = ModelSpecification(
         model_id=row[1], name=row[3],
@@ -329,10 +335,13 @@ def build_matrix(conn: sqlite3.Connection, model: TrainedModel,
                 conn, observation_ids).items():
             by_observation[observation_id] = {name: value for name, value in values.items()
                                               if name in model.feature_names}
+    # M06 (review F6): the protected predictors are excluded in the SQL; a model
+    # that needs one was already refused by load_model.
+    not_protected, protected_params = training_dataset._not_protected_sql("qualified_name")
     for observation_id, name, value_json, as_of, source, calculation in conn.execute(f"""
         SELECT observation_id, qualified_name, value_json, as_of, source, calculation
-        FROM research_features WHERE observation_id IN ({placeholders})
-    """, observation_ids):
+        FROM research_features WHERE observation_id IN ({placeholders}) AND {not_protected}
+    """, list(observation_ids) + list(protected_params)):
         if name not in model.feature_names:
             continue          # not part of this model's contract
         if point_in_time and training_dataset.pit_exclusion_reason(

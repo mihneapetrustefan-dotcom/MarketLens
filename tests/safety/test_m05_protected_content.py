@@ -206,7 +206,7 @@ class TestPredicate(Fixture):
 class TestDataHealthReport(Fixture):
     def test_no_protected_id_is_counted_or_printed(self):
         report = dhr.build_report(self.ro(), "published_copy.db")
-        self.assertEqual(report["report_version"], "data-health-v2")
+        self.assertEqual(report["report_version"], "data-health-v3")   # M06 (B): rule v2
         self.assertEqual(report["protected_exclusion"], pc.PROTECTED_CONTENT_VERSION)
         self.assertNoProtected(report)
         self.assertNoProtected(dhr.to_markdown(report))
@@ -251,7 +251,7 @@ class TestUniqueIndexMigrationUnchanged(Fixture):
 class TestVersionComparisonReport(Fixture):
     def test_sections_exclude_protected_rows(self):
         conn = self.ro()
-        self.assertEqual(vcr.REPORT_VERSION, "version-comparison-v2")
+        self.assertEqual(vcr.REPORT_VERSION, "version-comparison-v3")   # M06 (B): rule v2
         identity = vcr.signal_identity(conn)
         self.assertEqual(sum(identity["by_identity_version"].values()), 2)
         contract = vcr.evaluation_contract(conn)

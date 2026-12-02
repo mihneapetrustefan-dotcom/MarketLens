@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -536,10 +537,135 @@ def propose_from_recurring_error(conn: sqlite3.Connection, error_type: str, *,
         created_by=created_by)
 
 
+#: M06 (C, owner decision O-M05-4a): proposal-time de-duplication by
+#: `Experiment.comparison_fingerprint` (what is measured, not how it is worded).
+PROPOSAL_DEDUP_VERSION = "proposal-dedup-v1"
+OUTCOME_CREATED = "created"
+OUTCOME_DEDUPLICATED = "deduplicated"
+
+
+@dataclass
+class ProposalBatch:
+    """
+    What one proposal pass would do. `proposals` are the NEW drafts (one per
+    comparison); `deduplicated` are comparisons that already exist as a
+    non-protected experiment (any status), so no draft is created for them.
+    Nothing is written until `record_proposal_batch` (with --apply).
+    """
+    batch_id: str
+    proposals: List[Experiment] = field(default_factory=list)
+    triggers: Dict[str, List[str]] = field(default_factory=dict)        # new experiment_id -> triggers
+    deduplicated: List[Dict[str, Any]] = field(default_factory=list)
+    merged_in_batch: int = 0
+
+
+def existing_comparisons(conn: sqlite3.Connection) -> Dict[str, str]:
+    """
+    `comparison_fingerprint -> experiment_id` (the oldest) of every stored
+    experiment in any status, EXCEPT the protected ones: they are excluded in
+    the SQL by protection rule v2 (src/safety/protected_content.py), so a
+    protected experiment is never loaded or matched. Read-only.
+    """
+    from src.experiments import api
+    from src.safety.protected_content import exclusion_predicate, sqlite_columns_of
+    initialize_experiment_schema(conn)
+    keep = exclusion_predicate("experiments", sqlite_columns_of(conn))
+    found: Dict[str, str] = {}
+    for (experiment_id,) in conn.execute(
+            f"SELECT experiment_id FROM experiments WHERE {keep} ORDER BY created_at, experiment_id").fetchall():
+        experiment = api.load(conn, experiment_id)
+        if experiment is not None:
+            found.setdefault(experiment.comparison_fingerprint, experiment_id)
+    return found
+
+
+def _merge(group: List[Experiment]) -> Experiment:
+    """
+    One draft for several triggers of ONE comparison (e.g. three recurring
+    error types that resolve to the same arms, dataset and metric). The first
+    proposal is kept; its name, source reference and notes list every trigger.
+    """
+    kept = group[0]
+    references = [p.hypothesis.source_reference for p in group]
+    if all(p.name.startswith("response to recurring ") for p in group):
+        kept.name = "response to recurring " + ", ".join(
+            p.name[len("response to recurring "):] for p in group)
+    else:
+        kept.name = f"{kept.name} (+{len(group) - 1} merged)"
+    kept.hypothesis.source_reference = ";".join(references)
+    kept.experiment_id = _experiment_id(kept.name, kept.hypothesis.conditions, kept.dataset.data_cutoff or "")
+    kept.notes.append(f"{PROPOSAL_DEDUP_VERSION}: one draft for {len(group)} triggers of one comparison: "
+                      + ", ".join(references))
+    return kept
+
+
+def propose_batch(conn: sqlite3.Connection, *, limit: int = 10, created_by: str = "",
+                  existing: Optional[Dict[str, str]] = None) -> ProposalBatch:
+    """
+    M06 (C): every proposal the record supports, DE-DUPLICATED by comparison.
+
+    Within the batch, proposals that measure the same comparison become ONE
+    draft listing every trigger. A comparison that already exists as a
+    non-protected experiment (any status) gets no new draft: it is counted
+    as deduplicated and logged (append-only) against that experiment.
+    Existing experiments are never modified or deleted. Proposes; never runs;
+    writes nothing (see `record_proposal_batch`).
+    """
+    import uuid
+    candidates = _propose_candidates(conn, limit=limit, created_by=created_by)
+    batch = ProposalBatch(batch_id=f"pb-{uuid.uuid4().hex[:16]}")
+    groups: Dict[str, List[Experiment]] = {}
+    for proposal in candidates:
+        groups.setdefault(proposal.comparison_fingerprint, []).append(proposal)
+    known = existing_comparisons(conn) if existing is None else existing
+    for fingerprint, group in groups.items():
+        triggers = [p.hypothesis.source_reference for p in group]
+        if fingerprint in known:
+            batch.deduplicated.append({"experiment_id": known[fingerprint], "comparison_fingerprint": fingerprint,
+                                       "triggers": triggers})
+            continue
+        draft = _merge(group) if len(group) > 1 else group[0]
+        # M06 review F10: an id that already exists is never written again (the
+        # engine stores with INSERT OR REPLACE). Existence only: the row is not read.
+        if conn.execute("SELECT 1 FROM experiments WHERE experiment_id = ?", (draft.experiment_id,)).fetchone():
+            batch.deduplicated.append({"experiment_id": draft.experiment_id, "comparison_fingerprint": fingerprint,
+                                       "triggers": triggers, "reason": "experiment_id already exists"})
+            continue
+        batch.merged_in_batch += len(group) - 1
+        batch.proposals.append(draft)
+        batch.triggers[draft.experiment_id] = triggers
+    return batch
+
+
+def record_proposal_batch(conn: sqlite3.Connection, batch: ProposalBatch, *, created_by: str = "") -> int:
+    """
+    APPEND-ONLY: one `experiment_proposal_log` row per created draft and per
+    deduplicated comparison. INSERT only; no row of any table is updated or
+    deleted. The caller commits. Returns the number of rows written.
+    """
+    initialize_experiment_schema(conn)
+    now = datetime.now(timezone.utc).isoformat()
+    rows = [(OUTCOME_CREATED, p.experiment_id, p.comparison_fingerprint, batch.triggers.get(p.experiment_id, []))
+            for p in batch.proposals]
+    rows += [(OUTCOME_DEDUPLICATED, d["experiment_id"], d["comparison_fingerprint"], d["triggers"])
+             for d in batch.deduplicated]
+    for index, (outcome, experiment_id, fingerprint, triggers) in enumerate(rows):
+        conn.execute("""
+            INSERT INTO experiment_proposal_log
+            (log_id, batch_id, outcome, experiment_id, comparison_fingerprint, triggers_json,
+             dedup_version, created_by, logged_at)
+            VALUES (?,?,?,?,?,?,?,?,?)
+        """, (f"{batch.batch_id}-{index:03d}", batch.batch_id, outcome, experiment_id, fingerprint,
+              json.dumps(triggers), PROPOSAL_DEDUP_VERSION, created_by, now))
+    return len(rows)
+
+
 def propose_all(conn: sqlite3.Connection, *, limit: int = 10,
                 created_by: str = "") -> List[Experiment]:
     """
-    Every proposal the current record supports, as DRAFTS.
+    Every proposal the current record supports, as DRAFTS -- since M06 (C)
+    de-duplicated by comparison (`propose_batch`): no draft repeats another
+    draft of the batch or an existing non-protected experiment.
 
     Bounded, and it does not run anything. §76 allows exposing "create
     experiment from memory" while keeping execution human-controlled,
@@ -547,6 +673,12 @@ def propose_all(conn: sqlite3.Connection, *, limit: int = 10,
     cannot generate ten thousand experiments and drown the family
     counts that make selection bias visible.
     """
+    return propose_batch(conn, limit=limit, created_by=created_by).proposals
+
+
+def _propose_candidates(conn: sqlite3.Connection, *, limit: int = 10,
+                        created_by: str = "") -> List[Experiment]:
+    """The proposals before de-duplication (the pre-M06 `propose_all` body, unchanged)."""
     from src.data_access.memory_schema import initialize_memory_schema
     initialize_memory_schema(conn)
 

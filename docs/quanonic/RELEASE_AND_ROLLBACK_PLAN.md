@@ -1,129 +1,159 @@
-# Release and rollback plan (M05, P6)
+# Release and rollback plan (M05 P6, updated by M06)
 
-> **A plan only.** Nothing here has been executed and nothing here authorises anything. Every step marked
+> **A plan only.** Nothing here has been executed and nothing here authorises anything. Every command marked
 > **owner runs** is the owner's to run, at a time the owner chooses. Status of the code it describes:
-> **implemented locally, committed only locally (branch `quanonic-local-m01-m03`), not pushed, not deployed.**
-> Written 2026-12-01 by Mission M05 from the repository state, the M05 real-data diagnostics and the M05 shadow
-> rehearsal ([`missions/M05_real_data_and_release_preparation_2026_12_01/`](missions/M05_real_data_and_release_preparation_2026_12_01/)).
+> **implemented locally; committed on branch `quanonic-local-m01-m03`; the branch is pushed to `origin` by M06 only
+> if the M06 push preconditions held (see the M06 [`COMMIT_RECORD.md`](missions/M06_release_readiness_2026_12_02/COMMIT_RECORD.md));
+> not merged, not deployed.** Updated 2026-12-02 by Mission M06 from the M05/M06 real-data work, the ledger bootstrap
+> rehearsal and the unique-index rehearsal ([`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/)).
+> The M05 version of this file is `git show d15421e:docs/quanonic/RELEASE_AND_ROLLBACK_PLAN.md`.
 
 ## 1. What would be released
 
 | Item | Value |
 |---|---|
-| Local branch | `quanonic-local-m01-m03`: `f224abc` (pushed as `origin/fix-historical-retention`) → `3ef3be8` (M01–M03) → `50e0517` (M04) → the M05 commit |
-| Default branch on GitHub | `main`; last fetched locally as `origin/main` `85489e3` (2026-11-17). The local `main` (`3a664d7`) is 330 commits behind it (automatic dashboard/data commits). **Not refreshed by M05 (no fetch allowed).** |
-| What runs on GitHub today | the workflows on `origin/main`: legacy database transfer (`gh release download/upload --clobber` of `db-latest/marketlens.db`), none of M02–M05 |
-| Workflow triggers (all versions) | `daily.yml` 3×/day and `pipeline.yml` Sun + Wed 02:00 UTC (**schedules run only from the default branch**); `tests.yml` on `push` to `main` and on every `pull_request`; every other workflow `workflow_dispatch` only |
-| Publication protocol in the new code | TD-35 scope B: immutable `marketlens-<sha256>.db` assets + hash-chained ledger on branch `db-publication-ledger`. **The ledger is not bootstrapped**: merged as is, every database workflow fails closed with `ledger_missing` (by design; B-3) |
+| Branch | `quanonic-local-m01-m03`: `f224abc` (= `origin/fix-historical-retention`) → `3ef3be8` (M01–M03) → `50e0517` (M04) → `d15421e` (M05) → the M06 commit |
+| Default branch on GitHub | `main`. `git ls-remote origin` on 2026-12-01T23:2xZ: **`1f2525ce…`**; the last local fetch (`origin/main`) is `85489e3` (2026-11-17), so `main` has moved since (automatic pipeline/dashboard commits). **Not fetched by any mission (forbidden)**; mergeability of the PR is unknown |
+| What runs on GitHub today | the workflows on `main`: the legacy database transfer (`gh release download/upload --clobber` of `db-latest/marketlens.db`); none of M02–M06 |
+| Publication protocol of the new code | TD-35 scope B: immutable `marketlens-<sha256>.db` assets + hash-chained ledger on branch `db-publication-ledger`. **Not bootstrapped**: `git ls-remote origin` shows no `db-publication-ledger` (2026-12-01) |
+| Published asset today | `db-latest/marketlens.db`, 319,500,288 B, SHA-256 `483b63d79fc8d79f627925e22679f95ad665179772b5ae14768c3f0c14c83c6e`, `ETag "0x8DF4F91AE56E3A4"`, `Last-Modified 2026-12-01 09:58:42 GMT` (identical at the M05 and M06 downloads) |
+| Workflow triggers (unchanged by M06) | schedules **only from the default branch**: `daily.yml` 13:00, 16:30, 21:15 UTC; `pipeline.yml` Sun + Wed 02:00 UTC. `tests.yml`: `push` to `main` and every `pull_request` (`contents: read`, no secret). Every other workflow: `workflow_dispatch` only, including `bootstrap_db_publication.yml` |
 
-## 2. Preconditions for a first release (all must hold)
+## 2. Release blockers and facts (M06)
 
-1. **Owner decision** to release, and which option (§3). Not taken by any mission.
-2. **SMTP secrets checked by the owner** (O-M04-8): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
-   `ALERT_EMAIL_TO` exist in the repository secrets (values never written anywhere). Without them a failed run only
-   logs "not configured" (QB-015).
-3. **Backup of the currently published state, taken immediately before the first run** (owner runs; §6.1): the
-   release asset `db-latest/marketlens.db` with its SHA-256, plus the ledger state (today: no ledger branch; after a
-   bootstrap: the `db-publication-ledger` head commit id and `ledger/db-publications.jsonl`).
-4. **TD-35 adoption blockers** (`DEPLOYMENT_AND_RELEASE_GOVERNANCE.md`): B-1 branch protection on
-   `db-publication-ledger`; B-2 runner verification on a disposable repository; B-3 the controlled adoption order
-   (bootstrap the ledger with the operator-verified SHA-256 of the backed-up asset, **before** any new-definition
-   writer runs, and with no old-definition writer running after the snapshot); B-6 asset retention decided.
-5. **M05 real-data findings resolved or explicitly accepted** (see §7 and the M05 owner questions O-M05-1…12):
-   in particular F-R1 (86 % of observations reference a missing canonical event) and the shadow finding that the
-   new training stage fits a model where the deployed one abstains (`SHADOW_COMPARISON.md` §3).
-6. **Action pins** (P7) reviewed: every `uses:` is pinned to a commit SHA resolved on 2026-12-01; the owner may
-   re-resolve them on the release day (`git ls-remote https://github.com/actions/<name>.git refs/tags/<tag>`).
-7. **Model selection pin** (P8): the trading loop and `promote_model.py` select only `d5.abnormal_return` / `v1`
-   (`src/modeling/selection.py`). No model is promoted; no order path is changed.
+1. **Without the ledger, the first run after a merge fails closed** (`LEDGER_BOOTSTRAP_REHEARSAL.md` §1; REHEARSED on
+   a disposable repository). Every database workflow starts with `scripts/db_publication.py download`
+   (24 workflows, e.g. `pipeline.yml:155`, `daily.yml:90`; 19 of them also publish); `resolve()` raises `ledger_missing`
+   (`src/pipeline/db_publication.py:588`) → exit 3 (`scripts/db_publication.py:123-126`) → the step and the job
+   fail. No later data step runs, nothing is published (`pipeline.yml` publish needs a successful durability step;
+   `daily.yml` publish has no `always()`), no dashboard commit; the failure alert e-mail fires. **There is no
+   fallback to the legacy asset** in any workflow except the operator-only bootstrap. Verdict: **BLOCKER for a working
+   release, no data risk** — the bootstrap (step 8) must happen before schedules are re-enabled.
+2. **The bootstrap workflow can only be dispatched after the merge** (GitHub lists `workflow_dispatch` workflows from
+   the default branch; `bootstrap_db_publication.yml` is not on `main` as last fetched). Hence the order in §3:
+   pause schedules → merge → bootstrap → verify → re-enable. Alternative (not rehearsed against GitHub): a local
+   bootstrap with `gh` before the merge (§3 step 8, variant B).
+3. **93 events may be deleted by the first stage-2 run** (`ARCHIVE_REHEARSAL.md`; REHEARSED on a real copy): with the
+   archives committed on this branch (`git archive d15421e -- data/archives`, 35 files up to `articles_2026-09`) the
+   new stage 2 still deletes the same 93 events as without archives (sources published 2026-09-03 → 2026-10-02, in
+   neither the live table nor those archives). CI uses the archives on `main`, which differ (`articles_2026-09` has
+   another blob on the last-fetched `main`; a `2026-10` file may exist on today's `main`). **Not verified.** Stop and
+   ask if the first run reports deletions (step 11).
+4. **Predictions after release are EXPERIMENTAL** (O-M05-2a): stage 9 runs `predict.py --experimental`; no model is
+   promoted and none passes its baselines (M05). No trading is enabled by anything here.
+5. **`feature-policy-v2`** (O-M05-10c): every model trained from now on excludes `market.return_60d`; a model whose
+   stored feature list contains it is refused by `predict.py` (exit 1, "REFUSED - PROTECTED PREDICTOR") and is never
+   deployable in the trading loop — but the loop's eligibility gate (unchanged by M06) still treats a non-deployable model as EXPERIMENTAL, so in a trading-loop session that allows experimental models its signals remain eligible (DEFERRED, O-M06-12). Every model on the published
+   database is such a model, so if stage 8 does not produce a new model (it trains on every scheduled run; `TRAIN`
+   defaults to true), or if a legacy model has status `active` (none has today; `select()` prefers an ACTIVE model even
+   under `--experimental`), stage 9 exits 1 and stage 10 is skipped by its gate — visible, no data risk.
+6. **Unique indexes** (O-M05-3b): `migrate_unique_indexes.py --apply` on a copy of the published database created
+   both indexes (0 duplicate groups over all rows), re-runs are idempotent (`UNIQUE_INDEX_REHEARSAL.md`). It is an
+   owner step (step 10); no workflow applies it.
 
-## 3. Release options (for the owner to choose; risks stated, no recommendation)
+## 3. Owner checklist (ordered; every command: **owner runs**)
 
-| Option | What happens on GitHub | Risks | Reversible by |
-|---|---|---|---|
-| **A. Push the branch only** (`git push origin quanonic-local-m01-m03`) | Nothing runs: no workflow listens to a push to this branch; schedules run only from `main`. The code becomes visible on GitHub and backed up off the laptop | none operational; the branch is public in a public repository (it carries no secret: M02–M05 scans). `backup-before-redact` must never be pushed | deleting the remote branch (owner) |
-| **B. Pull request into `main`** (after A) | `tests.yml` runs on the PR (read-only token, hermetic flag): the first GitHub run of the modified test workflow and of the pinned actions | merge conflicts with the 330 automatic commits on `main` (dashboard/data files); a red PR is information, not damage | closing the PR |
-| **C. Merge the PR** | the next schedule (`daily.yml` 13:00/16:30/21:15 UTC, `pipeline.yml` Sun/Wed 02:00 UTC) runs the new workflows | **without B-3 every database workflow fails closed (`ledger_missing`)**: no data loss, but the daily collection stops until the bootstrap; after B-3, the first real run of M02–M05 code on GitHub | revert of the merge (§6) |
-| **C1. First run as a manual dispatch** (after merge, schedules paused by the owner via the Actions UI "Disable workflow" on `daily.yml` and `pipeline.yml`) | the owner starts one `pipeline.yml` run with `include_price_cache` empty (= no Polygon) and watches it | one controlled run; the owner must remember to re-enable the schedules | re-enable / revert |
-| **C2. Wait for the schedule** | the first new run happens at the next cron slot | unattended first run; `daily.yml` runs 3×/day | revert |
+`<owner>/MarketLens` is the repository. Durations are estimates. "Stop and ask" means: do not continue; ask for a
+decision (a mission may help read-only).
 
-Facts that bound every option: dispatch inputs are never interpolated into scripts (M02); every data workflow has a
-timeout (M04); the dashboard commit fails loudly instead of `|| true` (M04 QB-003); a failed run e-mails only the
-workflow name, run link and commit (QB-015).
+| # | Step | Exact action / command (owner runs) | Expected duration | Stop and ask if |
+|---|---|---|---|---|
+| 1 | Confirm the pushed branch | `git ls-remote origin refs/heads/quanonic-local-m01-m03` | 1 min | the SHA is not the M06 commit in `COMMIT_RECORD.md` |
+| 2 | Decide to release | owner decision (no mission decides); read §2 and the M06 owner questions | — | any §2 item is not accepted |
+| 3 | SMTP check (O-M04-8) | GitHub → Settings → Secrets and variables → Actions: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `ALERT_EMAIL_TO` exist (never copy values anywhere); optionally Actions → `test_email.yml` → Run workflow | 5 min | a secret is missing (alerts would only log "not configured") |
+| 4 | Pause the schedules | Actions → `daily.yml` → ⋯ → Disable workflow; same for `pipeline.yml` | 2 min | a run of either is in progress (wait for it, then disable) |
+| 5 | Back up the published asset | see §5.1 (download with `curl.exe`, record SHA-256 and size) | 2–5 min | size ≠ the `Content-Length`, or the SHA-256 changes between two downloads |
+| 6 | Pull request and merge | GitHub web UI: New pull request, base `main` ← compare `quanonic-local-m01-m03`; wait for `tests.yml` (PR run); resolve conflicts in the UI; merge | 15–60 min | `tests.yml` fails; a conflict touches `src/`, `scripts/`, `tests/`, `.github/` or `data/archives/` |
+| 7 | Protect the ledger branch (TD-35 B-1), before it exists | Settings → Rules → New branch ruleset targeting the branch name `db-publication-ledger`: block force pushes and deletion (a ruleset can name a branch that does not exist yet; `bootstrap_db_publication.yml` asks for this before the dispatch) | 5 min | the rule cannot be created |
+| 8 | Bootstrap the ledger (E) | **Variant A (designed path):** Actions → "BOOTSTRAP - Database publication ledger" → Run workflow on `main`, `confirm` = `BOOTSTRAP`, `expected_sha256` = the step-5 SHA-256. **Variant B (local, before the merge; needs `gh` installed and authenticated by the owner; not rehearsed against GitHub):** from a checkout of this branch (cwd = the checkout): `python scripts/db_publication.py bootstrap --confirm BOOTSTRAP --repo <owner>/MarketLens --db <backup>\published_copy.db --expected-sha256 <sha> --workflow owner-bootstrap --workflow-run 1` | 5–10 min | the run is red; "REFUSED (digest_mismatch)" (the asset changed since step 5: redo step 5); "bootstrap_unavailable" (a ledger already exists) |
+| 9 | Verify the bootstrap | the bootstrap log says `BOOTSTRAPPED marketlens-<sha>.db at ledger <commit>` with `<sha>` = step 5; `git ls-remote origin refs/heads/db-publication-ledger` shows one commit; optionally `python scripts/db_publication.py status --repo <owner>/MarketLens` from a checkout (read-only git fetch) prints `"entries": 1` and that SHA | 5 min | any mismatch |
+| 10 | Unique indexes (F), optional before the first run | needs `gh` (owner). From a checkout of the merged `main` (cwd = the checkout), with `<dir>` an empty folder outside it: `python scripts/db_publication.py download --repo <owner>/MarketLens --db <dir>\published_copy.db --state <dir>\state.json`; `python scripts/migrate_unique_indexes.py --db <dir>\published_copy.db` (read-only plan: both `ready`); `python scripts/migrate_unique_indexes.py --db <dir>\published_copy.db --apply` (both `created`); `python scripts/db_publication.py publish --repo <owner>/MarketLens --db <dir>\published_copy.db --state <dir>\state.json --workflow owner-index-migration --workflow-run 1` (`PUBLISHED … parent <step-5 sha>`) | 10–15 min | the plan reports `duplicates`; the apply exits 3 (`refused`); publish exits 4 (a workflow published in between: redo from the download) or 3 |
+| 11 | First run, watched | Actions → `pipeline.yml` → Run workflow on `main`, `include_price_cache` empty (no Polygon); watch §4 | 30–60 min | the download step is refused; stage 2 reports deletions ("N randuri sterse cu dovada" with N > 0 — §2.3); any stage fails other than a documented skip |
+| 12 | Re-enable the schedules | Actions → `daily.yml` / `pipeline.yml` → Enable workflow | 2 min | step 11 was not clean |
+| 13 | Read-only follow-up | optional: a mission re-runs the M06 G reports on the newly published asset (download by HTTPS from the ledger asset) | — | — |
+
+Which workflows run when, after the merge: `tests.yml` on the merge push to `main`; `daily.yml` and `pipeline.yml`
+on their schedules once re-enabled; everything else only by manual dispatch.
 
 ## 4. First-run checklist (owner watches; read-only)
 
-1. **Job summary table "Pipeline run"**: every stage `success`, or `skipped` with the stated reason (stage 4/8 on a
-   refresh run; 6b/8b/11b while `QUANT_PIT_PATH` is not enabled; "skipped (dependency N: …)" means stage N failed).
-2. **Download step**: `DOWNLOADED verified marketlens-<sha256>.db … at ledger <commit>`; any `REFUSED (…)` stops the
+1. **Download step**: `DOWNLOADED verified marketlens-<sha256>.db … at ledger <commit>`; any `REFUSED (…)` stops the
    job by design.
-3. **Verify durability step**: `DURABILITY: {...}` with no revocation; publication is refused after a failed
-   verification (TD-35 B-4).
-4. **Data-health report** (report-only, summary + artifact `pipeline-reports-<run id>`): compare with
-   `REAL_DATA_DIAGNOSTICS.md` §2 of M05 (orphans, unique-index readiness 0/0, `events.ingestion_time`, absent tables
-   now present). A large change is a question, not an automatic failure.
-5. **Model monitoring report**: whether the new models still abstain everywhere (M05 §4) or score.
-6. **Publish step**: `PUBLISHED marketlens-<new sha256>.db parent <old sha256>` or `NOTHING TO PUBLISH`; exit 4
-   (`COMPARE-AND-SWAP REJECTED`) means another writer published first: nothing was published, nothing to repair.
-7. **Commit the rebuilt dashboard**: success, or a visible failure counted in the verdict.
-8. **Verdict line** ("Etape esuate: N") and, on failure, exactly one alert e-mail (no data in it).
-9. Afterwards, the owner may repeat M05 Phase 2 on the newly published asset (read-only) and compare.
+2. **Verify durability**: `DURABILITY: {...}` with no revocation; publication is refused after a failed verification.
+3. **Job summary "Pipeline run"**: every stage `success`, or `skipped` with the stated reason (stage 4 on a refresh
+   run; 6b/8b/11b while `QUANT_PIT_PATH` is not enabled; "skipped (dependency N: …)" means stage N failed).
+4. **Stage 2**: the line "Retentie randuri derivate (events)" and "SCRIS: … N randuri sterse cu dovada" — N = 0
+   expected if `main`'s archives hold the sources (§2.3); N > 0: stop and ask.
+5. **Stage 8**: "Politica de antrenare : feature-policy-v2 (predictori protejati exclusi: market.return_60d)"; a
+   walk-forward run and a final model, or a documented "PREA PUTINE DATE".
+6. **Stage 9**: `EXPERIMENTAL` scoring by the new model; "REFUSED - PROTECTED PREDICTOR" only if stage 8 made no model
+   or a legacy model is `active` (none is today: stop and ask).
+7. **Stage 14**: "new drafts: N   merged in this batch: M   deduplicated: K" (C): an existing comparison creates no draft.
+8. **Data-health / model-monitoring reports** (artifact `pipeline-reports-<run id>`): now `data-health-v3` /
+   `model-monitoring-v2` under `protected-content-exclusion-v2`; compare with `REAL_DATA_FOLLOWUP.md` (orphans,
+   unique-index state, `events.ingestion_time`).
+9. **Publish**: `PUBLISHED marketlens-<new>.db parent <old>` or `NOTHING TO PUBLISH`; exit 4 = another writer
+   published first (nothing published, nothing to repair).
+10. **Dashboard commit** succeeds or fails visibly; the verdict line and at most one alert e-mail (no data in it).
 
-## 5. What M05 proved and did not prove
+## 5. Rollback
 
-| Proved (VERIFIED / TESTED, 2026-12-01) | Not proved (NOT VERIFIED) |
-|---|---|
-| The published asset (319,500,288 B, SHA-256 `483b63d7…3c6e`) opens read-only with the four vetted reports, byte-identical afterwards | anything about GitHub runners, `gh` on runners, `GITHUB_TOKEN` permissions, the CAS push (B-2) |
-| Stages 1, 2, 3, 10, 11, 12, 13 of the M04 code run on a copy of the real data with exit 0 (and 7, 8, 9, run in error, also exit 0) | the network stages (4 price cache, collection in `daily.yml`, alerts) |
-| The new code's additive tables/columns are created on the real schema without error (`SHADOW_COMPARISON.md`) | publication (download/verify-durability/publish), the dashboard commit |
-| The history-preservation results in `SHADOW_COMPARISON.md` §4 (what was deleted or overwritten on each side, with causes) | schedules, concurrency between workflows, time limits, real-time behaviour |
-| The SQL exclusion rule for the protected D20 study (`src/safety/protected_content.py`) is TESTED on a synthetic fixture and was applied by the four reports and the comparison (REPORTED); limits: incident I-2 (stages 7–9 ran), and rows derived from models that consume `market.return_60d` are reported as counts (O-M05-10) | stages 5, 6, 14, 15, 16 (never run: protected-touching or publication) |
-| | any trading performance: nothing in M01–M05 is evidence of predictive or trading value |
-
-## 6. Rollback
-
-### 6.1 Before the first run: backup (owner runs)
+### 5.1 Backup before anything (owner runs)
 
 ```powershell
-# owner runs — read-only download of the current asset into a backup folder outside the repository
+# owner runs: read-only HTTPS download of the current asset into a backup folder outside the repository
 $b = "$env:USERPROFILE\Documents\marketlens\_release_backup\$(Get-Date -Format yyyyMMddTHHmmss)"
 New-Item -ItemType Directory -Force $b | Out-Null
-gh release download db-latest --repo <owner>/MarketLens --pattern marketlens.db --dir $b
-Get-FileHash -Algorithm SHA256 "$b\marketlens.db" | Format-List
+curl.exe -sS -L --fail --proto =https -o "$b\published_copy.db" "https://github.com/<owner>/MarketLens/releases/download/db-latest/marketlens.db"
+Get-FileHash -Algorithm SHA256 "$b\published_copy.db" | Format-List
+(Get-Item "$b\published_copy.db").Length
 ```
 
-Record the SHA-256 and size next to the date. After a bootstrap also record
-`git ls-remote origin refs/heads/db-publication-ledger` (owner runs).
+Keep the folder; record the SHA-256 and size next to the date (they are the bootstrap input of step 8).
 
-### 6.2 Revert the release (owner runs)
+### 5.2 Revert the release (owner runs)
 
-1. Pause the schedules: Actions → `daily.yml` / `pipeline.yml` → "Disable workflow" (owner, UI).
-2. Revert the merge on `main` and push (owner runs):
-   `git revert -m 1 <merge commit>` then `git push origin main`.
-3. If a new-definition run published a database: the previous database is the **parent** in the ledger and its asset
-   still exists (assets are immutable and never deleted). For the reverted (legacy) workflows the operative file is
-   `db-latest/marketlens.db`; restore it from the §6.1 backup only if it was changed (owner runs, deliberately with
-   `--clobber`, because that is the legacy protocol):
-   `gh release upload db-latest "<backup>\marketlens.db" --repo <owner>/MarketLens --clobber`.
-4. Verify (owner runs): download the asset again and compare its SHA-256 with the backup; for the ledger, run
-   `python scripts/db_publication.py status --repo <owner>/MarketLens` on a checkout of the new code: the whole chain
-   must validate (TD-35 checks: canonical lines, hash chain, parent = previous pointer). Never edit or force-push the
-   ledger branch (B-1).
-5. Re-enable the schedules.
+1. Pause the schedules (step 4).
+2. Revert the merge on `main` in the GitHub UI (the PR page → Revert → merge the revert PR).
+3. The reverted (legacy) workflows read `db-latest/marketlens.db`, which the new code never modifies (bootstrap and
+   publication leave it untouched: REHEARSED, `LEDGER_BOOTSTRAP_REHEARSAL.md`). Data published by the new code since
+   the release is NOT in it: it lives in the immutable `marketlens-<sha>.db` assets named by the ledger. To carry it
+   over, the owner may deliberately replace the legacy asset with the latest ledger asset (`gh release upload
+   db-latest <file> --repo <owner>/MarketLens --clobber`, the legacy protocol) — an owner decision.
+4. **The ledger cannot roll back to old content**: a digest is never published twice, so republishing an earlier
+   database is refused as a conflict (REHEARSED). A data rollback inside the ledger needs a NEW database file (new
+   digest) built deliberately from the old one (owner question O-M06-3). Never edit, delete or force-push the ledger
+   branch.
+5. **Unique indexes rollback** (step 10): download the current pointer, then
+   `python -c "import sqlite3; c = sqlite3.connect(r'<dir>\published_copy.db'); c.execute('DROP INDEX IF EXISTS uq_signals_identity_hash'); c.execute('DROP INDEX IF EXISTS uq_predictions_current_model_observation'); c.commit()"`
+   and publish it (a new digest). The additive columns `superseded_by` / `superseded_at` stay; the writers work with
+   and without the indexes (TESTED, `test_m06_unique_indexes.py`).
+6. Verify (backup SHA-256 vs the legacy asset; `db_publication.py status` validates the whole chain), then re-enable
+   the schedules.
 
 | Who | Does |
 |---|---|
-| Owner | every command above, every decision, the secrets, branch protection, enabling/disabling workflows |
-| Claude Code (on request, read-only) | prepare the commands, re-run the M05 read-only diagnostics on a downloaded copy, compare reports |
+| Owner | every command above, every decision, secrets, branch rules, enabling/disabling workflows, installing `gh` |
+| Claude Code (on request, read-only) | prepare commands, re-run the read-only reports on a downloaded copy, compare |
+
+## 6. What is proven and what is not
+
+| Proved (VERIFIED / TESTED / REHEARSED, 2026-12-01/02) | Not proved (NOT VERIFIED) |
+|---|---|
+| Published asset downloaded twice (M05, M06), identical; the four reports + the D diagnosis run read-only on it, byte-identical afterwards | anything on GitHub runners: `gh`, `GITHUB_TOKEN` permissions, the real CAS push (TD-35 B-2), schedules, concurrency between workflows |
+| The bootstrap → resolve → verified download → second publication → CAS rejection → tampered-asset and broken-chain refusals, on disposable local repositories (32/32) | the bootstrap against GitHub (variant A or B), the release upload, branch rules |
+| Stages 1, 2, 3, 10–13 of the new code on a real copy, with and without the committed archives; history preservation | the archives on today's `main` (§2.3); stages 4–9, 14–16 on real data (never run: network or protected-touching) |
+| Unique indexes on a real copy: ready, created, idempotent; writers on indexed synthetic copies | a duplicate INSERT on the real copy (no ad-hoc SQL allowed) |
+| `feature-policy-v2`, protection rule v2, proposal de-duplication: TESTED on synthetic data | **any predictive or trading value: none of M01–M06 is evidence of it** (M05: no model beats its baselines) |
 
 ## 7. Remaining owner gates
 
-| Gate | Content | M05 input |
+| Gate | Content | Input |
 |---|---|---|
-| OG-1 | PIT adoption (`QUANT_PIT_PATH`, pit-session-v1, the opt-in versions) | `REAL_DATA_DIAGNOSTICS.md` §3: no opt-in version is stored on the published database; memory-v3 would change the class of 964 of 25,067 outcomes |
-| OG-2 | Outcome v2 promotion | not computable on the published database (0 v2 rows) |
-| OG-3 | Commit strategy and TD-35 Stage 2 adoption (B-1, B-2, B-3, B-6), QB-007, concurrency | this plan; triggers/concurrency unchanged (P7 static test) |
-| OG-4 | TD-35 Stage 3–4 report and canonical versioning (incl. the attribution identity key, O-M04-5) | F-R1 orphans |
-| OG-5 | Broker, capture and market data | untouched; P8 changed no order path |
+| OG-1 | PIT adoption (`QUANT_PIT_PATH`, opt-in versions); `feature-policy-v2` is part of its trail | M05 `REAL_DATA_DIAGNOSTICS.md` §3; M06 A |
+| OG-2 | Outcome v2 promotion | not computable on the published database |
+| OG-3 | TD-35 Stage 2 adoption (B-1 step 8, B-2, B-3 = steps 4–9, B-6 asset retention), commit strategy | this plan; `LEDGER_BOOTSTRAP_REHEARSAL.md` |
+| OG-4 | Canonical versioning and repair of the dangling references | M06 D: 1,153 of 1,173 missing ids were canonical ids still named by a fusion decision |
+| OG-5 | Broker, capture, market data | untouched |
 | OG-6 | Re-basing | untouched |
-| OG-7 | Policy decisions (thresholds, cash, workflow dedup, licensing) | QB-253 duplicate drafts (O-M05-4) |
+| OG-7 | Policy decisions (thresholds, cash, workflow dedup, licensing) | M06 C de-duplicates new proposals; the 18 old drafts are kept |

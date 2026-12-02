@@ -197,6 +197,7 @@ OWNERS = {
     'fusion_timeline': 'scripts/fuse_events.py',
     'governance_revisions': 'src/data_access/governance_history.py',
     'hypothesis_families': 'src/experiments/templates.py',
+    'experiment_proposal_log': 'src/experiments/templates.py',   # M06 (C): append-only
     'ingestion_checkpoints': 'src/data_access/news_repository.py',
     'intraday_feature_values': 'src/capture/features.py',
     'limit_breaches': 'src/data_access/governance_repository.py',

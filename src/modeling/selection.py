@@ -72,6 +72,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from src.domain.model_models import (
     BaselineComparison, ModelEvaluation, ModelStatus,
 )
+from src.safety.protected_content import PROTECTED_PREDICTORS
 
 
 class SelectionPolicy(str, Enum):
@@ -122,6 +123,50 @@ class NoUsableModel(Exception):
     import NoUsableModel` keeps working and keeps meaning the same
     thing.
     """
+
+
+#: M06 (A, owner decision O-M05-10c): the named reason a model is refused when
+#: its STORED feature list contains a protected predictor of the D20 study.
+#: Only models trained before `feature-policy-v2` can carry one.
+REASON_PROTECTED_PREDICTOR_MODEL = (
+    "refused: the model's stored feature list contains a protected predictor "
+    f"({', '.join(PROTECTED_PREDICTORS)}); models trained before feature-policy-v2 are never "
+    "scored or deployed")
+
+
+class ProtectedPredictorModel(NoUsableModel):
+    """
+    M06 (A): raised instead of scoring with a model whose stored feature list
+    contains a protected predictor. A subclass of `NoUsableModel`, so every
+    caller that already fails closed on "no usable model" fails closed here.
+    """
+
+
+def protected_predictors_in(feature_names) -> List[str]:
+    """The protected predictors in a feature list (sorted, unique)."""
+    return sorted({name for name in (feature_names or ()) if name in PROTECTED_PREDICTORS})
+
+
+def protected_predictor_models(conn: sqlite3.Connection) -> Dict[str, List[str]]:
+    """
+    M06 (A): `trained_model_id -> protected predictors` for every trained model
+    whose stored feature list contains one. Fail closed: a feature list that is
+    not a readable JSON list counts as protected (it cannot be checked).
+    Reads only the feature NAMES; no feature value is read.
+    """
+    refused: Dict[str, List[str]] = {}
+    for trained_model_id, feature_names_json in conn.execute(
+            "SELECT trained_model_id, feature_names_json FROM trained_models"):
+        try:
+            names = json.loads(feature_names_json) if feature_names_json else []
+            if not isinstance(names, list):
+                raise ValueError("not a list")
+            found = protected_predictors_in(str(name) for name in names)
+        except (TypeError, ValueError):
+            found = ["<unreadable feature list>"]
+        if found:
+            refused[trained_model_id] = found
+    return refused
 
 
 class NoValidatedModel(NoUsableModel):

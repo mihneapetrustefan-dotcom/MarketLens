@@ -204,3 +204,37 @@ Other changes (default unless stated):
 
 Deferred: none of the modelling items. Not changed: the label definitions, `QUANT_PIT_PATH` (not enabled), the
 quality gate.
+
+## 10. M06: `feature-policy-v2` — the protected predictor leaves scheduled models (2026-12-02)
+
+**Methodology change approved by the owner (O-M05-10c); part of the OG-1 trail. Implemented locally, TESTED on
+synthetic data, not deployed.**
+
+* **What changes.** M05 found that every scheduled model used every numeric feature, including
+  `market.return_60d`, the predictor of the protected D20 study (`src/modeling/dataset.py`, the feature loop). From
+  M06 on, every NEW model trained by `scripts/train_models.py` — walk-forward folds, the final model and the
+  single-split path — excludes `PROTECTED_PREDICTORS = ("market.return_60d",)` (one definition,
+  `src/safety/protected_content.py`, re-exported by `src/modeling/dataset.py`). The exclusion is in the SQL that
+  reads `research_features` (`load_rows` and `train_models.load_dataset`), so the values are never read into a
+  dataset, plus a second filter on the feature-name list. It is an explicit flag (`exclude_protected_predictors=True`)
+  that only `scripts/train_models.py` passes (both paths): the frozen research scripts sharing these builders
+  (`research_f6b/f6c/f6d`, `research_model_quality`, `research_multi_horizon`, `run_pit_baseline`) keep their recorded
+  recipes (M06 review F2). Scoring (`inference.build_matrix`) excludes them in its SQL as well.
+* **What is recorded.** `TRAINING_FEATURE_POLICY = "feature-policy-v2"`: in the dataset report
+  (`training_feature_policy`, `protected_predictors_excluded`), in the walk-forward run's `versions`, and as
+  `TRAINING_POLICY_NOTE` in `trained_models.training_notes_json` of every new model; the stored feature list
+  (`feature_names_json`) of a new model never contains the predictor. The label-version feature policy
+  (`all-numeric-v1` / `pit-features-v1`) is unchanged and still recorded.
+* **Legacy models are refused.** `scripts/predict.py` (through `src/modeling/inference.load_model`) raises
+  `ProtectedPredictorModel` (a `NoUsableModel`) for a model whose stored feature list contains a protected predictor:
+  "REFUSED - PROTECTED PREDICTOR", "models refused (protected predictor): 1", the named reason
+  `REASON_PROTECTED_PREDICTOR_MODEL`, exit 1, nothing written. The trading loop's model gate (`_model_governance`)
+  never marks such a model deployable and names the count and reason on the eligibility stage. **Limit:** the loop's eligibility gate (unchanged by M06) still treats a non-deployable model as EXPERIMENTAL, so in a trading-loop session that allows experimental models its signals remain eligible (DEFERRED, O-M06-12). Practical effect on
+  the published database: nil — its five monitored models abstain on everything (M05 §4); stage 8 trains a new
+  model on every scheduled run.
+* **Identity unchanged (D3).** The model specification (feature-set id/version, fingerprint, qualified id
+  `ridge_abnormal_return:v1`) is the same before and after the policy; the policy is recorded in the training notes,
+  the dataset report and the walk-forward versions only (owner question O-M06-13).
+* **What does not change.** Stage 7 still computes the feature (the protected study's data is unchanged); existing
+  models and their rows are never modified; `market.drawdown_60d` and the other features are unchanged (O-M06-6).
+* Tests: `tests/safety/test_m06_feature_policy.py`. Record: [`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).

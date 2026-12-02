@@ -49,6 +49,34 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from src.impact.session_labels import LABEL_DEFINITION
 from src.marketdata.candle_availability import AVAILABILITY_RULE_VERSION, availability
 from src.modeling.walk_forward import Row
+from src.safety.protected_content import PROTECTED_PREDICTORS
+
+#: M06 (A, owner decision O-M05-10c): the TRAINING feature policy. Applied on
+#: top of the label version's own policy (all-numeric-v1 / pit-features-v1):
+#: the predictors of the protected D20 study (PROTECTED_PREDICTORS, defined
+#: once in src/safety/protected_content.py) are never an input of a model
+#: trained by scripts/train_models.py. They are excluded IN THE SQL that reads
+#: the feature store, so neither the walk-forward folds nor the final model
+#: ever see them. EXPLICIT (`exclude_protected_predictors=True`, passed only by
+#: scripts/train_models.py, M06 review F2): the frozen research scripts that
+#: share these builders (research_f6b/f6c/f6d, research_model_quality,
+#: research_multi_horizon, run_pit_baseline) keep their recorded recipes. Stage 7 still computes the feature (the protected study's
+#: data is unchanged); existing models and their rows are never modified.
+TRAINING_FEATURE_POLICY = "feature-policy-v2"
+#: Recorded in `trained_models.training_notes_json` of every new model.
+TRAINING_POLICY_NOTE = (f"training_feature_policy={TRAINING_FEATURE_POLICY}; protected predictors never used "
+                        f"as inputs: {', '.join(PROTECTED_PREDICTORS)}")
+
+
+def protected_predictors_in(names) -> List[str]:
+    """The protected predictors present in a feature list (sorted, unique)."""
+    return sorted({name for name in (names or ()) if name in PROTECTED_PREDICTORS})
+
+
+def _not_protected_sql(column: str) -> Tuple[str, Tuple[str, ...]]:
+    """`<column> NOT IN (<protected predictors>)` (NULL-safe) and its parameters."""
+    return (f"COALESCE({column}, '') NOT IN ({','.join('?' * len(PROTECTED_PREDICTORS))})",
+            tuple(PROTECTED_PREDICTORS))
 
 LEGACY_LABEL_VERSION = "v1"
 PIT_LABEL_VERSION = LABEL_DEFINITION
@@ -197,7 +225,8 @@ def information_groups(conn: sqlite3.Connection, event_ids) -> Dict[str, FrozenS
 
 
 def load_rows(conn: sqlite3.Connection, label_name: str,
-              label_version: str = LEGACY_LABEL_VERSION) -> Tuple[List[str], List[Row], Dict[str, Any]]:
+              label_version: str = LEGACY_LABEL_VERSION, *,
+              exclude_protected_predictors: bool = False) -> Tuple[List[str], List[Row], Dict[str, Any]]:
     """
     Returns (feature_names, rows, report). Rows are ordered by cutoff and
     contain only observations that are usable AND have a resolved label.
@@ -210,6 +239,10 @@ def load_rows(conn: sqlite3.Connection, label_name: str,
         "feature_policy": PIT_FEATURE_POLICY if pit else LEGACY_FEATURE_POLICY,
         "feature_exclusions": {}, "features_excluded_by_name": {},
     }
+    if exclude_protected_predictors:
+        # M06 (A): recorded with the dataset; the values are never read.
+        report["training_feature_policy"] = TRAINING_FEATURE_POLICY
+        report["protected_predictors_excluded"] = list(PROTECTED_PREDICTORS)
 
     observations = conn.execute(
         "SELECT observation_id, information_cutoff, event_cluster_id, quality_level, event_id, "
@@ -265,9 +298,13 @@ def load_rows(conn: sqlite3.Connection, label_name: str,
     names = set()
     excluded = Counter()
     excluded_names: Dict[str, str] = {}
+    # M06 (A, feature-policy-v2): when asked, the protected predictors are
+    # excluded in the SQL, so their values are never read into the dataset.
+    not_protected, protected_params = (_not_protected_sql("qualified_name") if exclude_protected_predictors
+                                       else ("1=1", ()))
     for observation_id, name, value_json, as_of, source, calculation in conn.execute(
             "SELECT observation_id, qualified_name, value_json, as_of, source, calculation "
-            "FROM research_features"):
+            f"FROM research_features WHERE {not_protected}", protected_params):
         if observation_id not in cutoffs:
             continue
         value = _number(value_json)
@@ -290,7 +327,10 @@ def load_rows(conn: sqlite3.Connection, label_name: str,
     report["feature_exclusions"] = dict(excluded)
     report["features_excluded_by_name"] = excluded_names
 
-    feature_names = sorted(names)
+    # M06 (A): belt and braces -- no protected predictor can reach the design
+    # matrix whatever added the name (e.g. a future baseline feature).
+    feature_names = sorted(name for name in names
+                           if not (exclude_protected_predictors and name in PROTECTED_PREDICTORS))
     groups = information_groups(conn, {row[4] for row in usable})
     rows: List[Row] = []
     without_label = 0

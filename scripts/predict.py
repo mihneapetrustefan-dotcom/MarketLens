@@ -65,7 +65,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.model_schema import initialize_model_schema
 from src.modeling.inference import (
-    FeatureContractBroken, NoUsableModel, save_predictions, score,
+    FeatureContractBroken, NoUsableModel, ProtectedPredictorModel, save_predictions, score,
 )
 from src.modeling.selection import NoValidatedModel, SelectionPolicy
 
@@ -145,6 +145,17 @@ def main() -> int:
         print("  beat its baselines produces numbers indistinguishable from")
         print("  real ones. Promote a model (scripts/promote_model.py) or")
         print("  pass --experimental to score for research.")
+        return 1
+    except ProtectedPredictorModel as error:
+        # M06 (A, O-M05-10c): caught before NoUsableModel, its base class.
+        line("REFUSED - PROTECTED PREDICTOR")
+        print("  models refused (protected predictor): 1")
+        print(f"  {error}")
+        print()
+        print("  Nothing was written. Only models trained before feature-policy-v2")
+        print("  can carry a protected predictor; train a new model")
+        print("  (scripts/train_models.py), which never uses one.")
+        conn.close()
         return 1
     except NoUsableModel as error:
         line("NO MODEL")

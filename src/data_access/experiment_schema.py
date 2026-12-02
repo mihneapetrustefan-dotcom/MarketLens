@@ -278,5 +278,23 @@ def initialize_experiment_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_artifact_run
         ON experiment_artifacts (run_id, kind)
     """)
+    # M06 (C, owner decision O-M05-4a): APPEND-ONLY log of what each proposal
+    # batch (stage 14, `run_experiment.py --propose --apply`) did: a draft it
+    # created, or a draft it did NOT create because a non-protected experiment
+    # with the same comparison_fingerprint already exists. Additive; the only
+    # writer (src/experiments/templates.py) INSERTs, never UPDATEs or DELETEs.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS experiment_proposal_log (
+            log_id                 TEXT PRIMARY KEY,
+            batch_id               TEXT NOT NULL,
+            outcome                TEXT NOT NULL,      -- 'created' | 'deduplicated'
+            experiment_id          TEXT NOT NULL,      -- the new draft, or the existing experiment
+            comparison_fingerprint TEXT NOT NULL,
+            triggers_json          TEXT NOT NULL DEFAULT '[]',
+            dedup_version          TEXT NOT NULL,
+            created_by             TEXT NOT NULL DEFAULT '',
+            logged_at              TEXT NOT NULL
+        )
+    """)
     _add_missing_columns(conn)
     conn.commit()

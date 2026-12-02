@@ -56,15 +56,22 @@ from src.data_access.connection import open_pipeline_db  # noqa: E402
 from src.domain.model_models import DriftReport, ModelEvaluation  # noqa: E402
 from src.modeling import calibration  # noqa: E402
 from src.modeling.engine import ModelingEngine  # noqa: E402
+from src.safety.protected_content import (  # noqa: E402
+    PROTECTED_CONTENT_VERSION, PROTECTED_PREDICTORS, exclusion_predicate, sqlite_columns_of,
+)
 from src.safety.protected_paths import add_db_arguments, allow_from_args  # noqa: E402
 
-REPORT_VERSION = "model-monitoring-v1"
+#: M06 (B, O-M05-11b): v2 = v1 with protection rule v2 (src/safety/protected_content.py)
+#: ANDed into every SQL read, on top of v1's own exclusions (never weaker). Models whose
+#: feature list holds the protected predictor stay ORDINARY (O-M05-10a); the predictor's
+#: values are still never read.
+REPORT_VERSION = "model-monitoring-v2"
 #: Named constants (listed in the M04 OWNER_DECISIONS_TOUCHED.md).
 MAX_MODELS = 5
 MIN_SAMPLE = ModelEvaluation.MIN_EFFECTIVE_SAMPLE
 PIT_LABEL_VERSION = "pit-session-v1"
 #: Never read (D20 study, protected).
-EXCLUDED_FEATURES = ("market.return_60d",)
+EXCLUDED_FEATURES = PROTECTED_PREDICTORS
 EXCLUDED_LABEL_PREFIXES = ("d20.", "d60.")
 
 
@@ -86,12 +93,13 @@ def _features(conn: sqlite3.Connection, observation_ids: Sequence[str],
     wanted = set(names)
     ids = list(observation_ids)
     excluded = ",".join("?" * len(EXCLUDED_FEATURES))
+    keep = exclusion_predicate("research_features", sqlite_columns_of(conn))     # M06: rule v2
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         for name, value_json in conn.execute(
                 f"SELECT qualified_name, value_json FROM research_features "
                 f"WHERE observation_id IN ({','.join('?' * len(chunk))}) "
-                f"AND qualified_name NOT IN ({excluded})", [*chunk, *EXCLUDED_FEATURES]):
+                f"AND qualified_name NOT IN ({excluded}) AND {keep}", [*chunk, *EXCLUDED_FEATURES]):
             if name in wanted:
                 value = _number(value_json)
                 if value is not None:
@@ -100,12 +108,13 @@ def _features(conn: sqlite3.Connection, observation_ids: Sequence[str],
 
 
 def _models(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
-    rows = conn.execute("""
+    keep = exclusion_predicate("trained_models", sqlite_columns_of(conn), alias="m")   # M06: rule v2
+    rows = conn.execute(f"""
         SELECT m.trained_model_id, m.model_qualified_id, m.label_name, COALESCE(m.label_version, 'v1'),
                m.status, m.feature_names_json, m.train_start, m.train_end, m.trained_at, m.parameters_json
         FROM trained_models m
         WHERE m.train_end IS NOT NULL AND COALESCE(m.label_name, '') NOT LIKE 'd20.%'
-          AND COALESCE(m.label_name, '') NOT LIKE 'd60.%' AND EXISTS (
+          AND COALESCE(m.label_name, '') NOT LIKE 'd60.%' AND {keep} AND EXISTS (
             SELECT 1 FROM predictions p WHERE p.trained_model_id = m.trained_model_id
               AND p.information_cutoff > m.train_end)
         ORDER BY m.trained_at DESC, m.trained_model_id LIMIT ?
@@ -129,10 +138,12 @@ def monitor_model(conn: sqlite3.Connection, model: Dict[str, Any]) -> Dict[str, 
     training = [r[0] for r in conn.execute(
         "SELECT observation_id FROM research_observations WHERE information_cutoff >= ? "
         "AND information_cutoff <= ?", (model["train_start"], model["train_end"]))]
-    scored = conn.execute("""
+    keep_p = exclusion_predicate("predictions", sqlite_columns_of(conn), alias="p")   # M06: rule v2
+    scored = conn.execute(f"""
         SELECT p.observation_id, p.predicted_value, p.class_probabilities_json
         FROM predictions p
         WHERE p.trained_model_id = ? AND p.information_cutoff > ? AND COALESCE(p.is_abstention, 0) = 0
+          AND {keep_p}
         ORDER BY p.information_cutoff, p.observation_id
     """, (model["trained_model_id"], model["train_end"])).fetchall()
     report: Dict[str, Any] = {
@@ -156,11 +167,12 @@ def monitor_model(conn: sqlite3.Connection, model: Dict[str, Any]) -> Dict[str, 
                                f"{REPORT_VERSION} (drift only)")
         return report
     labels: Dict[str, float] = {}
+    keep_l = exclusion_predicate("research_labels", sqlite_columns_of(conn))          # M06: rule v2
     ids = [row[0] for row in scored]
     for start in range(0, len(ids), 500):
         chunk = ids[start:start + 500]
         for observation_id, value_json in conn.execute(
-                f"SELECT observation_id, value_json FROM research_labels WHERE name = ? "
+                f"SELECT observation_id, value_json FROM research_labels WHERE name = ? AND {keep_l} "
                 f"AND observation_id IN ({','.join('?' * len(chunk))})", [model["label_name"], *chunk]):
             value = _number(value_json)
             if value is not None:
@@ -207,7 +219,7 @@ def build_report(conn: sqlite3.Connection) -> Dict[str, Any]:
     needed = {"trained_models", "predictions", "research_observations", "research_features",
               "research_labels"}
     missing = sorted(needed - _tables(conn))
-    report: Dict[str, Any] = {"report_version": REPORT_VERSION,
+    report: Dict[str, Any] = {"report_version": REPORT_VERSION, "protected_exclusion": PROTECTED_CONTENT_VERSION,
                               "generated_at": datetime.now(timezone.utc).isoformat(), "models": []}
     if missing:
         report["status"] = "absent"

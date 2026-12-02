@@ -134,6 +134,15 @@ Actions pinned to commit SHAs, trading-loop and promotion model selection pinned
 committed only locally: **not deployed**. Mission record:
 [`missions/M05_real_data_and_release_preparation_2026_12_01/`](missions/M05_real_data_and_release_preparation_2026_12_01/).
 
+## Mission M06 (2026-12-02)
+
+Release readiness: the protected predictor leaves every newly trained model (`feature-policy-v2`), protection rule
+v2 for every report, proposal de-duplication, a read-only diagnosis of the missing canonical references, the ledger
+bootstrap rehearsed on disposable repositories, the unique-index migration rehearsed on a real copy, an
+archive-aware shadow rehearsal, and an updated [release and rollback plan](RELEASE_AND_ROLLBACK_PLAN.md). Implemented
+locally; the branch is pushed only if the M06 push preconditions held; **not merged, not deployed**. Mission record:
+[`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).
+
 ## Maintaining this suite
 
 * Each topic has one canonical page; other pages link to it rather than repeating it.

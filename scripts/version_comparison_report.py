@@ -55,7 +55,9 @@ from src.safety.protected_content import PROTECTED_CONTENT_VERSION, exclusion_pr
 #: M05 (P4): v2 = v1 plus the shared protected-content exclusion (rows derived
 #: from d20/d60 models, signals by horizon, protected experiments' window use,
 #: evaluations of d20/d60 models), applied in the SQL of every section.
-REPORT_VERSION = "version-comparison-v2"
+#: M06 (B, O-M05-11b): v3 = v2 under protection rule v2 (`excluded.rule` =
+#: protected-content-exclusion-v2). Derived rows stay ordinary (O-M05-10a).
+REPORT_VERSION = "version-comparison-v3"
 #: Never read (D20 study, protected): windows/horizons and the predictor.
 EXCLUDED_WINDOWS = ("d20", "20d", "60d", "d60")
 EXCLUDED_FEATURES = ("market.return_60d",)

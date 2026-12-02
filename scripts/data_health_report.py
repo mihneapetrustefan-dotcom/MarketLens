@@ -65,7 +65,10 @@ from src.safety.protected_content import (  # noqa: E402
 #: section that can hold its rows (labels, windows, horizons, the predictor
 #: `market.return_60d`, rows derived from d20/d60 models); see
 #: src/safety/protected_content.py. Its rows are never selected or counted.
-REPORT_VERSION = "data-health-v2"
+#: M06 (B, O-M05-11b): v3 = v2 under protection rule v2 (PROTECTED_CONTENT_VERSION =
+#: protected-content-exclusion-v2: also the anchor-v2 labels and the experiments whose
+#: definition names protected content). Derived rows stay ordinary (O-M05-10a).
+REPORT_VERSION = "data-health-v3"
 #: Owner-configurable: a gap between consecutive daily bars longer than this
 #: many calendar days is reported (a long weekend plus a holiday is 4).
 PRICE_GAP_CALENDAR_DAYS = 5

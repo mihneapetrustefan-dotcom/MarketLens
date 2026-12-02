@@ -154,3 +154,20 @@ Implemented locally, committed only locally, **not deployed**.
   options A (push the branch) / B (PR) / C (merge, first run manual or scheduled), the first-run checklist, rollback
   with owner-run commands, and what M05 did not prove. A plan only: it authorises nothing.
 * The B-1, B-2, B-3 and B-6 blockers of §4 are unchanged (**OPEN**).
+
+## 12. M06: release readiness (2026-12-02)
+
+* **First run without the ledger** (static + rehearsed): every database workflow fails closed at its download step
+  (`ledger_missing`, exit 3); no fallback, nothing published — a blocker for a working release, not a data risk.
+  The ledger branch does not exist on `origin` (`git ls-remote`, 2026-12-01).
+* **Bootstrap procedure** — the project's own tooling (`scripts/db_publication.py bootstrap`, which refuses without
+  `--confirm BOOTSTRAP`, and `bootstrap_db_publication.yml`, operator dispatch) — rehearsed end to end on disposable
+  local repositories (`LEDGER_BOOTSTRAP_REHEARSAL.md`, 32/32): bootstrap, resolve and verified download, a second
+  publication extending the chain, a stale writer rejected by compare-and-swap, a tampered asset and a broken chain
+  refused, the legacy asset never touched. Order: pause schedules → merge → protect the ledger branch → bootstrap
+  (verified SHA-256) → verify → re-enable ([`RELEASE_AND_ROLLBACK_PLAN.md`](RELEASE_AND_ROLLBACK_PLAN.md) §3).
+* **Unique indexes**: an owner step after the bootstrap (plan §3 step 10), rehearsed on a real copy; no workflow
+  applies it.
+* **Branch push**: M06 pushes `quanonic-local-m01-m03` to `origin` once, if its preconditions hold (no workflow
+  triggers on a push of that branch: `tests.yml` pushes are limited to `main`); nothing is merged or dispatched.
+  Record: [`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).

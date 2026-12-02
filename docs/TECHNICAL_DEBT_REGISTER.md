@@ -5486,3 +5486,40 @@ deferred; triggers/concurrency unchanged, static test); QB-095 remainder (O-M04-
 revisions kept; O-M04-11 — stage-11 measurement of earlier signals waits for a successful 5→6→7→9→10 chain. Also
 applied: O-M04-1 (pandas Application Control errors stay environmental; not observed in M05), O-M04-2 (duplicate
 audit run on the real copy), O-M04-3/4/5/7 unchanged.
+
+---
+
+## 2026-12-02 — Mission M06: release readiness (local commit; branch pushed only if its preconditions held; not merged, not deployed)
+
+Mission directory: `docs/quanonic/missions/M06_release_readiness_2026_12_02/`. No TD identifier is created,
+renumbered or removed. Implemented and TESTED in disposable copies; real-data work on a fresh copy of the published
+asset (SHA-256 `483b63d79fc8d79f627925e22679f95ad665179772b5ae14768c3f0c14c83c6e`, unchanged since M05); every copy
+deleted afterwards.
+
+**Code (owner decisions O-M05-10c, -11b, -4a, -1b).** (A) `feature-policy-v2`: new models never use
+`market.return_60d` (excluded in the SQL of both training dataset builders, as an explicit flag only
+`train_models.py` sets, so the frozen research scripts keep their recipes); legacy models carrying it are refused by
+`predict.py` and never deployable in the loop (in an experimental trading-loop session the unchanged eligibility gate
+still admits their signals as EXPERIMENTAL: DEFERRED, O-M06-12; model identity unchanged, D3, O-M06-13). (B) `protected-content-exclusion-v2` (anchor-v2 labels,
+experiments whose definition JSON names protected content, optional `exclude_derived`); the four M04/M05 reports use
+it (`data-health-v3`, `version-comparison-v3`, `model-monitoring-v2`, `duplicate-comparisons-v2`). (C) Proposal-time
+de-duplication by comparison fingerprint with an append-only `experiment_proposal_log`. (D)
+`scripts/diagnose_missing_canonical_refs.py` (read-only).
+
+**Real data (read-only).** D: of the 1,173 missing canonical ids referenced by observations and event studies, 1,153
+are canonical-scheme ids a `fusion_decisions` row still names (by the code reading, ids pruned by fusion re-runs —
+REPORTED, `fuse_events.py` `canonical_id_for`), 20 canonical-scheme ids have no trace; signals 418 + 10; no legacy id, no alias/identity entry.
+Rule v2 changed no count of any report on the published database. H: with the archives committed on this branch the
+new stage 2 still deletes the same 93 events (sources published 2026-09-03 → 2026-10-02; this branch's archives end
+at `articles_2026-09`, whose blob differs from `main`'s) — CI's archives on `main` were not checked (owner question
+O-M06-1). History preservation holds as in M05. I: both unique indexes created on a real copy, idempotent.
+
+**Release preconditions.** Without the ledger every database workflow fails closed (`ledger_missing`): the bootstrap
+(the project's own tooling) is rehearsed end to end on disposable repositories (32/32) and placed in the owner
+checklist of `docs/quanonic/RELEASE_AND_ROLLBACK_PLAN.md` (pause → merge → protect the ledger branch → bootstrap →
+verify → indexes → watched first run → re-enable). An independent review's findings were fixed or recorded
+(`CHECKPOINT.md`). Open: O-M06-1…13 (`OWNER_DECISIONS_TOUCHED.md`). Nothing here is evidence of predictive or
+trading value.
+
+**Owner decision recorded as accepted (M06 brief §10):** O-M05-5 — QB-218's in-place correction is accepted, with
+the revisions kept; O-M05-6 — the rebuilt snapshots are kept (no change).

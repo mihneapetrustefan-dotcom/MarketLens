@@ -255,3 +255,20 @@ The reports exclude the protected D20 study in their SQL (`src/safety/protected_
 | `scripts/data_health_report.py` | report version `data-health-v2`: the protected D20 study is excluded in the SQL |
 | `scripts/version_comparison_report.py` | `version-comparison-v2`: the same exclusion in every section |
 | `scripts/audit_duplicate_comparisons.py` | also excludes an experiment whose NAME contains "protected" |
+
+## R17. Release-readiness procedures (M06, 2026-12-02)
+
+* **Missing canonical references** (read-only, a copy only):
+  `python scripts/diagnose_missing_canonical_refs.py --db <copy> --out <dir>` — classifies every missing
+  `canonical_events` id referenced by observations, event studies and signals ((c) alias/identity, (b) canonical id
+  still named by a fusion decision, (a) legacy report id, (d) unclassifiable), counts and at most 10 ids per category,
+  protection rule v2 in the SQL (rows it excludes are only counted); byte-identical file afterwards. Repairs nothing
+  (OG-4).
+* **Ledger bootstrap**: [`RELEASE_AND_ROLLBACK_PLAN.md`](RELEASE_AND_ROLLBACK_PLAN.md) §3 steps 4–9 (owner runs).
+* **Unique indexes**: plan §3 step 10 (owner runs; `migrate_unique_indexes.py` is read-only without `--apply`).
+* **Report versions** after M06: `data-health-v3`, `version-comparison-v3`, `model-monitoring-v2`,
+  `duplicate-comparisons-v2` (all under `protected-content-exclusion-v2`).
+* **Stage 14** prints "new drafts / merged in this batch / deduplicated" and appends to `experiment_proposal_log`.
+* **Stage 9** may print "REFUSED - PROTECTED PREDICTOR" (exit 1) when only pre-`feature-policy-v2` models exist or a
+  legacy model has status `active`.
+  Record: [`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).

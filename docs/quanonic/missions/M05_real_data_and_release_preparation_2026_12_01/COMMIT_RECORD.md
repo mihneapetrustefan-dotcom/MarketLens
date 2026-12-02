@@ -29,3 +29,15 @@ branch untouched.
 ## Result
 
 (appended after the commit)
+
+(appended after the commit, in the working tree only: like M04's record, this file cannot contain its own commit id)
+
+| Field | Value |
+|---|---|
+| Commit | `d15421eadc6ebf9b93e184c79ee71ff17fdabf3b` |
+| Parent | `50e051799244167a8d252235284aa7da6ef469db` (as expected) |
+| Branch after the commit | `quanonic-local-m01-m03` at `d15421e` (no upstream; **not pushed**, **not deployed**) |
+| Files | 59 changed (+2,312 / −102; the 102 deletions are the 56 replaced `uses:` lines and the replaced code lines of the 8 modified Python files) |
+| Pre-commit checks | staged list = planned list = manifest (59 = 59); no protected, database, log, `.env`, `.venv` or `_m05_realdata` path; no file over 5 MB; no binary entry; workflows 2/2 or 3/3 lines each (only `uses:`); every document change +N/−0 (register +40/−0, HEAD blob a byte-identical prefix); static checks ALL PASS except the reviewed exception N4b; secret/account scans clean |
+| Post-commit (read-only) | `git status`: only the 3 `docs/QUANT_MODELS_V4_*` and 2 `docs/recovery/` files untracked (never staged); stash 0; other branches unchanged: `backup-before-redact` 7cd520f, `fix-historical-retention` f224abc, `fix-nullable-evaluation-verdict` 8c5ab63, `fix/daily-pipeline-collision` f05ce23, `ibkr-paper-validation-fixes` 3eb8436, `main` 3a664d7 |
+| Hooks | none skipped (`--no-verify` not used) |

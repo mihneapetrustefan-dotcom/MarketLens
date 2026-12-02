@@ -205,3 +205,13 @@ HEAD, so the schedule/concurrency property is now also checked **without `.git`*
 **Real data.** M05 is the first mission to run project code on a copy of the published database (read-only reports
 and network-free shadow stages, outside the repository). Those runs are diagnostics, not tests: their results are
 in `REAL_DATA_DIAGNOSTICS.md` and `SHADOW_COMPARISON.md`, and they prove nothing about trading performance.
+
+## 12. M06 (2026-12-02)
+
+* New hermetic modules (synthetic data only): `tests/safety/test_m06_feature_policy.py` (A),
+  `test_m06_protection_v2.py` (B), `test_m06_proposal_dedup.py` (C), `test_m06_missing_refs.py` (D),
+  `test_m06_unique_indexes.py` (F). Contract updates (class b): `test_m05_protected_content.py` (report versions
+  v3) and `tests/experiments/test_engine_and_safety.py` (the experiments package may write `experiment_proposal_log`).
+* The regression runner's completeness check (every `tests/**/test_*.py` outside `tests/adaptive/` is either run or
+  explicitly excluded) caught its own module-path slip before running anything.
+* Counts, procedure and triage: [`missions/M06_release_readiness_2026_12_02/REGRESSION_REPORT.md`](missions/M06_release_readiness_2026_12_02/REGRESSION_REPORT.md).

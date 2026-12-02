@@ -178,15 +178,21 @@ def main() -> int:
 
     # ---- propose (§21, §22, §69, §70, §76) --------------------------
     if args.propose:
-        proposals = templates.propose_all(conn, created_by="cli")
+        # M06 (C, O-M05-4a): de-duplicated by comparison at proposal time.
+        batch = templates.propose_batch(conn, created_by="cli")
+        proposals = batch.proposals
         line("PROPOSED (DRAFT ONLY)")
-        if not proposals:
+        if not proposals and not batch.deduplicated:
             print("  Nothing to propose: no pattern clears the sample")
             print("  threshold and no error recurs often enough.")
         for proposal in proposals:
             print(f"  {proposal.experiment_id}  [{proposal.hypothesis.source.value}]")
             print(f"    {proposal.name}")
             print(f"    changes: {', '.join(proposal.changed_variables)}")
+        print(f"  new drafts: {len(proposals)}   merged in this batch: {batch.merged_in_batch}   "
+              f"deduplicated: {len(batch.deduplicated)}")
+        for item in batch.deduplicated:
+            print(f"  deduplicated -> existing {item['experiment_id']}  ({', '.join(item['triggers'])})")
         print()
         print("  These are DRAFTS. Nothing was run. Generating is not")
         print("  executing, and a proposal from memory is a hypothesis mined")
@@ -195,8 +201,11 @@ def main() -> int:
         if args.apply:
             for proposal in proposals:
                 api.create(conn, proposal)
+            logged = templates.record_proposal_batch(conn, batch, created_by="cli")   # append-only
+            conn.commit()
             print()
             print(f"  {len(proposals)} draft(s) written. Run one with --run.")
+            print(f"  {logged} proposal-log row(s) appended ({batch.batch_id}).")
         else:
             print()
             print("  Add --apply to store them.")
