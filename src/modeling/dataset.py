@@ -67,6 +67,24 @@ TRAINING_FEATURE_POLICY = "feature-policy-v2"
 TRAINING_POLICY_NOTE = (f"training_feature_policy={TRAINING_FEATURE_POLICY}; protected predictors never used "
                         f"as inputs: {', '.join(PROTECTED_PREDICTORS)}")
 
+#: M07 (4B, owner decision O-M06-13 -- supersedes D3 for MODEL identities only):
+#: a model trained under `feature-policy-v2` gets its own identity. The suffix
+#: is appended to the model identity version (so `qualified_id` changes) and to
+#: the feature-set version (so the fingerprint changes): "v1" -> "v1-fp2",
+#: "pit-v1" -> "pit-v1-fp2". Pre-policy models keep their stored identities and
+#: are never renamed; D3 still holds for events, reports and research identities.
+FEATURE_POLICY_IDENTITY_SUFFIX = "-fp2"
+
+
+def policy_identity_version(version: str) -> str:
+    """`version` with the feature-policy-v2 identity suffix (idempotent; an empty version is refused)."""
+    version = str(version or "").strip()
+    if not version:
+        raise ValueError("an identity version is required")
+    if version.endswith(FEATURE_POLICY_IDENTITY_SUFFIX):
+        return version
+    return version + FEATURE_POLICY_IDENTITY_SUFFIX
+
 
 def protected_predictors_in(names) -> List[str]:
     """The protected predictors present in a feature list (sorted, unique)."""

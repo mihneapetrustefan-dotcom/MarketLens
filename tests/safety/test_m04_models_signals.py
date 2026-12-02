@@ -258,11 +258,14 @@ class TestSelectionByLabelVersion(_Models):
         self.assertIn("COALESCE(label_version, 'v1') = ?", source)
 
     def test_pit_models_get_their_own_identity_version(self):
-        from scripts.train_models import MODEL_IDENTITY_VERSION, specification_for
+        from scripts.train_models import MODEL_IDENTITY_VERSION, POLICY_MODEL_IDENTITY_VERSION, specification_for
         _wf, legacy = specification_for("ridge", "d5.abnormal_return", "v1")
         _wf, pit = specification_for("ridge", "d5.abnormal_return", "pit-session-v1")
-        self.assertEqual(legacy.version, "v1")                         # legacy identity unchanged
-        self.assertEqual(pit.version, MODEL_IDENTITY_VERSION["pit-session-v1"])
+        # M07 (4B, owner decision O-M06-13): a NEW model carries the feature-policy-v2
+        # identity ("-fp2"); the pre-policy identities are unchanged and never renamed.
+        self.assertEqual(MODEL_IDENTITY_VERSION["v1"], "v1")           # legacy pre-policy identity unchanged
+        self.assertEqual(legacy.version, POLICY_MODEL_IDENTITY_VERSION["v1"])
+        self.assertEqual(pit.version, POLICY_MODEL_IDENTITY_VERSION["pit-session-v1"])
         self.assertNotEqual(legacy.qualified_id, pit.qualified_id)
 
 

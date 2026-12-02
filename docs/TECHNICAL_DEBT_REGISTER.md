@@ -5523,3 +5523,38 @@ trading value.
 
 **Owner decision recorded as accepted (M06 brief §10):** O-M05-5 — QB-218's in-place correction is accepted, with
 the revisions kept; O-M05-6 — the rebuilt snapshots are kept (no change).
+
+## 2026-12-02 — Mission M07: pre-merge finalisation (`main` integrated, loop gap closed, model identity fp2; local commits, branch push only; not merged, not deployed)
+
+**Integration of `main`.** One read-only `git fetch origin main` (`origin/main` = `cc5bbcf`). Since the merge base
+`f224abc`, `main` made 100 commits (99 by its workflow bot, 1 owner PR merge) whose net effect is `docs/index.html`
+and four `data/archives/` files (incl. the new `articles_2026-10`); no code, workflow, documentation or protected
+path. Merged locally as commit `03ccc38` with 0 conflicts, `main`'s versions of its five paths, everything else this
+branch's. Triggers, schedules and concurrency of the 26 shared workflows equal `main`'s (one retired workflow's
+dispatch-input text differs: owner question O-M07-1). Regression on the merged tree: 230 modules, 6,261 tests, only
+environmental failures. Observed production cadence (from the bot commits): `daily.yml` runs land about 5–15 h after
+their crons and some leave no commit — the cause of the owner's "run times differ" observation (cause NOT VERIFIED).
+
+**Real data.** The published asset changed since M06 (`3536544d…`, 2026-12-02 11:40:59 GMT): only the article tables
+moved (canonical 67,967 → 68,139, legacy 10,730 → 10,694); missing references and model monitoring identical to
+M06. **O-M06-1 answered (H2, merged code, `main`'s 36 archives): the first stage-2 run deletes 0 events** (95 kept:
+source archived); without archives it deletes 95 (sources 2026-09-03 → 2026-10-02). History preservation holds both
+ways. All database copies and archives deleted.
+
+**Code (implemented locally, TESTED on synthetic data, not deployed).** 4A (O-M06-12): the trading-loop eligibility
+gate refuses a signal whose model's stored feature list contains a protected predictor in every session type, before
+the experimental test, with the counted code `model_protected_predictor`; no other gate condition and no order,
+sizing or broker code changed. 4B (O-M06-13, **D3 superseded for model identities only**): models trained under
+`feature-policy-v2` get the identity suffix `-fp2` (`ridge_abnormal_return:v1-fp2`, feature-set version `v1-fp2`);
+stored models are never renamed; selection, promotion, monitoring and the version-comparison report (new additive
+`model_identity` section) keep the two apart. Final regression: 232 modules, 6,295 tests, 2 skips, only
+environmental failures; one class-(b) test update. An independent review's findings were fixed (incl. the refusal now covers every model contribution and fails closed)
+or recorded.
+
+**Owner decisions recorded:** O-M06-2 (bootstrap variant A), O-M06-3 (the ledger never republishes an old digest),
+O-M06-4 (unique indexes later; release step 10 deferred by owner), O-M06-5 (dangling references kept), O-M06-6
+(protected set = `market.return_60d`), O-M06-7 (merged drafts keep the first family), O-M06-8 (stage 9 exits 1 with
+only legacy models), O-M06-10 (strict v2 JSON parsing), O-M06-11 (user-path occurrences acknowledged). New owner
+questions O-M07-1…4 (`missions/M07_pre_merge_finalisation_2026_12_02/OWNER_DECISIONS_TOUCHED.md`). One search slip
+recorded (I-1: one `grep -r` without the file exclusions; no excluded content printed). Nothing here is evidence of
+predictive or trading value.

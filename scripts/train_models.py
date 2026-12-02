@@ -392,12 +392,25 @@ def _iso(value) -> Optional[str]:
 MODEL_IDENTITY_VERSION = {training_dataset.LEGACY_LABEL_VERSION: "v1",
                           training_dataset.PIT_LABEL_VERSION: "pit-v1"}
 
+#: M07 (4B, owner decision O-M06-13; supersedes D3 for model identities only):
+#: the identity a model trained NOW gets. Every model this script trains follows
+#: feature-policy-v2 (M06 A), so it never shares a `qualified_id` or a
+#: fingerprint with a pre-policy model: "v1" -> "v1-fp2", "pit-v1" -> "pit-v1-fp2".
+#: MODEL_IDENTITY_VERSION above stays the frozen record of the pre-policy
+#: identities; models already stored are never renamed.
+POLICY_MODEL_IDENTITY_VERSION = {label_version: training_dataset.policy_identity_version(version)
+                                 for label_version, version in MODEL_IDENTITY_VERSION.items()}
+#: M07 (4B): the feature-set version of every model trained under feature-policy-v2.
+POLICY_FEATURE_SET_VERSION = training_dataset.policy_identity_version("v1")
+
 
 def specification_for(family: str, label_name: str, label_version: str):
     """The model specification the pipeline deploys, and its walk-forward counterpart."""
     pit = label_version == training_dataset.PIT_LABEL_VERSION
     feature_set = "pit_numeric_v1" if pit else "all_numeric_v1"
-    identity_version = MODEL_IDENTITY_VERSION.get(label_version, label_version)
+    # M07 (4B): the feature-policy-v2 identity (see POLICY_MODEL_IDENTITY_VERSION).
+    identity_version = POLICY_MODEL_IDENTITY_VERSION.get(
+        label_version, training_dataset.policy_identity_version(label_version))
     if family == "logistic":
         spec = next(s for s in wf.DEFAULT_MODELS if s.name == "logistic_l2")
         return spec, ModelSpecification(
@@ -405,14 +418,14 @@ def specification_for(family: str, label_name: str, label_version: str):
             name="Logistic regression on direction of abnormal return",
             task=PredictionTask.DIRECTION, family=ModelFamily.LOGISTIC_REGRESSION, version=identity_version,
             label_name=label_name, label_version=label_version,
-            feature_set_id=feature_set, feature_set_version="v1", dataset_version="v1",
+            feature_set_id=feature_set, feature_set_version=POLICY_FEATURE_SET_VERSION, dataset_version="v1",
             hyperparameters=dict(spec.hyperparameters))
     spec = wf.RIDGE_SCHEDULED
     return spec, ModelSpecification(
         model_id="ridge_abnormal_return", name="Ridge regression on abnormal return",
         task=PredictionTask.ABNORMAL_RETURN, family=ModelFamily.RIDGE_REGRESSION, version=identity_version,
         label_name=label_name, label_version=label_version,
-        feature_set_id=feature_set, feature_set_version="v1", dataset_version="v1",
+        feature_set_id=feature_set, feature_set_version=POLICY_FEATURE_SET_VERSION, dataset_version="v1",
         hyperparameters=dict(spec.hyperparameters))
 
 
@@ -536,13 +549,16 @@ def run_walk_forward(conn: sqlite3.Connection, args) -> int:
     config = wf.WalkForwardConfig(n_folds=args.folds, embargo_days=args.embargo_days,
                                   min_train=args.min_train, min_test=args.min_test,
                                   bootstrap=args.bootstrap)
+    spec, specification = specification_for(args.family, args.label, args.label_version)
     versions = {"label_name": args.label, "label_version": args.label_version,
                 "feature_policy": report["feature_policy"],
                 "training_feature_policy": report["training_feature_policy"],
-                "availability_rule": AVAILABILITY_RULE_VERSION}
+                "availability_rule": AVAILABILITY_RULE_VERSION,
+                # M07 (4B, O-M06-13): the identity the deployed model gets.
+                "model_identity_version": specification.version,
+                "feature_set_version": specification.feature_set_version}
     result = wf.run(rows, feature_names, config, versions=versions)
     summary = result.summary
-    spec, specification = specification_for(args.family, args.label, args.label_version)
 
     print()
     print(f"Validare walk-forward  : {result.run_id}  ({summary['folds_valid']} din "
@@ -739,10 +755,10 @@ def main() -> int:
             name="Logistic regression on direction of abnormal return",
             task=PredictionTask.DIRECTION,
             family=ModelFamily.LOGISTIC_REGRESSION,
-            version="v1",
+            version=POLICY_MODEL_IDENTITY_VERSION[training_dataset.LEGACY_LABEL_VERSION],   # M07 (4B)
             label_name=args.label,
             feature_set_id="all_numeric_v1",
-            feature_set_version="v1",
+            feature_set_version=POLICY_FEATURE_SET_VERSION,                               # M07 (4B)
             dataset_version="v1",
             hyperparameters={"l2": 0.01, "learning_rate": 0.1,
                              "iterations": 300, "threshold": 0.0},
@@ -753,10 +769,10 @@ def main() -> int:
             name="Ridge regression on abnormal return",
             task=PredictionTask.ABNORMAL_RETURN,
             family=ModelFamily.RIDGE_REGRESSION,
-            version="v1",
+            version=POLICY_MODEL_IDENTITY_VERSION[training_dataset.LEGACY_LABEL_VERSION],   # M07 (4B)
             label_name=args.label,
             feature_set_id="all_numeric_v1",
-            feature_set_version="v1",
+            feature_set_version=POLICY_FEATURE_SET_VERSION,                               # M07 (4B)
             dataset_version="v1",
             hyperparameters={"alpha": 1.0},
         )

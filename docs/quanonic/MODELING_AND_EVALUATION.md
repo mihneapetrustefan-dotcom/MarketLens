@@ -238,3 +238,34 @@ synthetic data, not deployed.**
 * **What does not change.** Stage 7 still computes the feature (the protected study's data is unchanged); existing
   models and their rows are never modified; `market.drawdown_60d` and the other features are unchanged (O-M06-6).
 * Tests: `tests/safety/test_m06_feature_policy.py`. Record: [`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).
+
+## 11. M07: a model identity of its own for `feature-policy-v2` models (2026-12-02)
+
+**D3 superseded for model identities only, owner decision O-M06-13.** D3 still holds for events, reports and
+research identities; for models, the previous section's "Identity unchanged (D3)" applies only to models trained
+before M07.
+
+* **What changed.** Every model `scripts/train_models.py` trains (walk-forward and single split) follows
+  `feature-policy-v2` (§10) and now gets its own identity: the model identity version and the feature-set version
+  carry the suffix `-fp2` (`FEATURE_POLICY_IDENTITY_SUFFIX` and `policy_identity_version()` in
+  `src/modeling/dataset.py`; `POLICY_MODEL_IDENTITY_VERSION` / `POLICY_FEATURE_SET_VERSION` in
+  `scripts/train_models.py`). Legacy label: `ridge_abnormal_return:v1` → **`ridge_abnormal_return:v1-fp2`**;
+  point-in-time label: `…:pit-v1` → **`…:pit-v1-fp2`**; feature-set version `v1` → **`v1-fp2`**. The fingerprint
+  (which includes the feature-set version) and the `qualified_id` (`model_id:version`) therefore differ from every
+  pre-policy model.
+* **What does not change.** Stored models keep their identities and are never renamed or rewritten
+  (`MODEL_IDENTITY_VERSION` stays as the frozen record of the pre-policy identities); the feature-set ids, the
+  dataset version, the hyperparameters and the label definitions are unchanged.
+* **Provenance.** `trained_models.model_version`, `feature_set_version` and `model_qualified_id`, every prediction's
+  `feature_set_version` / `model_qualified_id`, and the walk-forward run's recorded versions
+  (`model_identity_version`, `feature_set_version`, beside `training_feature_policy`) carry the new identity.
+* **Consumers.** Selection stays by label definition (`SELECTION_LABEL_NAME` / `SELECTION_LABEL_VERSION`), so both
+  kinds are candidates and are never confused (distinct qualified ids; newest first); promotion retires the active
+  model of the same label definition, so promoting an `-fp2` model retires a pre-policy incumbent; the
+  model-monitoring report lists them under their own qualified ids; the version-comparison report has a new
+  additive section `model_identity` (trained models by identity version, `pre-policy` vs `feature-policy-v2`; report
+  version unchanged because no existing section changed).
+* Tests: `tests/safety/test_m07_model_identity_fp2.py`; one class-(b) update in
+  `tests/safety/test_m04_models_signals.py` (the M04 identity test now expects the `-fp2` identity for new models and
+  still checks that the pre-policy map is unchanged and that legacy and point-in-time identities differ). Record:
+  [`missions/M07_pre_merge_finalisation_2026_12_02/`](missions/M07_pre_merge_finalisation_2026_12_02/).

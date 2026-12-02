@@ -256,3 +256,29 @@ Owner decision O-M04-10, QB-095 remainder. Implemented locally, **not deployed**
 one constant pair; a static test proves `_model_governance` is the only loop function that uses the pin and that it
 calls no submit/order/broker/IBKR/transport/risk/sizing code (`tests/safety/test_m05_model_selection_pin.py`).
 Nothing is promoted; real orders remain refused by the three layers of §6.
+
+## 14. The eligibility gate refuses protected-predictor models in every session (M07 4A, 2026-12-02)
+
+Owner decision **O-M06-12** closes the gap M06 left open (review F1): a model whose stored feature list contains a
+protected predictor (`PROTECTED_PREDICTORS`, today exactly `market.return_60d`, O-M06-6) was never deployable, but
+the gate treated a non-deployable model as EXPERIMENTAL, so in a session with `allow_experimental_models` its
+signals stayed eligible.
+
+| Before (M06) | After (M07) |
+|---|---|
+| `_model_governance` marks the model not deployable and names the count on the eligibility stage | unchanged, and it also hands the gate the ids of **every** trained model whose stored feature list holds a protected predictor or cannot be read (any label). This check runs **first and on its own**: if it cannot be read, the cycle is blocked (`MODEL_NOT_DEPLOYABLE`, named detail) and the gate is told to refuse every signal that carries a model (fail closed) |
+| gate: not deployable → refused only when the session is not experimental (`MODEL_NOT_DEPLOYABLE`) | gate: a signal **any** of whose model contributions (abstaining ones included) is such a model is refused with the named code **`model_protected_predictor`** in **every** session type; the test runs inside the model-governance step **before** the experimental test, so `allow_experimental_models` cannot admit it |
+
+* **Counted.** Every refusal is one `signal_eligibility` row with that code; `summarize()` counts it under `by_code`,
+  and the eligibility stage's detail lists the codes seen.
+* **Nothing else changed.** No other gate condition, no threshold, no policy field (`EligibilityPolicy` and its
+  version `elig-v1` are unchanged; the refusal shares the governance step's check count, so `checks_performed` of
+  every other verdict is unchanged); no order, sizing, risk, broker or IBKR code (static test). A
+  `feature-policy-v2` model's signals behave exactly as before (tested verdict by verdict).
+* Practical effect today: none — no model is ACTIVE, no trading session runs, and real orders remain refused by the
+  three layers of §6.
+* Tests: `tests/safety/test_m07_loop_protected_gate.py` (gate verdicts, several contributions, the fail-closed paths,
+  and whole loop cycles on the mock venue in an experimental session: a protected model's signal is refused and no
+  order is placed; a clean model's signal still trades experimentally); every existing eligibility test passes
+  unchanged (`tests/trading/test_loop_lifecycle.py`). Record:
+  [`missions/M07_pre_merge_finalisation_2026_12_02/`](missions/M07_pre_merge_finalisation_2026_12_02/).

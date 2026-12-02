@@ -215,3 +215,21 @@ in `REAL_DATA_DIAGNOSTICS.md` and `SHADOW_COMPARISON.md`, and they prove nothing
 * The regression runner's completeness check (every `tests/**/test_*.py` outside `tests/adaptive/` is either run or
   explicitly excluded) caught its own module-path slip before running anything.
 * Counts, procedure and triage: [`missions/M06_release_readiness_2026_12_02/REGRESSION_REPORT.md`](missions/M06_release_readiness_2026_12_02/REGRESSION_REPORT.md).
+
+## 13. M07 (2026-12-02)
+
+* New hermetic modules (synthetic data only): `tests/safety/test_m07_loop_protected_gate.py` (4A: the eligibility
+  gate refuses protected-predictor models in every session type, before the experimental test) and
+  `tests/safety/test_m07_model_identity_fp2.py` (4B: the `-fp2` model identity; old identities never rewritten;
+  selection, promotion, monitoring and version comparison keep the two apart). Contract update (class b):
+  `tests/safety/test_m04_models_signals.py` (new models carry the `-fp2` identity).
+* **Search exclusions (M06 PN-1, M07 brief §3.2).** Every content or file-name search, the regression runner's
+  absolute-path scan and the static checker exclude `*t7*`, `*t8*`, `*v4_*`, `*_v4_*`, the files
+  `src/modeling/first_baseline.py`, `src/modeling/v4_baseline.py`, `src/modeling/v4_feature_audit.py`,
+  `tests/adaptive/` with the 20 protected-touching modules, and every database file. The exclusions are tested on a
+  harmless dummy directory before they are relied on; a search never starts at the repository root (a root path with
+  a glob counts as one). Running the `test_v4_baseline` / `test_first_baseline` modules is unchanged (they are in the
+  230/232-module list); only searching and scanning skip those names.
+* Runs: Phase 0 and the merged tree 230 modules / 6,261 tests; final 232 modules / **6,295 tests**, 2 skips, only
+  environmental failures (the 23 git sub-tests without `.git`, the Windows launcher case).
+* Counts, procedure and triage: [`missions/M07_pre_merge_finalisation_2026_12_02/REGRESSION_REPORT.md`](missions/M07_pre_merge_finalisation_2026_12_02/REGRESSION_REPORT.md).

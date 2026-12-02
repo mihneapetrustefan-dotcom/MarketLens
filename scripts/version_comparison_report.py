@@ -15,6 +15,7 @@ WHAT IT COMPARES (stored side by side, so computable here)
   * feature-inputs-v1 vs feature-inputs-v2 (research_features / research_features_inputs_v2)
   * signal-identity v1 vs v2             (signals.identity_version)
   * evaluation-contract v1 vs v2         (model_evaluations.evaluation_contract_version)
+  * model identity pre-policy vs -fp2    (trained_models.model_version; M07 4B)
   * window reuse exact-key-v1 vs window-overlap-v1 (recomputed from the usage log)
   * memory "unexpected": v1 whole-history band vs the memory-v3 as-of band (recomputed)
 
@@ -234,6 +235,31 @@ def evaluation_contract(conn) -> Dict[str, Any]:
         f"FROM model_evaluations WHERE {keep} GROUP BY 1"))}
 
 
+def model_identity(conn) -> Dict[str, Any]:
+    """
+    M07 (4B, owner decision O-M06-13): trained models by identity version. Models
+    trained under feature-policy-v2 carry the "-fp2" identity suffix and are never
+    grouped with pre-policy models. Counts only; no feature list or parameter is read.
+    An additive section: no existing section changes, so the report version is unchanged.
+    """
+    if "trained_models" not in _tables(conn):
+        return _absent("trained_models")
+    columns = _columns(conn, "trained_models")
+    if not {"model_version", "feature_set_version"} <= columns:
+        return _absent("trained_models.model_version", "trained_models.feature_set_version")
+    from src.modeling.dataset import FEATURE_POLICY_IDENTITY_SUFFIX
+    keep = _keep(conn, "trained_models")
+    rows = conn.execute(
+        "SELECT COALESCE(model_version, 'v1'), COALESCE(feature_set_version, ''), COUNT(*) FROM trained_models "
+        f"WHERE COALESCE(label_name, '') NOT LIKE 'd20.%' AND COALESCE(label_name, '') NOT LIKE 'd60.%' AND {keep} "
+        "GROUP BY 1, 2 ORDER BY 1, 2").fetchall()
+    return {"status": "ok", "by_identity": [
+        {"model_version": version, "feature_set_version": feature_set_version, "models": count,
+         "feature_policy": ("feature-policy-v2" if str(version).endswith(FEATURE_POLICY_IDENTITY_SUFFIX)
+                            else "pre-policy")}
+        for version, feature_set_version, count in rows]}
+
+
 def window_reuse(conn) -> Dict[str, Any]:
     if "autoresearch_window_usage" not in _tables(conn):
         return _absent("autoresearch_window_usage")
@@ -291,6 +317,7 @@ SECTIONS: List[Tuple[str, str, Callable]] = [
     ("feature_inputs", "Feature inputs v1 vs feature-inputs-v2", feature_inputs),
     ("signal_identity", "Signal identity v1 vs v2", signal_identity),
     ("evaluation_contract", "Evaluation contract v1 vs v2", evaluation_contract),
+    ("model_identity", "Model identity: pre-policy vs feature-policy-v2 (-fp2)", model_identity),
     ("window_reuse", "Window reuse exact-key-v1 vs window-overlap-v1", window_reuse),
     ("unexpectedness", "Memory 'unexpected': v1 band vs memory-v3 as-of band", unexpectedness),
 ]

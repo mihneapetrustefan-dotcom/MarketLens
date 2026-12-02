@@ -595,7 +595,7 @@ class TradingLoop:
                              governance_detail)
             refused_models = getattr(self, "protected_predictor_refusals", None) or {}
             if refused_models:
-                # M06 (A): display only; the refusal itself is in _model_governance.
+                # M06 (A): display of the pinned-label models never deployable.
                 entry.detail = ((entry.detail + "; ") if entry.detail else "") + (
                     f"{len(refused_models)} model(s) {next(iter(refused_models.values()))}")
             eligibility_context = EligibilityContext(
@@ -603,7 +603,14 @@ class TradingLoop:
                 tradeable_instruments=None,
                 open_order_quantity=target_math.combined_pending(
                     open_orders, self._our_working_orders()),
-                model_deployable=deployable, model_status=statuses)
+                model_deployable=deployable, model_status=statuses,
+                # M07 (4A, O-M06-12): every trained model whose stored feature
+                # list holds a protected predictor; the gate refuses its signals
+                # in every session type (MODEL_PROTECTED_PREDICTOR).
+                protected_predictor_models=set(
+                    getattr(self, "protected_predictor_model_ids", None) or ()),
+                protected_predictor_check_failed=bool(
+                    getattr(self, "protected_predictor_check_failed", False)))
             verdicts = self.gate.evaluate_all(signals, result.cycle_id,
                                               eligibility_context)
             self.repository.save_eligibility(verdicts)
@@ -1499,6 +1506,11 @@ class TradingLoop:
         """
         # M06 (A): reset on every call; filled below once the verdicts are read.
         self.protected_predictor_refusals = {}
+        # M07 (4A): reset on every call. `protected_predictor_model_ids` is what
+        # the eligibility gate refuses; `protected_predictor_check_failed` makes
+        # the gate refuse every signal that carries a model (fail closed).
+        self.protected_predictor_model_ids = frozenset()
+        self.protected_predictor_check_failed = False
         try:
             from src.modeling.selection import (
                 REASON_PROTECTED_PREDICTOR_MODEL, SELECTION_LABEL_NAME, SELECTION_LABEL_VERSION,
@@ -1506,7 +1518,26 @@ class TradingLoop:
             )
             from src.domain.model_models import ModelStatus
         except ImportError as error:
+            self.protected_predictor_check_failed = True
             return {}, {}, f"Phase 18 is not importable here: {error}"
+
+        # M07 (4A, review F3): the protected-predictor check runs FIRST and on
+        # its own, so no early return below can leave a protected model's
+        # signals unrefused. Unreadable -> fail closed: the cycle is blocked
+        # and the gate refuses every signal that carries a model.
+        try:
+            refused = protected_predictor_models(self.conn)
+        except sqlite3.OperationalError as error:
+            if "no such table" not in str(error).lower():
+                self.protected_predictor_check_failed = True
+                return {}, {}, f"the protected-predictor check could not be read: {error}"
+            refused = {}                                    # nothing trained here
+        except Exception as error:                          # noqa: BLE001
+            self.protected_predictor_check_failed = True
+            return {}, {}, (f"the protected-predictor check raised "
+                            f"{type(error).__name__}: {error}")
+        # ALL refused models (any label), handed to the gate.
+        self.protected_predictor_model_ids = frozenset(refused)
 
         try:
             # M05 (P8, O-M04-10): only models of the pinned label DEFINITION
@@ -1524,8 +1555,8 @@ class TradingLoop:
                                 f"(label version {SELECTION_LABEL_VERSION!r}); models of other label "
                                 f"definitions are never used (src/modeling/selection.py)")
             # M06 (A, O-M05-10c): a model whose stored feature list contains a
-            # protected predictor is never deployable, whatever its status.
-            refused = protected_predictor_models(self.conn) if verdicts else {}
+            # protected predictor is never deployable, whatever its status
+            # (`refused` is read above, M07 review F3).
         except sqlite3.OperationalError as error:
             if "no such table" in str(error).lower():
                 # Nothing has ever been trained or promoted here. That

@@ -84,6 +84,18 @@ def model_of(signal: Signal) -> Optional[str]:
     return getattr(best, "trained_model_id", None) if best else None
 
 
+def models_of(signal: Signal) -> Set[str]:
+    """
+    M07 (4A, review F1): EVERY trained model behind a signal, abstaining
+    contributions included. The protected-predictor refusal uses this set,
+    not `model_of`, so a protected model cannot hide behind an equally
+    weighted (or heavier) clean one.
+    """
+    return {contribution.trained_model_id
+            for contribution in (getattr(signal, "contributions", None) or [])
+            if getattr(contribution, "trained_model_id", None)}
+
+
 def strategy_of(signal: Signal) -> Optional[str]:
     provenance = getattr(signal, "provenance", None)
     return getattr(provenance, "strategy_id", None) if provenance else None
@@ -153,6 +165,14 @@ class EligibilityContext:
     #: Phase 18's verdict, per trained model id.
     model_deployable: Dict[str, bool] = None          # type: ignore[assignment]
     model_status: Dict[str, str] = None               # type: ignore[assignment]
+    #: M07 (4A, owner decision O-M06-12): trained model ids whose STORED
+    #: feature list contains a protected predictor (or cannot be read), as
+    #: `src.modeling.selection.protected_predictor_models` reports them.
+    #: Their signals are refused in every session type.
+    protected_predictor_models: Set[str] = None       # type: ignore[assignment]
+    #: M07 (4A, review F3): True when that check could not be read; every
+    #: signal that carries a model is then refused (fail closed).
+    protected_predictor_check_failed: bool = False
 
     def __post_init__(self):
         require_utc(self.as_of, "as_of")
@@ -164,6 +184,8 @@ class EligibilityContext:
             self.model_deployable = {}
         if self.model_status is None:
             self.model_status = {}
+        if self.protected_predictor_models is None:
+            self.protected_predictor_models = set()
 
 
 class EligibilityGate:
@@ -270,6 +292,23 @@ class EligibilityGate:
 
         # ---- model governance (§37) ------------------------------
         checks += 1
+        # M07 (4A, owner decision O-M06-12): a signal ANY of whose models has a
+        # stored feature list containing a protected predictor is refused in
+        # EVERY session type. This test comes BEFORE the experimental one, so
+        # `allow_experimental_models` cannot admit it; it is part of the same
+        # governance step (one check). If the check could not be read, every
+        # signal that carries a model is refused (fail closed).
+        signal_models = models_of(signal)
+        protected = sorted(signal_models & context.protected_predictor_models)
+        if protected or (signal_models and context.protected_predictor_check_failed):
+            return verdict(
+                EligibilityCode.MODEL_PROTECTED_PREDICTOR,
+                (f"model(s) {', '.join(protected)} refused: the stored feature list "
+                 f"contains a protected predictor (feature-policy-v2)"
+                 if protected else
+                 "the protected-predictor check could not be read; every signal "
+                 "carrying a model is refused (fail closed)")
+                + "; refused in every session type, experimental included")
         if experimental and not self.policy.allow_experimental_models:
             return verdict(
                 EligibilityCode.MODEL_NOT_DEPLOYABLE,
