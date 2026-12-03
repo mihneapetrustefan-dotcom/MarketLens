@@ -38,6 +38,19 @@ from src.domain.signal_availability_models import (
 )
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 UTC = timezone.utc
 NOW = datetime(2026, 9, 30, 15, 0, tzinfo=UTC)
@@ -151,7 +164,7 @@ class TestProtectedD20(unittest.TestCase):
             InstrumentHorizonStatus("x", "d20", HorizonStatus.PROTECTED,
                                     expected_return=0.03)
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_maturity_metadata_exposes_no_outcome(self):
         conn = sqlite3.connect(f"file:{RESEARCH_DB}?mode=ro", uri=True)
         try:
@@ -300,7 +313,7 @@ class TestProductionUnchanged(unittest.TestCase):
         self.assertIn("DEFAULT_STRENGTH_SCALE = 0.05", strategy)
 
 
-@unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+@unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestRealCorpus(unittest.TestCase):
     """Section 50 -- what the actual repository says."""
 
@@ -410,7 +423,7 @@ class TestRealCorpus(unittest.TestCase):
 class TestDiagnosticIsReadOnly(unittest.TestCase):
     """Section 38 -- an ordinary run changes nothing."""
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_status_script_reports_zero_side_effects(self):
         environment = dict(os.environ)
         environment["PYTHONPATH"] = os.path.abspath(ROOT)
@@ -427,7 +440,7 @@ class TestDiagnosticIsReadOnly(unittest.TestCase):
         self.assertEqual(report["broker_writes"], 0)
         self.assertTrue(report["coverage"]["reconciles"])
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_status_script_writes_nothing(self):
         before = os.path.getmtime(RESEARCH_DB)
         environment = dict(os.environ)

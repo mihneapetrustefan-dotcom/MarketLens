@@ -61,6 +61,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive.billing import (                                  # noqa: E402
     MarketDataBillingGovernor, ibkr_snapshot_policy,
 )
@@ -76,7 +77,6 @@ from src.domain.market_data_billing_models import (                 # noqa: E402
     BillingPeriod, CapState, EntitlementStatus,
 )
 
-DEFAULT_DB = os.path.join(ROOT, "data", "capture", "intraday_capture.db")
 CAPTURE_UNIVERSE = os.path.join(ROOT, "config", "capture_universe_v1.json")
 
 #: IBKR field 6509 plus last price: the minimum that answers both
@@ -282,7 +282,7 @@ def main(argv=None) -> int:
                         help="hard ceiling on wall-clock duration. No default.")
     parser.add_argument("--interval-seconds", type=float, default=60.0)
     parser.add_argument("--budget-usd", type=float, default=20.0)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--limit", type=int, default=None,
                         help="use only the first N instruments")
     parser.add_argument("--exchange", default="")
@@ -291,6 +291,8 @@ def main(argv=None) -> int:
     parser.add_argument("--note", default="")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     now = datetime.now(timezone.utc)
     period = BillingPeriod.for_moment(now)

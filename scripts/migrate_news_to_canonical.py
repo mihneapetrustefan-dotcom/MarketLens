@@ -59,13 +59,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
+from src.data_access.connection import open_pipeline_db
 from src.data_access.news_repository import NewsRepository
+from src.events.extractor import platform_collection_time
 from src.data_access.news_schema import initialize_news_schema
 from src.domain.news_models import (
     DuplicateMatchLevel, NormalizedArticle, ProcessingStatus,
 )
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 BATCH = 2000
 
 #: The legacy pipeline collected from these three, and recorded none of
@@ -145,8 +147,56 @@ def canonical_of_group(conn: sqlite3.Connection) -> Dict[str, str]:
     return winners
 
 
+#: M03 (WP-3, QB-020/QB-021): version of the cross-source cluster records.
+CLUSTER_V1 = "cluster-v1"
+#: Default: the legacy duplicate_of rule for NEW rows (existing rows are never
+#: rewritten, QB-019). `cluster-v1` (opt-in) leaves duplicate_of NULL for
+#: cross-source group members: a second outlet is corroboration, not a copy.
+DUPLICATE_RULES = ("legacy", CLUSTER_V1)
+
+
+def initialize_cluster_schema(conn: sqlite3.Connection) -> None:
+    """Append-only cross-source cluster membership (QB-020). No commit."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS article_clusters (
+            cluster_id      TEXT NOT NULL,
+            cluster_version TEXT NOT NULL,
+            article_id      TEXT NOT NULL,
+            source_name     TEXT,
+            legacy_group_id TEXT,
+            linked_at       TEXT NOT NULL,
+            PRIMARY KEY (cluster_id, cluster_version, article_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_article_clusters_article "
+                 "ON article_clusters(article_id)")
+
+
+def cluster_id_for(legacy_group_id: str) -> str:
+    """Deterministic: the legacy group id is stored once (INSERT OR IGNORE) and never changes."""
+    import hashlib
+    return "clu-" + hashlib.sha1(f"{CLUSTER_V1}|{legacy_group_id}".encode("utf-8")).hexdigest()[:16]
+
+
+def winner_sources(conn: sqlite3.Connection) -> Dict[str, Optional[str]]:
+    """M03 (QB-020): the source of each group's winner (same ordering as canonical_of_group)."""
+    sources: Dict[str, Optional[str]] = {}
+    for group_id, source in conn.execute("""
+        SELECT duplicate_group_id, source
+        FROM articles
+        WHERE duplicate_group_id IS NOT NULL AND duplicate_group_size > 1
+        ORDER BY duplicate_group_id,
+                 COALESCE(published_at, stored_at) ASC,
+                 article_id ASC
+    """):
+        sources.setdefault(group_id, source)
+    return sources
+
+
 def to_normalized(row: sqlite3.Row, sources: Dict[str, str],
-                  group_winner: Dict[str, str]) -> NormalizedArticle:
+                  group_winner: Dict[str, str],
+                  duplicate_rule: str = "legacy",
+                  winner_source: Optional[Dict[str, Optional[str]]] = None) -> NormalizedArticle:
     """One legacy row → one canonical article. No field is invented."""
     sentiment = _json_field(row["sentiment"], {}) or {}
     impact = _json_field(row["impact"], {}) or {}
@@ -155,7 +205,10 @@ def to_normalized(row: sqlite3.Row, sources: Dict[str, str],
     size = row["duplicate_group_size"] or 1
     duplicate_of = None
     match_level = DuplicateMatchLevel.NONE
-    if group_id and size > 1:
+    # cluster-v1: a member from ANOTHER source is corroboration, not a copy;
+    # a member from the winner's own source is still its duplicate.
+    same_source = winner_source is not None and winner_source.get(group_id) == row["source"]
+    if group_id and size > 1 and (duplicate_rule != CLUSTER_V1 or same_source):
         winner = group_winner.get(group_id)
         if winner and winner != row["article_id"]:
             duplicate_of = winner
@@ -166,7 +219,13 @@ def to_normalized(row: sqlite3.Row, sources: Dict[str, str],
 
     category = row["category"]
     published = _parse_iso(row["published_at"])
-    ingested = _parse_iso(row["collected_at"]) or _parse_iso(row["stored_at"])
+    # TD-35 Stage 1 (Q3): canonical `ingested_at` IS the platform
+    # collection clock -- legacy `collected_at`. It used to fall back to
+    # `stored_at`, blending the persistence clock in with no record of
+    # which one was used. Now a missing, unparsable or naive
+    # `collected_at` stays NULL (unknown); `stored_at` and `published_at`
+    # are never substituted. Same rule as TD-36's extractor helper.
+    ingested = platform_collection_time({"collected_at": row["collected_at"]})
 
     return NormalizedArticle(
         article_id=row["article_id"],
@@ -202,12 +261,60 @@ def to_normalized(row: sqlite3.Row, sources: Dict[str, str],
     )
 
 
+def _preserve_existing_duplicates(conn: sqlite3.Connection, batch: List[NormalizedArticle]) -> int:
+    """
+    M03 (WP-3, QB-019): an EXISTING news_articles row keeps its
+    `duplicate_of` and match level byte-identical. Winners are computed from
+    live `articles` only, so once a group's winner was archived the next sync
+    rewrote the survivors (a second "original", a destroyed duplicate
+    status). Returns how many rows kept a stored value that differs.
+    """
+    if not batch:
+        return 0
+    ids = [a.article_id for a in batch]
+    stored = {}
+    for offset in range(0, len(ids), 500):
+        chunk = ids[offset:offset + 500]
+        for article_id, duplicate_of, level in conn.execute(
+                f"SELECT article_id, duplicate_of, duplicate_match_level FROM news_articles "
+                f"WHERE article_id IN ({','.join('?' * len(chunk))})", chunk):
+            stored[article_id] = (duplicate_of, level)
+    kept = 0
+    for article in batch:
+        if article.article_id not in stored:
+            continue
+        duplicate_of, level = stored[article.article_id]
+        if article.duplicate_of != duplicate_of:
+            kept += 1
+        article.duplicate_of = duplicate_of
+        try:
+            article.duplicate_match_level = DuplicateMatchLevel(level) if level else DuplicateMatchLevel.NONE
+        except ValueError:
+            article.duplicate_match_level = DuplicateMatchLevel.NONE
+    return kept
+
+
+def _record_clusters(conn: sqlite3.Connection, rows) -> int:
+    """QB-020: append the cross-source group membership (additive provenance)."""
+    initialize_cluster_schema(conn)
+    from datetime import datetime as _dt, timezone as _tz
+    stamp = _dt.now(_tz.utc).isoformat()
+    written = 0
+    for group_id, article_id, source in rows:
+        cursor = conn.execute("INSERT OR IGNORE INTO article_clusters VALUES (?,?,?,?,?,?)",
+                              (cluster_id_for(group_id), CLUSTER_V1, article_id, source, group_id, stamp))
+        written += cursor.rowcount
+    return written
+
+
 def migrate(conn: sqlite3.Connection, limit: Optional[int],
-            dry_run: bool, quiet: bool = False) -> Dict[str, int]:
+            dry_run: bool, quiet: bool = False,
+            duplicate_rule: str = "legacy") -> Dict[str, int]:
     say = (lambda *a, **k: None) if quiet else print
     repository = NewsRepository(conn)
     sources = source_index(conn)
     winners = canonical_of_group(conn)
+    winner_src = winner_sources(conn) if duplicate_rule == CLUSTER_V1 else None
 
     total = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
     say(f"  legacy articles       {total:,}")
@@ -218,8 +325,10 @@ def migrate(conn: sqlite3.Connection, limit: Optional[int],
     if limit:
         sql += f" LIMIT {int(limit)}"
 
-    stats = {"read": 0, "written": 0, "skipped_no_title": 0, "duplicates": 0}
+    stats = {"read": 0, "written": 0, "skipped_no_title": 0, "duplicates": 0,
+             "duplicate_of_kept": 0, "cluster_links": 0}
     batch: List[NormalizedArticle] = []
+    cluster_rows = []
 
     for row in conn.execute(sql):
         stats["read"] += 1
@@ -230,12 +339,14 @@ def migrate(conn: sqlite3.Connection, limit: Optional[int],
             stats["skipped_no_title"] += 1
             continue
 
-        article = to_normalized(row, sources, winners)
-        if article.duplicate_of:
-            stats["duplicates"] += 1
+        article = to_normalized(row, sources, winners, duplicate_rule, winner_src)
+        if row["duplicate_group_id"] and (row["duplicate_group_size"] or 1) > 1:
+            cluster_rows.append((row["duplicate_group_id"], row["article_id"], row["source"]))
         batch.append(article)
 
         if len(batch) >= BATCH:
+            stats["duplicate_of_kept"] += _preserve_existing_duplicates(conn, batch)
+            stats["duplicates"] += sum(1 for a in batch if a.duplicate_of)
             if not dry_run:
                 stats["written"] += repository.bulk_write(batch)
             else:
@@ -244,10 +355,15 @@ def migrate(conn: sqlite3.Connection, limit: Optional[int],
             print(f"    {stats['written']:>7,} / {total:,}", end="\r")
 
     if batch:
+        stats["duplicate_of_kept"] += _preserve_existing_duplicates(conn, batch)
+        stats["duplicates"] += sum(1 for a in batch if a.duplicate_of)
         if not dry_run:
             stats["written"] += repository.bulk_write(batch)
         else:
             stats["written"] += len(batch)
+    if cluster_rows and not dry_run:
+        stats["cluster_links"] = _record_clusters(conn, cluster_rows)
+        conn.commit()
 
     print(" " * 40, end="\r")
     return stats
@@ -380,7 +496,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Backfill news_articles from articles (TD-02). "
                     "Never modifies the articles table.")
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--limit", type=int,
                         help="migrate only the first N rows (for a trial run)")
     parser.add_argument("--dry-run", action="store_true",
@@ -390,13 +506,20 @@ def main() -> int:
     parser.add_argument("--archive-dir", default=None,
                         help="where archived articles live (default: the "
                              "'archives' folder beside the database)")
+    parser.add_argument("--duplicate-rule", choices=DUPLICATE_RULES, default="legacy",
+                        help="legacy (default): new rows get duplicate_of from the legacy "
+                             "group winner. cluster-v1 (opt-in, M03 QB-020): cross-source group "
+                             "members keep duplicate_of NULL; the group is recorded in "
+                             "article_clusters either way. Existing rows are never rewritten.")
     args = parser.parse_args()
 
     if not os.path.exists(args.db):
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    # M03 (QB-189): shared helper over M02's resolve_db (same dry-run semantics).
+    conn = open_pipeline_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args),
+                            scratch=True)
     conn.row_factory = sqlite3.Row
 
     print("=" * 72)
@@ -411,8 +534,10 @@ def main() -> int:
 
     if not args.verify_only:
         line("MIGRATION")
-        stats = migrate(conn, args.limit, args.dry_run)
+        stats = migrate(conn, args.limit, args.dry_run, duplicate_rule=args.duplicate_rule)
         print(f"  read                  {stats['read']:,}")
+        print(f"  duplicate_of kept     {stats['duplicate_of_kept']:,}  (existing rows, M03 QB-019)")
+        print(f"  cluster links         {stats['cluster_links']:,}  (article_clusters, {CLUSTER_V1})")
         print(f"  written               {stats['written']:,}")
         print(f"  skipped (no title)    {stats['skipped_no_title']:,}")
         print(f"  marked duplicate      {stats['duplicates']:,}")

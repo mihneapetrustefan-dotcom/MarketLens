@@ -42,6 +42,7 @@ A database dump of these tables can be shared without redaction.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
@@ -55,6 +56,8 @@ from src.domain.broker_models import (
     ExecutionPermission, ExecutionRejectCode, MismatchKind, OrderStateTransition,
     PositionAccounting, ReconciliationMismatch, ReconciliationRecord,
 )
+
+logger = logging.getLogger("marketlens.data_access.execution_repository")
 
 
 def _iso(value: Optional[datetime]) -> Optional[str]:
@@ -312,20 +315,66 @@ class ExecutionRepository:
                t.correlation_id) for t in transitions])
 
     def _save_fills(self, fills: Sequence[ExecutionFill]) -> None:
-        self.conn.executemany("""
-            INSERT OR REPLACE INTO execution_fills
-            (fill_id, order_id, broker_id, account_id, instrument_id, side,
-             quantity, price, filled_at, execution_id, broker_order_id,
-             commission, fees, exchange_fees, financing, taxes, currency,
-             reference_price, liquidity, idempotency_key, correlation_id,
-             raw_payload_json)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, [(f.fill_id, f.order_id, f.broker_id, f.account_id,
-               f.instrument_id, f.side.value, f.quantity, f.price,
-               _iso(f.filled_at), f.execution_id, f.broker_order_id,
-               f.commission, f.fees, f.exchange_fees, f.financing, f.taxes,
-               f.currency, f.reference_price, f.liquidity, f.idempotency_key,
-               f.correlation_id, _json(f.raw_broker_payload)) for f in fills])
+        """
+        M03 (QB-195). A fill is history: once stored, only its COMMISSION
+        fields may be updated (commission often arrives in a later report).
+        The old INSERT OR REPLACE resolved a conflict on ANY unique index by
+        DELETING the existing row, so a second fill with another fill_id but
+        the same idempotency key erased the first. Now such a conflict is
+        refused and logged (`self.fill_conflicts`); no row is ever deleted.
+        """
+        if not hasattr(self, "fill_conflicts"):
+            self.fill_conflicts = []
+        for f in fills:
+            if not f.execution_id and f.broker_order_id and self._legacy_fill_stored(f):
+                continue          # the same execution stored under the pre-M03 fallback id
+            try:
+                self.conn.execute("""
+                    INSERT INTO execution_fills
+                    (fill_id, order_id, broker_id, account_id, instrument_id, side,
+                     quantity, price, filled_at, execution_id, broker_order_id,
+                     commission, fees, exchange_fees, financing, taxes, currency,
+                     reference_price, liquidity, idempotency_key, correlation_id,
+                     raw_payload_json)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT (fill_id) DO UPDATE SET
+                        commission = CASE WHEN COALESCE(excluded.commission, 0) != 0
+                                          THEN excluded.commission ELSE execution_fills.commission END,
+                        fees = CASE WHEN COALESCE(excluded.fees, 0) != 0
+                                    THEN excluded.fees ELSE execution_fills.fees END,
+                        exchange_fees = CASE WHEN COALESCE(excluded.exchange_fees, 0) != 0
+                                             THEN excluded.exchange_fees ELSE execution_fills.exchange_fees END,
+                        financing = CASE WHEN COALESCE(excluded.financing, 0) != 0
+                                         THEN excluded.financing ELSE execution_fills.financing END,
+                        taxes = CASE WHEN COALESCE(excluded.taxes, 0) != 0
+                                     THEN excluded.taxes ELSE execution_fills.taxes END
+                """, (f.fill_id, f.order_id, f.broker_id, f.account_id,
+                      f.instrument_id, f.side.value, f.quantity, f.price,
+                      _iso(f.filled_at), f.execution_id, f.broker_order_id,
+                      f.commission, f.fees, f.exchange_fees, f.financing, f.taxes,
+                      f.currency, f.reference_price, f.liquidity, f.idempotency_key,
+                      f.correlation_id, _json(f.raw_broker_payload)))
+            except sqlite3.IntegrityError as exc:
+                # Another fill already holds this idempotency key: refused,
+                # the stored fill is left exactly as it was. Any OTHER integrity
+                # error (NOT NULL, CHECK) is a real failure and is raised.
+                if "idempotency_key" not in str(exc):
+                    raise
+                self.fill_conflicts.append((f.fill_id, f.idempotency_key, str(exc)))
+                logger.warning("execution_fills: refused fill %s (idempotency key %s already "
+                               "stored under another fill): %s", f.fill_id, f.idempotency_key, exc)
+
+    def _legacy_fill_stored(self, f: ExecutionFill) -> bool:
+        """
+        M03 (QB-195, review finding): before M03 a fill without an execution
+        id was stored as `ibkr-fill-<orderId>`. Replaying that execution now
+        yields the deterministic fallback id; the legacy row with the same
+        order, size, price and time IS that fill, so it is not stored twice.
+        """
+        row = self.conn.execute(
+            "SELECT quantity, price, filled_at FROM execution_fills WHERE fill_id = ?",
+            (f"ibkr-fill-{f.broker_order_id}",)).fetchone()
+        return bool(row) and row[0] == f.quantity and row[1] == f.price and row[2] == _iso(f.filled_at)
 
     def _save_events(self, events: Sequence[ExecutionEvent]) -> None:
         self.conn.executemany("""
@@ -435,6 +484,35 @@ class ExecutionRepository:
         sql += " ORDER BY COALESCE(intent_at, '') DESC LIMIT ?"
         params.append(limit)
         return [self._order_from_row(r) for r in self.conn.execute(sql, params)]
+
+    def non_terminal_orders(self, broker_id: Optional[str] = None,
+                            account_id: Optional[str] = None) -> List[ExecutionOrder]:
+        """M02 (QB-169): every order not in a terminal state, without a limit."""
+        sql = f"SELECT {self.ORDER_COLUMNS} FROM execution_orders"
+        clauses, params = [], []
+        if broker_id:
+            clauses.append("broker_id = ?")
+            params.append(broker_id)
+        if account_id:
+            clauses.append("account_id = ?")
+            params.append(account_id)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        return [o for o in (self._order_from_row(r) for r in self.conn.execute(sql, params))
+                if not o.state.is_terminal]
+
+    def idempotency_keys(self, broker_id: Optional[str] = None,
+                         account_id: Optional[str] = None):
+        """M02 (QB-169): (idempotency_key, order_id) of every order, without a limit."""
+        sql = "SELECT idempotency_key, order_id FROM execution_orders WHERE idempotency_key IS NOT NULL"
+        params = []
+        if broker_id:
+            sql += " AND broker_id = ?"
+            params.append(broker_id)
+        if account_id:
+            sql += " AND account_id = ?"
+            params.append(account_id)
+        return [(r[0], r[1]) for r in self.conn.execute(sql, params) if r[0]]
 
     def in_flight_orders(self) -> List[ExecutionOrder]:
         """
@@ -569,6 +647,11 @@ class ExecutionRepository:
         drift out of step with the book it protects.
         """
         orders = self.orders_for(broker_id, account_id, limit=10_000)
+        # M02 (QB-169): an old order that is still open matters more than a
+        # recent closed one. Load every non-terminal order, however old.
+        loaded = {o.order_id for o in orders}
+        orders.extend(o for o in self.non_terminal_orders(broker_id, account_id)
+                      if o.order_id not in loaded)
         transitions: List[OrderStateTransition] = []
         for order in orders:
             transitions.extend(self.transitions_for(order.order_id))
@@ -577,6 +660,12 @@ class ExecutionRepository:
 
         orchestrator.seed(orders=orders, fills=fills, transitions=transitions,
                           event_keys=event_keys)
+        # ...and every idempotency key (keys only), so a re-sent old intent is
+        # recognised as a duplicate instead of colliding with the UNIQUE index.
+        index = getattr(orchestrator, "_by_key", None)
+        if index is not None:
+            for key, order_id in self.idempotency_keys(broker_id, account_id):
+                index.setdefault(key, order_id)
 
         in_flight = [o for o in orders if o.state.is_in_flight]
         return {

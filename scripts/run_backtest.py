@@ -49,6 +49,7 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402  (M02)
 from src.backtest.engine import BacktestEngine
 from src.backtest.robustness import RobustnessHarness, bootstrap_trades
 from src.data_access.backtest_repository import BacktestRepository
@@ -59,7 +60,6 @@ from src.domain.backtest_models import (
     SlippageMethod, SlippageModel,
 )
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 
 def fmt(value, digits=2, suffix=""):
@@ -215,7 +215,7 @@ def print_result(result, quality, engine) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--name", default="backtest")
     parser.add_argument("--start", default=None, help="ISO-8601 UTC")
     parser.add_argument("--end", default=None, help="ISO-8601 UTC")
@@ -245,7 +245,9 @@ def main() -> int:
         print(f"ERROR: database does not exist: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    # M02 (QB-194, J1-16): a dry run works on an in-memory copy of the file
+    # opened read-only; only --apply-equivalent runs write the database.
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args), scratch=True)
     initialize_portfolio_schema(conn)
     initialize_backtest_schema(conn)
 

@@ -1,0 +1,2 @@
+# M05 baseline (pre-flight 2026-12-01). SHA-256 of the non-protected modified/untracked files; the V4 and docs/recovery files are protected and not hashed.
+a14dc18325351a9bd7924b67531db2ed93e068a74c114eecc03a6ad09e3d8cb2  docs/quanonic/missions/M04_models_signals_orchestration_2026_11_30/COMMIT_RECORD.md

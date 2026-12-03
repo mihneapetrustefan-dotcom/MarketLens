@@ -13,6 +13,7 @@ without ever touching this file.
 """
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import List, Dict, Optional, Any
 
@@ -20,6 +21,15 @@ import feedparser
 
 from models import NewsArticle
 from sources import RSS_FEEDS
+
+try:                                    # repository root on the path (scripts, tests)
+    from src.news.fetch_outcomes import FetchOutcomes, with_retry
+except ImportError:                     # only src/ on the path (legacy entry points)
+    from news.fetch_outcomes import FetchOutcomes, with_retry
+
+
+class FeedUnavailable(Exception):
+    """M03 (QB-026): a feed fetch that returned nothing usable (network/HTTP failure)."""
 
 # Module-level logger instead of print(): this lets the whole platform
 # later plug into a central logging/monitoring stack (e.g. writing to a
@@ -36,7 +46,7 @@ class RSSCollector:
     returns them as `all_news`: a flat list of standardized dictionaries.
     """
 
-    def __init__(self, feeds: Optional[List[Dict[str, str]]] = None):
+    def __init__(self, feeds: Optional[List[Dict[str, str]]] = None, sleep=None):
         """
         Args:
             feeds: list of feed configs (each a dict with 'name', 'url',
@@ -49,6 +59,10 @@ class RSSCollector:
         the network.
         """
         self.feeds = feeds if feeds is not None else RSS_FEEDS
+        # M03 (QB-026): per-source outcomes of this collector's runs, and an
+        # injectable sleep so a test's retry never waits.
+        self.outcomes = FetchOutcomes()
+        self._sleep = sleep if sleep is not None else time.sleep
 
     def _parse_published_date(self, entry: Any) -> Optional[datetime]:
         """
@@ -77,7 +91,8 @@ class RSSCollector:
             logger.warning("Could not parse publication date: %s", time_struct)
             return None
 
-    def _entry_to_article(self, entry: Any, source_name: str, category: str) -> NewsArticle:
+    def _entry_to_article(self, entry: Any, source_name: str, category: str,
+                          feed_url: str = "") -> NewsArticle:
         """
         Convert one feedparser entry into a standardized NewsArticle.
 
@@ -85,6 +100,7 @@ class RSSCollector:
         no matter which RSS feed produced the entry, the output object
         always has the same fields, in the same shape.
         """
+        provider, publisher, channel = self._provenance(entry, source_name, feed_url)
         return NewsArticle(
             title=getattr(entry, "title", "").strip(),
             summary=getattr(entry, "summary", "").strip(),
@@ -92,7 +108,27 @@ class RSSCollector:
             source=source_name,
             category=category,
             published_at=self._parse_published_date(entry),
+            provider=provider, publisher=publisher, channel=channel,
         )
+
+    @staticmethod
+    def _provenance(entry: Any, source_name: str, feed_url: str):
+        """
+        M03 (QB-027): who delivered and who published. A Google News search
+        feed's `source` is the SEARCH QUERY ("Google News: <Company>"); the
+        real publisher is the item's `<source>` element, recorded here.
+        """
+        source_element = getattr(entry, "source", None)
+        element_title = None
+        if isinstance(source_element, dict):
+            element_title = source_element.get("title")
+        elif source_element is not None:
+            element_title = getattr(source_element, "title", None)
+        if "news.google." in (feed_url or ""):
+            query = source_name.split(":", 1)[1].strip() if ":" in source_name else source_name
+            return ("google_news", (element_title or "").strip() or None,
+                    f"google_news_search:{query}")
+        return "rss", (element_title or "").strip() or source_name, f"rss:{source_name}"
 
     # Some sources (observed with Profit.ro) reject feedparser's default
     # User-Agent ("python-feedparser/x.x ...") and respond with an HTML
@@ -137,8 +173,20 @@ class RSSCollector:
         name, url, category = source["name"], source["url"], source["category"]
         articles: List[NewsArticle] = []
 
+        def fetch():
+            parsed = self.fetch_feed(url)
+            # feedparser does not raise on a network failure: it returns a
+            # bozo feed with no entries. M03 (QB-026): that is a FAILED
+            # fetch (retried, recorded), not "this source had no news".
+            if getattr(parsed, "bozo", 0) and not getattr(parsed, "entries", None):
+                raise FeedUnavailable(str(getattr(parsed, "bozo_exception", "") or "empty bozo feed"))
+            return parsed
+
+        # M03 (QB-026): bounded retry with backoff; the outcome is recorded.
+        parsed_feed, attempts, error = with_retry(fetch, sleep=self._sleep)
         try:
-            parsed_feed = self.fetch_feed(url)
+            if error is not None:
+                raise error
 
             # feedparser sets bozo=1 when the feed doesn't parse as strict
             # XML. We log a warning but still use whatever entries did
@@ -150,7 +198,8 @@ class RSSCollector:
                 )
 
             for entry in parsed_feed.entries:
-                article = self._entry_to_article(entry, source_name=name, category=category)
+                article = self._entry_to_article(entry, source_name=name, category=category,
+                                                 feed_url=url)
                 # Skip entries carrying no usable information at all —
                 # they would only pollute downstream deduplication/NLP.
                 if not article.title and not article.url:
@@ -158,9 +207,11 @@ class RSSCollector:
                 articles.append(article)
 
             logger.info("Collected %d articles from '%s'", len(articles), name)
+            self.outcomes.record(name, "rss", len(articles), attempts)
 
         except Exception as exc:  # noqa: BLE001 — intentional broad catch
             logger.error("Failed to collect from '%s' (%s): %s", name, url, exc)
+            self.outcomes.record(name, "rss", 0, attempts, error=exc)
 
         return articles
 

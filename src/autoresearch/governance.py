@@ -48,6 +48,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.data_access.autoresearch_schema import initialize_autoresearch_schema
+from src.data_access.governance_history import record_revision, row_as_dict
 from src.domain.autoresearch_models import _digest, utcnow
 
 
@@ -70,9 +71,16 @@ DECISION_TIME_FIELDS = frozenset({
     "event_type", "expected_direction", "expected_return", "horizon",
     "asset_class", "sector_id", "instrument_id", "market_regime",
     "signal_strength", "signal_confidence", "confidence_score",
-    "strategy_id", "trained_model_id", "model_status", "subject_kind",
-    "quality", "threshold", "direction", "min_strength", "min_confidence",
+    "strategy_id", "trained_model_id", "subject_kind",
+    "threshold", "direction", "min_strength", "min_confidence",
 })
+
+#: M04 (QB-132): fields that describe a LATER state, not what was knowable when
+#: the decision was made. `model_status` is the model's status NOW (a model
+#: promoted after the decision reads "active"); `quality` is the experience
+#: quality, settled after the outcome. Both used to be classed decision-time.
+#: A cohort keyed on them is refused like an outcome field.
+LATER_STATE_FIELDS = frozenset({"model_status", "quality"})
 
 #: Fields that exist only because the outcome is already known. A
 #: cohort keyed on any of these describes hindsight, and a filter built
@@ -112,14 +120,15 @@ def leaking_fields(condition: Dict[str, Any]) -> List[str]:
     deliberately.
     """
     return sorted(key for key in condition
-                  if _field(key) in OUTCOME_DERIVED_FIELDS)
+                  if _field(key) in OUTCOME_DERIVED_FIELDS or _field(key) in LATER_STATE_FIELDS)
 
 
 def unknown_fields(condition: Dict[str, Any]) -> List[str]:
     """Condition keys classified neither way — for a human to place."""
     return sorted(key for key in condition
                   if _field(key) not in DECISION_TIME_FIELDS
-                  and _field(key) not in OUTCOME_DERIVED_FIELDS)
+                  and _field(key) not in OUTCOME_DERIVED_FIELDS
+                  and _field(key) not in LATER_STATE_FIELDS)
 
 
 def assert_decision_time(condition: Dict[str, Any]) -> None:
@@ -132,6 +141,15 @@ def assert_decision_time(condition: Dict[str, Any]) -> None:
             "improvement measured this way is hindsight rather than a "
             "result." % (", ".join(leaking),
                          "are" if len(leaking) > 1 else "is"))
+    # M04 (QB-132): fail closed on a field nobody classified. It used to be
+    # allowed, so a new outcome-derived column was usable as a filter until a
+    # human noticed it.
+    unknown = unknown_fields(condition)
+    if unknown:
+        raise LeakageRefused(
+            "cohort uses unclassified field(s) %s: a field must be classified as decision-time "
+            "or outcome-derived (src/autoresearch/governance.py) before research may filter on it"
+            % ", ".join(unknown))
 
 
 # ======================================================================
@@ -152,13 +170,37 @@ def declare_window(conn: sqlite3.Connection, *, label: str,
     initialize_autoresearch_schema(conn)
     window_id = "win-" + _digest({"label": label, "starts": starts_at,
                                   "ends": ends_at})[:16]
+    # M03 (QB-196): a declaration is history. A `protected` window can NEVER
+    # be downgraded (re-declaring it `monitored` used to silently make it
+    # evaluable and erase the original reason and created_at). Re-declaring
+    # with the same policy keeps the original row; upgrading `monitored` to
+    # `protected` records the previous declaration in governance_revisions.
+    stored = row_as_dict(conn, "autoresearch_protected_windows", "window_id = ?", (window_id,))
+    if stored is not None:
+        if stored["policy"] == "protected" and policy != "protected":
+            raise WindowDowngradeRefused(
+                f"window {label!r} ({window_id}) is protected; a protected window is never "
+                f"downgraded to {policy!r}")
+        if stored["policy"] == policy:
+            return window_id                              # unchanged: original kept
+        record_revision(conn, "autoresearch_protected_windows", window_id, stored,
+                        {**stored, "policy": policy, "reason": reason},
+                        reason=f"policy {stored['policy']} -> {policy}")
+        conn.execute("UPDATE autoresearch_protected_windows SET policy = ?, reason = ? "
+                     "WHERE window_id = ?", (policy, reason, window_id))
+        conn.commit()
+        return window_id
     conn.execute("""
-        INSERT OR REPLACE INTO autoresearch_protected_windows (
+        INSERT INTO autoresearch_protected_windows (
             window_id, label, starts_at, ends_at, policy, reason, created_at
         ) VALUES (?,?,?,?,?,?,?)
     """, (window_id, label, starts_at, ends_at, policy, reason, utcnow()))
     conn.commit()
     return window_id
+
+
+class WindowDowngradeRefused(ValueError):
+    """M03 (QB-196): a protected autoresearch window cannot be downgraded."""
 
 
 def protected_windows(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
@@ -181,6 +223,13 @@ def assert_window_allowed(conn: sqlite3.Connection, *,
     not a property that survives repetition.
     """
     if not starts_at or not ends_at:
+        # M04 (QB-131): fail CLOSED. A period with a missing bound cannot be
+        # shown to lie outside a protected window; it used to be allowed.
+        protected = [w for w in _declared_windows(conn) if w["policy"] == "protected"]
+        if protected:
+            raise ProtectedWindowRefused(
+                "the requested period has a missing bound (%r..%r) and %d protected window(s) are "
+                "declared; a period that cannot be placed is refused" % (starts_at, ends_at, len(protected)))
         return
     period_start = _instant(starts_at, end=False)
     period_end = _instant(ends_at, end=True)
@@ -282,12 +331,57 @@ def record_window_use(conn: sqlite3.Connection, *, starts_at: Optional[str],
     return usage_id
 
 
+#: M04 (QB-130): how window reuse is counted. `exact-key-v1` (before M04)
+#: counted only identical day strings, so overlapping windows looked fresh;
+#: `window-overlap-v1` (default, stricter) counts every recorded use whose
+#: period overlaps, and a recorded use with an unreadable bound as overlapping.
+WINDOW_USE_EXACT_KEY_V1 = "exact-key-v1"
+WINDOW_USE_OVERLAP_V1 = "window-overlap-v1"
+WINDOW_USE_METHOD = WINDOW_USE_OVERLAP_V1
+
+
+def count_window_uses(recorded_keys, starts_at: Optional[str], ends_at: Optional[str],
+                      method: str = WINDOW_USE_METHOD) -> int:
+    """
+    Pure: how many recorded uses (`window_key` values) count against a period.
+    `exact-key-v1` counts identical keys; `window-overlap-v1` counts every use
+    whose period overlaps, and a use with an unreadable bound as overlapping.
+    A period with a missing bound is counted by exact key under either method.
+    """
+    start, end = (starts_at or "")[:10], (ends_at or "")[:10]
+    keys = list(recorded_keys)
+    if method == WINDOW_USE_EXACT_KEY_V1 or not start or not end:
+        wanted = window_key(starts_at, ends_at)
+        return sum(1 for key in keys if key == wanted)
+    count = 0
+    for key in keys:
+        used_start, _, used_end = (key or "").partition("..")
+        if not used_start or not used_end or (used_start <= end and used_end >= start):
+            count += 1
+    return count
+
+
 def window_use_count(conn: sqlite3.Connection, starts_at: Optional[str],
-                     ends_at: Optional[str]) -> int:
+                     ends_at: Optional[str], method: str = WINDOW_USE_METHOD) -> int:
     initialize_autoresearch_schema(conn)
-    return conn.execute(
-        "SELECT COUNT(*) FROM autoresearch_window_usage WHERE window_key = ?",
-        (window_key(starts_at, ends_at),)).fetchone()[0]
+    keys = [row[0] for row in conn.execute("SELECT window_key FROM autoresearch_window_usage")]
+    return count_window_uses(keys, starts_at, ends_at, method)
+
+
+def origin_test_window(conn: sqlite3.Connection, experiment_id: str) -> Optional[Tuple[str, str]]:
+    """
+    M04 (QB-129): the test window (start day, end day) an experiment was
+    evaluated on by the autoresearch cycle (uses recorded with a cycle id), the
+    latest one; None when nothing was recorded.
+    """
+    initialize_autoresearch_schema(conn)
+    row = conn.execute(
+        "SELECT window_key FROM autoresearch_window_usage WHERE experiment_id = ? AND cycle_id IS NOT NULL "
+        "ORDER BY used_at DESC LIMIT 1", (experiment_id,)).fetchone()
+    if not row:
+        return None
+    start, _, end = (row[0] or "").partition("..")
+    return (start, end) if start and end else None
 
 
 def snooping_report(conn: sqlite3.Connection, *, limit: int = 20

@@ -24,6 +24,19 @@ from src.adaptive.sample_adequacy import (
 from src.domain.model_models import ModelEvaluation
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 UTC = timezone.utc
 HOLDOUT = datetime(2026, 8, 15, 1, 23, 31, tzinfo=UTC)
@@ -148,7 +161,7 @@ def _judge_reasons(item):
     return _judge(item)
 
 
-@unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+@unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestRealCorpus(unittest.TestCase):
     """The measured state of the repository, asserted."""
 

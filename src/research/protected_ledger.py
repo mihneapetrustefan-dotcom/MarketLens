@@ -40,6 +40,23 @@ DEFAULT_LEDGER = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "research", "protected_tests", "ledger.jsonl")
 
+
+def _resolve(path: Optional[str]) -> str:
+    """
+    The ledger path to use, checked by the protected-path guard (M02, QB-202).
+
+    `None` means `DEFAULT_LEDGER`, read at call time so a test can point the
+    module at a synthetic temporary ledger. Under MARKETLENS_TEST_HERMETIC=1
+    the real ledger is refused: no test can open, parse or hash it.
+    """
+    try:
+        from src.safety.protected_paths import hermetic_guard
+    except ImportError:  # imported with only src/ on sys.path
+        from safety.protected_paths import hermetic_guard
+    resolved = DEFAULT_LEDGER if path is None else path
+    hermetic_guard(resolved, purpose="open the protected-test ledger")
+    return resolved
+
 REGISTERED = "REGISTERED"
 OPENING = "OPENING"
 CONSUMED = "CONSUMED"
@@ -55,7 +72,8 @@ def _digest(entry: Dict[str, object]) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def read(path: str = DEFAULT_LEDGER) -> List[Dict[str, object]]:
+def read(path: Optional[str] = None) -> List[Dict[str, object]]:
+    path = _resolve(path)
     if not os.path.exists(path):
         return []
     entries = []
@@ -71,7 +89,7 @@ def read(path: str = DEFAULT_LEDGER) -> List[Dict[str, object]]:
     return entries
 
 
-def verify(path: str = DEFAULT_LEDGER) -> List[Dict[str, object]]:
+def verify(path: Optional[str] = None) -> List[Dict[str, object]]:
     """Every entry hashes correctly and links to its predecessor."""
     entries = read(path)
     previous = ""
@@ -86,8 +104,9 @@ def verify(path: str = DEFAULT_LEDGER) -> List[Dict[str, object]]:
 
 
 def append(test_id: str, state: str, fields: Dict[str, object],
-           path: str = DEFAULT_LEDGER,
+           path: Optional[str] = None,
            now: Optional[datetime] = None) -> Dict[str, object]:
+    path = _resolve(path)
     entries = verify(path)
     entry = {
         "test_id": test_id,
@@ -103,7 +122,7 @@ def append(test_id: str, state: str, fields: Dict[str, object],
     return entry
 
 
-def status(test_id: str, path: str = DEFAULT_LEDGER) -> Dict[str, object]:
+def status(test_id: str, path: Optional[str] = None) -> Dict[str, object]:
     """REGISTERED / CONSUMED / UNREGISTERED for one test, plus the registration."""
     entries = [e for e in verify(path) if e.get("test_id") == test_id]
     registration = next((e for e in entries if e["state"] == REGISTERED), None)
@@ -118,7 +137,7 @@ def status(test_id: str, path: str = DEFAULT_LEDGER) -> Dict[str, object]:
 
 
 def register(test_id: str, spec_fingerprint: str, fields: Dict[str, object],
-             path: str = DEFAULT_LEDGER) -> Dict[str, object]:
+             path: Optional[str] = None) -> Dict[str, object]:
     current = status(test_id, path)
     if current["registration"] is not None:
         raise LedgerError(f"{test_id} is already registered; a changed hypothesis "
@@ -127,7 +146,7 @@ def register(test_id: str, spec_fingerprint: str, fields: Dict[str, object],
 
 
 def require_openable(test_id: str, spec_fingerprint: str,
-                     path: str = DEFAULT_LEDGER) -> Dict[str, object]:
+                     path: Optional[str] = None) -> Dict[str, object]:
     """Raise unless the test is registered, unspent, and its spec is unchanged."""
     current = status(test_id, path)
     if current["state"] == "UNREGISTERED":

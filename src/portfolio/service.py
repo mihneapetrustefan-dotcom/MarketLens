@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from src.data_access.portfolio_repository import PortfolioRepository
+from src.execution.approval_binding import INTENT_VALIDITY
 from src.data_access.signal_repository import SignalRepository
 from src.domain.portfolio_models import (
     AllocationProposal, ConstraintSet, ExposureDimension, OrderIntent,
@@ -84,12 +85,16 @@ class PortfolioService:
     def __init__(self, conn: sqlite3.Connection,
                  constraint_version: str = DEFAULT_CONSTRAINT_VERSION,
                  lookback_days: int = DEFAULT_LOOKBACK_DAYS,
-                 max_price_age_days: Optional[float] = None):
+                 max_price_age_days: Optional[float] = None,
+                 valuation_version: str = "valuation-v1"):
         self.conn = conn
         self.repository = PortfolioRepository(conn)
+        # M03 (QB-067): the price rule the book is valued and risk-checked
+        # under; `valuation-v1` (default) is unchanged.
         self.prices = PriceRepository(
-            conn, **({"max_price_age_days": max_price_age_days}
-                     if max_price_age_days is not None else {}))
+            conn, valuation_version=valuation_version,
+            **({"max_price_age_days": max_price_age_days}
+               if max_price_age_days is not None else {}))
         self.valuator = PortfolioValuator(self.prices)
         self.classifier = InstrumentClassifier(conn)
         self.exposures = ExposureEngine(self.classifier)
@@ -440,6 +445,8 @@ class PortfolioService:
                 decision_id=decision.decision_id,
                 reason=change.reason,
                 created_at=as_of,
+                # M02 (QB-172): the intent expires with its approval.
+                valid_until=as_of + INTENT_VALIDITY,
                 is_executable=False,
             ))
         return intents

@@ -117,10 +117,21 @@ class TestBuildEventStudiesEndToEnd(unittest.TestCase):
             sys.argv = argv
 
     def test_dry_run_writes_nothing(self):
+        # M03 (Phase 0, intended M02 contract change): a dry run works on a
+        # read-only in-memory copy, so it no longer even CREATES the schema in
+        # the file. The stronger assertion: the file is byte-identical.
+        with open(self.db_path, "rb") as handle:
+            before = handle.read()
         self._run([])
+        with open(self.db_path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
         conn = sqlite3.connect(self.db_path)
-        count = conn.execute("SELECT COUNT(*) FROM event_studies").fetchone()[0]
-        conn.close()
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            count = (conn.execute("SELECT COUNT(*) FROM event_studies").fetchone()[0]
+                     if "event_studies" in tables else 0)
+        finally:
+            conn.close()
         self.assertEqual(count, 0)
 
     def test_apply_produces_a_high_quality_study_with_enough_history(self):

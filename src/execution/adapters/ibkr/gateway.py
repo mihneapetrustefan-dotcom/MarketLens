@@ -70,6 +70,9 @@ from src.execution.adapters.ibkr.mapper import (
     state_from_ibkr,
 )
 from src.domain.market_data_models import MarketDataAvailability
+from src.execution.adapters.ibkr.paper_verification import (
+    PaperVerification, mask_account, verify_paper_session,
+)
 from src.execution.adapters.ibkr.transport import AuthStatus, IBKRTransport
 from src.execution.gateway import BrokerGateway, BrokerOrderView, SubmissionAck
 from src.execution.instruments import InstrumentRegistry
@@ -78,6 +81,11 @@ from src.execution.instruments import InstrumentRegistry
 #: as live as the account's market-data permissions allow, which may
 #: be delayed — so this is checked rather than assumed.
 DEFAULT_QUOTE_MAX_AGE_SECONDS = 60.0
+
+#: M02 (QB-165): the IBKR confirmation message ids this adapter may answer
+#: "yes" to. EMPTY by default: every venue-side question refuses the order
+#: until the owner names the ids that are safe to confirm (owner question).
+DEFAULT_CONFIRMABLE_MESSAGE_IDS: frozenset = frozenset()
 
 #: How far the evaluation moment may sit from the wall clock before a
 #: live quote stops being evidence about it. A quote answers "is this
@@ -126,6 +134,9 @@ class IBKRQuote:
 
     def is_fresh(self, now: datetime,
                  max_age: float = DEFAULT_QUOTE_MAX_AGE_SECONDS) -> bool:
+        # M02 (QB-173): delayed or unmarked data is never fresh enough to trade.
+        if not self.availability.is_tradeable:
+            return False
         age = self.age_seconds(now)
         if age is None:
             # Unknown age is not freshness. A quote whose age cannot be
@@ -157,7 +168,9 @@ class IBKRGateway(BrokerGateway):
                  registry: InstrumentRegistry,
                  calendar: Optional[MarketCalendar] = None,
                  quote_max_age_seconds: float = DEFAULT_QUOTE_MAX_AGE_SECONDS,
-                 exchange_calendar: Any = None):
+                 exchange_calendar: Any = None,
+                 confirmable_message_ids: frozenset = DEFAULT_CONFIRMABLE_MESSAGE_IDS,
+                 on_verification: Any = None):
         # Refuse a live configuration before anything else happens.
         if config.environment.is_real_money:
             raise ValueError(
@@ -194,6 +207,14 @@ class IBKRGateway(BrokerGateway):
         #: execution ids already turned into fills
         self._seen_executions: set = set()
         self._quotes: Dict[str, IBKRQuote] = {}
+        #: M02 (QB-165): the confirmation ids that may be answered.
+        self.confirmable_message_ids = frozenset(confirmable_message_ids)
+        #: every confirmation question that was refused, for the record
+        self.refused_confirmations: List[Dict[str, Any]] = []
+        #: M02 (QB-159): the latest broker-reported paper verification, and
+        #: an optional callback that persists it (--apply paths only).
+        self.paper_verification: Optional[PaperVerification] = None
+        self.on_verification = on_verification
 
     # ================================================================
     # Connection (spec §9, §10)
@@ -238,6 +259,10 @@ class IBKRGateway(BrokerGateway):
                 self._last_heartbeat = datetime.now(timezone.utc)
                 if attempt > 1:
                     self._reconnects += 1
+                # M02 (QB-159): ask the broker what this session is. A
+                # failed verification does not disconnect (read-only use
+                # stays possible); it blocks every order.
+                self.verify_paper(self._last_heartbeat)
                 return self._state
             if status.authenticated and not status.connected:
                 self._state = BrokerConnectionState.DEGRADED
@@ -252,6 +277,36 @@ class IBKRGateway(BrokerGateway):
                 break
 
         return self._state
+
+    def verify_paper(self, at: datetime) -> PaperVerification:
+        """
+        Verify, from the broker's answer, that the session is the configured
+        PAPER account (paper_verification.py; UNVERIFIED field mapping).
+        Fails closed on any error.
+        """
+        # M03 (Phase 0 regression fix): a TRANSPORT failure of the verification
+        # query (pacing, lost authentication, disconnect) is remembered, so the
+        # refusal in submit_order() reports that cause -- RATE_LIMITED is
+        # retryable, BROKER_DISCONNECTED is not a disabled account. The order
+        # is refused either way; only the reason recorded differs.
+        self._verification_transport_error = None
+        try:
+            info = self.transport.session_account_info()
+        except IBKRError as error:
+            self._last_error = error
+            self._verification_transport_error = error
+            info = {"error": type(error).__name__, "category": error.category.value}
+        except Exception as error:                       # noqa: BLE001
+            info = {"error": type(error).__name__}
+        result = verify_paper_session(info, self.config.account_id, at,
+                                      previous=self.paper_verification)
+        self.paper_verification = result
+        if self.on_verification is not None:
+            try:
+                self.on_verification(result)
+            except Exception:                            # noqa: BLE001
+                pass   # recording must never turn a refusal into a permission
+        return result
 
     def disconnect(self) -> None:
         self.transport.close()
@@ -430,14 +485,18 @@ class IBKRGateway(BrokerGateway):
             return quote
 
         raw = quote_from_ibkr(payloads[0], now)
+        # M02 (QB-173): IBKR's own realtime/delayed marker (field 6509), read
+        # by the same classification the operational path uses. A delayed or
+        # unmarked quote is never AVAILABLE, so never "fresh enough to trade on".
+        from src.marketdata.quotes import _availability_of
+        priced = raw["last"] is not None or raw["mid"] is not None
+        availability = (_availability_of(payloads[0]) if priced
+                        else MarketDataAvailability.UNAVAILABLE)
         quote = IBKRQuote(
             conid=conid, instrument_id=instrument_id, last=raw["last"],
             bid=raw["bid"], ask=raw["ask"], mid=raw["mid"],
             volume=raw["volume"], broker_at=raw["broker_at"],
-            received_at=now,
-            availability=(MarketDataAvailability.AVAILABLE
-                          if raw["last"] is not None or raw["mid"] is not None
-                          else MarketDataAvailability.UNAVAILABLE))
+            received_at=now, availability=availability)
         self._quotes[conid] = quote
         return quote
 
@@ -633,6 +692,43 @@ class IBKRGateway(BrokerGateway):
                 reject_code=ExecutionRejectCode.BROKER_DISCONNECTED,
                 detail=f"IBKR connection is {self._state.value}", at=now)
 
+        # M02 (QB-175, G9): the port designated for capture never takes orders.
+        conflict = getattr(self.config, "order_port_conflict", None)
+        if conflict:
+            return SubmissionAck(
+                accepted=False, state=order.state,
+                reject_code=ExecutionRejectCode.EXECUTION_DISABLED,
+                detail=conflict, at=now)
+
+        # M02 (QB-159, QB-162): re-verified before EVERY order. The order
+        # account must be the configured, broker-verified paper account;
+        # an account is never picked from the session's list.
+        verification = self.verify_paper(now)
+        transport_error = getattr(self, "_verification_transport_error", None)
+        if not verification.verified and transport_error is not None:
+            # The verification query itself failed at the transport: the order
+            # was NOT sent (the query is a read; nothing reached the venue).
+            return SubmissionAck(
+                accepted=False, state=order.state,
+                reject_code=transport_error.reject_code,
+                detail=(f"paper account could not be verified: {explain_error(transport_error)}; "
+                        f"the order was not sent"),
+                at=now, raw_broker_payload={"paper_verification": verification.as_dict(),
+                                            "category": transport_error.category.value})
+        if not verification.verified:
+            return SubmissionAck(
+                accepted=False, state=order.state,
+                reject_code=ExecutionRejectCode.ACCOUNT_DISABLED,
+                detail=f"paper account not verified by the broker: {verification.detail}",
+                at=now, raw_broker_payload={"paper_verification": verification.as_dict()})
+        if not order.account_id or order.account_id != self.config.account_id:
+            return SubmissionAck(
+                accepted=False, state=order.state,
+                reject_code=ExecutionRejectCode.ACCOUNT_DISABLED,
+                detail=(f"the order's account {mask_account(order.account_id)} is not the "
+                        f"verified paper account {verification.account_masked}"),
+                at=now)
+
         conid = self._conid_for(order.instrument_id)
         if conid is None:
             return SubmissionAck(
@@ -642,15 +738,18 @@ class IBKRGateway(BrokerGateway):
                         f"Resolve it before trading it."),
                 at=now)
 
-        account_id = order.account_id or self._account()
+        account_id = order.account_id
         payload = order_to_ibkr(order, conid, account_id)
 
         try:
             response = self.transport.place_order(account_id, payload)
         except IBKRError as error:
             self._last_error = error
-            if error.category is IBKRErrorCategory.TIMEOUT:
-                # The dangerous one. IBKR may hold this order.
+            if (error.category is IBKRErrorCategory.TIMEOUT
+                    or (error.context or {}).get("possibly_sent")):
+                # The dangerous one. IBKR may hold this order. M02 (QB-164):
+                # every failure after the request may have been sent -- a
+                # reset, an abort, a 5xx -- is UNKNOWN, never REJECTED.
                 return SubmissionAck(
                     accepted=False, state=ExecutionOrderState.UNKNOWN,
                     timed_out=True, at=now,
@@ -708,6 +807,19 @@ class IBKRGateway(BrokerGateway):
         answered = 0
         while answered < limit and isinstance(response, dict) and response.get("id"):
             reply_id = str(response["id"])
+            # M02 (QB-165): only allow-listed message ids are confirmed.
+            # Anything else -- an unknown id, no id at all -- is refused and
+            # recorded, and nothing is answered, so the order is not placed.
+            ids = response.get("messageIds")
+            if (not isinstance(ids, list) or not ids
+                    or any(str(i) not in self.confirmable_message_ids for i in ids)):
+                question = {"reply_id": reply_id, "message_ids": ids,
+                            "message": response.get("message"), "at": now.isoformat()}
+                self.refused_confirmations.append(question)
+                return {"order_status": "Rejected",
+                        "text": (f"IBKR asked for confirmation {ids!r}, which is not "
+                                 f"on the allow-list; the question was not answered"),
+                        "refused_confirmation": question}
             answered += 1
             try:
                 response = self.transport.reply(reply_id, confirmed=True)
@@ -718,6 +830,33 @@ class IBKRGateway(BrokerGateway):
                         "text": f"IBKR asked for confirmation and this "
                                 f"transport cannot answer: {error}"}
         return response if isinstance(response, dict) else {}
+
+    #: M02 (QB-167): how far back the executions search looks. IBKR's
+    #: trades endpoint takes a day count (UNVERIFIED maximum).
+    EXECUTION_SEARCH_DAYS = 7
+
+    def find_executions_by_client_id(self, client_order_id: str):
+        """
+        `(ibkr_order_id, filled_quantity)` of the executions carrying our
+        client order id (IBKR's `order_ref`; UNVERIFIED field name), or None.
+        Raises when the venue cannot be asked.
+        """
+        broker_id, quantity = None, 0.0
+        for payload in self.transport.executions(days=self.EXECUTION_SEARCH_DAYS):
+            if str(payload.get("order_ref") or "") != client_order_id:
+                continue
+            broker_id = str(payload.get("orderId") or payload.get("order_id") or "") or broker_id
+            try:
+                quantity += abs(float(payload.get("size") or payload.get("quantity") or 0.0))
+            except (TypeError, ValueError):
+                continue
+        if not broker_id or quantity <= 0:
+            return None
+        return broker_id, quantity
+
+    def attach_broker_id(self, order_id: str, broker_order_id: str) -> None:
+        """M02 (QB-167): later executions of this IBKR order are attributed to ours."""
+        self._broker_ids[order_id] = broker_order_id
 
     def cancel_order(self, broker_order_id: str, now: datetime) -> SubmissionAck:
         """

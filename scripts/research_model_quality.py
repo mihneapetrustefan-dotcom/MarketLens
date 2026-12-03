@@ -276,6 +276,8 @@ def main() -> int:
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
+    from src.safety.protected_paths import guard_path   # M02 (QB-194)
+    guard_path(args.db, purpose="open the database")
     conn = sqlite3.connect(args.db)
     feature_names, X, Y, cutoffs, clusters, obs_ids, _q = load_dataset(conn, LABEL)
     _CUTOFFS.extend(cutoffs)

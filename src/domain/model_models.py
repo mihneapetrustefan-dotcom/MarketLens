@@ -76,6 +76,27 @@ class ModelFamily(str, Enum):
     DECISION_STUMP = "decision_stump"
 
 
+#: M04 (WP-4, QB-091): declared but untrainable -- no fitter exists. Kept in
+#: the enum (removing a member would break reading any row that names it) and
+#: REFUSED at configuration time, so the enum and the fitter registry agree on
+#: what can be trained.
+UNTRAINABLE_FAMILIES = frozenset({ModelFamily.DECISION_STUMP})
+
+#: M04 (WP-4): the evaluation contract a training/evaluation run follows,
+#: recorded on every NEW trained model and evaluation row. `evaluation-contract-v1`
+#: is what every row written before M04 followed (its column is NULL);
+#: `evaluation-contract-v2` adds: purge on label AVAILABILITY (QB-077/QB-088),
+#: PIT rows whose stored cutoff moved excluded with a named reason (QB-083),
+#: clusters counted on the answered rows (QB-089), untrainable families refused
+#: (QB-091), the correct family for LINEAR_REGRESSION (QB-093), a per-row seeded
+#: random baseline (QB-094) and the deployed feature columns compared with the
+#: folds' (QB-101). Stricter accounting only: no research population changes,
+#: no stored model, evaluation, prediction or signal is rewritten.
+EVALUATION_CONTRACT_V1 = "evaluation-contract-v1"
+EVALUATION_CONTRACT_V2 = "evaluation-contract-v2"
+EVALUATION_CONTRACT_VERSION = EVALUATION_CONTRACT_V2
+
+
 class ModelStatus(str, Enum):
     """
     Lifecycle (spec §54, §55).
@@ -125,6 +146,10 @@ class ModelSpecification:
 
     def __post_init__(self):
         self.created_at = _require_utc(self.created_at, "created_at")
+        # M04 (QB-091): refused at configuration time, not at fit time.
+        if self.family in UNTRAINABLE_FAMILIES:
+            raise ValueError(f"model family {self.family.value!r} is declared but cannot be trained "
+                             f"(no fitter); choose a trainable family")
 
     @property
     def qualified_id(self) -> str:
@@ -247,6 +272,11 @@ class Prediction:
     # Spec §27: a model must be able to say "I don't know".
     is_abstention: bool = False
     abstention_reason: str = ""
+
+    #: M04 (QB-111): the model's status and the selection policy at
+    #: prediction time (None for predictions made before M04).
+    model_status: Optional[str] = None
+    selection_policy: Optional[str] = None
 
     def __post_init__(self):
         for name in ("information_cutoff", "predicted_at"):

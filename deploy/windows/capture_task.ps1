@@ -56,6 +56,8 @@ $TaskName = "MarketLens Intraday Capture"
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $CaptureDir = Join-Path $Repo "data\capture"
 $StopFile = Join-Path $CaptureDir "STOP"
+# M02 (QB-194): the capture scripts have no default store; name it explicitly.
+$CaptureDb = Join-Path $CaptureDir "intraday_capture.db"
 $StateFile = Join-Path $CaptureDir "supervisor.json"
 
 function Resolve-Pythonw {
@@ -80,7 +82,7 @@ switch ($Action) {
         # Not "$action": PowerShell names are case-insensitive, and that
         # would collide with the validated -Action parameter.
         $taskAction = New-ScheduledTaskAction -Execute $exe `
-            -Argument "`"$Repo\scripts\capture_supervisor.py`"" -WorkingDirectory $Repo
+            -Argument "`"$Repo\scripts\capture_supervisor.py`" --db `"$CaptureDb`" --allow-protected-db" -WorkingDirectory $Repo
         # The watchdog: a repeating trigger that restarts capture after
         # something outside it killed the process (a GPU driver hang took
         # the app and capture with it on 2026-09-23). IgnoreNew makes every
@@ -111,7 +113,7 @@ switch ($Action) {
             -Principal $principal -Settings $settings `
             -Description "MarketLens Phase 25.9G capture-only intraday market data. No orders; no stored credentials." | Out-Null
         Write-Output "Registered '$TaskName' for $user (interactive, no stored password)."
-        Write-Output "Runs: $exe `"$Repo\scripts\capture_supervisor.py`""
+        Write-Output "Runs: $exe `"$Repo\scripts\capture_supervisor.py`" --db `"$CaptureDb`" --allow-protected-db"
         Write-Output ("Watchdog: every {0} min (no-op while capture runs)." -f $WatchdogMinutes)
         Write-Output "Next: 'start', then log in to the IBKR Client Portal Gateway in a browser."
     }
@@ -129,7 +131,7 @@ switch ($Action) {
             Write-Output ("Task: {0}; last run {1} (result {2}); next run {3}" -f `
                 $task.State, $info.LastRunTime, $info.LastTaskResult, $info.NextRunTime)
         }
-        & python (Join-Path $Repo "scripts\capture_status.py")
+        & python (Join-Path $Repo "scripts\capture_status.py") --db $CaptureDb --allow-protected-db
         exit $LASTEXITCODE
     }
     "stop" {

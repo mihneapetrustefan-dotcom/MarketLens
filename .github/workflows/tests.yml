@@ -8,13 +8,32 @@ on:
     branches: [main]
   pull_request:
 
+# M02 (QB-202, AC-10.3): least privilege; the test job only reads.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 60   # M04 (QB-010)
+    env:
+      # M02 (QB-202): every protected path (the databases, data/capture/,
+      # research/protected_tests/, docs/recovery/) raises if anything resolves it.
+      # The owner-only protected-data opt-in flag is never set here (M03: not even
+      # named, so tests/safety/test_workflow_safety.py can forbid the name outright).
+      MARKETLENS_TEST_HERMETIC: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      # M02 (QB-202; D-NEW-CI-LEDGER option (a)): the protected-test ledger is
+      # git-tracked, so the checkout contains it. It is removed from this
+      # throwaway workspace before any test runs; the tests use a synthetic
+      # ledger and the real one is checked only by the owner-run
+      # scripts/audit_protected_ledger.py.
+      - name: Remove the protected ledger from the CI workspace
+        run: rm -rf research/protected_tests
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
@@ -26,5 +45,6 @@ jobs:
       # `scripts`, umbrind directorul scripts/ real din rădăcină.
       - name: Run full test suite
         run: PYTHONPATH=src python -m unittest discover -s tests -t . -v
+
       - name: Check company registry for collisions
         run: PYTHONPATH=src python src/check_registry_collisions.py

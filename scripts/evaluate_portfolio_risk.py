@@ -54,6 +54,7 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402  (M02)
 from src.data_access.portfolio_repository import PortfolioRepository
 from src.data_access.portfolio_schema import initialize_portfolio_schema
 from src.domain.portfolio_models import ExposureDimension
@@ -61,7 +62,6 @@ from src.portfolio.constraints import DEFAULT_CONSTRAINT_VERSION
 from src.portfolio.service import PortfolioService
 from src.portfolio.sizing import FixedFractionSizing, VolatilityTargetSizing
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 SIZING_STRATEGIES = {
     "fixed_fraction": FixedFractionSizing,
@@ -211,7 +211,7 @@ def print_decision(decision, intents) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--portfolio", required=True,
                         help="portfolio_id to evaluate")
     parser.add_argument("--as-of", default=None,
@@ -242,7 +242,9 @@ def main() -> int:
     else:
         anchor = datetime.now(timezone.utc)
 
-    conn = sqlite3.connect(args.db)
+    # M02 (QB-194, J1-16): a dry run works on an in-memory copy of the file
+    # opened read-only; only --apply-equivalent runs write the database.
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args), scratch=True)
     initialize_portfolio_schema(conn)
     repository = PortfolioRepository(conn)
 

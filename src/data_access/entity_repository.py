@@ -186,13 +186,32 @@ class EntityRepository:
     # ---------------- identity changes ----------------
 
     def save_identity_change(self, change: IdentityChange) -> None:
-        self._conn.execute("""
-            INSERT OR REPLACE INTO entity_identity_changes
+        """
+        M03 (QB-196): `entity_identity_changes` is a history table. A stored
+        change is never replaced: a re-save of the same (entity, type, time)
+        is a no-op, and one with DIFFERENT content keeps the stored row and
+        appends the conflicting version to governance_revisions.
+        """
+        values = (change.entity_id, change.change_type.value, _iso(change.effective_at),
+                  change.previous_value, change.new_value, change.related_entity_id,
+                  change.source, change.notes)
+        cursor = self._conn.execute("""
+            INSERT INTO entity_identity_changes
             (entity_id, change_type, effective_at, previous_value, new_value, related_entity_id, source, notes)
             VALUES (?,?,?,?,?,?,?,?)
-        """, (change.entity_id, change.change_type.value, _iso(change.effective_at),
-               change.previous_value, change.new_value, change.related_entity_id,
-               change.source, change.notes))
+            ON CONFLICT (entity_id, change_type, effective_at) DO NOTHING
+        """, values)
+        if cursor.rowcount == 0:
+            from src.data_access.governance_history import record_revision, row_as_dict
+            stored = row_as_dict(self._conn, "entity_identity_changes",
+                                 "entity_id = ? AND change_type = ? AND effective_at = ?", values[:3])
+            columns = ("entity_id", "change_type", "effective_at", "previous_value", "new_value",
+                       "related_entity_id", "source", "notes")
+            offered = dict(zip(columns, values))
+            if stored is not None and stored != offered:
+                record_revision(self._conn, "entity_identity_changes", "|".join(values[:3]),
+                                stored, offered,
+                                reason="conflicting re-save refused; the stored change is kept")
         self._conn.commit()
 
     def get_identity_changes(self, entity_id: str) -> List[IdentityChange]:

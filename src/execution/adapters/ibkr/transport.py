@@ -198,6 +198,14 @@ class IBKRTransport(ABC):
     def executions(self, days: int = 1) -> List[Dict[str, Any]]:
         ...
 
+    def session_account_info(self) -> Dict[str, Any]:
+        """
+        The raw `/iserver/accounts` answer, for paper verification (M02,
+        QB-159). The default refuses: a transport that cannot answer makes
+        the verification fail closed.
+        """
+        raise NotImplementedError(f"{self.name} cannot report the session's accounts")
+
     def reply(self, reply_id: str, confirmed: bool = True) -> Dict[str, Any]:
         """
         Answer an IBKR order-confirmation question.
@@ -239,6 +247,10 @@ class ClientPortalTransport(IBKRTransport):
         self._history: Deque[TransportResponse] = deque(maxlen=200)
         self._request_times: Deque[datetime] = deque()
         self._last_error: Optional[IBKRError] = None
+        # M02 (QB-177): one budget per gateway host:port, shared across processes.
+        from src.execution.adapters.ibkr.pacing import SharedPacingBudget
+        self._shared_budget = SharedPacingBudget(config.host, config.port,
+                                                 config.max_requests_per_minute)
 
     # ---------------- plumbing ----------------
 
@@ -283,7 +295,13 @@ class ClientPortalTransport(IBKRTransport):
                 message=(f"local request budget of "
                          f"{self.config.max_requests_per_minute}/min is "
                          f"exhausted; the request was not sent"),
-                endpoint="")
+                endpoint="", context={"possibly_sent": False})
+        from src.execution.adapters.ibkr.pacing import PacingRefused
+        try:
+            self._shared_budget.acquire(now.timestamp())
+        except PacingRefused as refused:
+            raise IBKRError(category=IBKRErrorCategory.RATE_LIMIT_ERROR, message=str(refused),
+                            endpoint="", context={"possibly_sent": False})
         self._request_times.append(now)
 
     def request(self, method: str, endpoint: str,
@@ -316,10 +334,17 @@ class ClientPortalTransport(IBKRTransport):
             category = (IBKRErrorCategory.TIMEOUT
                         if "Timeout" in name
                         else IBKRErrorCategory.CONNECTION_ERROR)
+            # M02 (QB-164): only a failure to ESTABLISH the connection proves
+            # the request never left. A reset, an abort or a broken response
+            # after sending may follow a request IBKR acted on.
+            text = f"{name}: {error}"
+            not_sent = (name == "ConnectTimeout" or "NewConnectionError" in text
+                        or "Connection refused" in text
+                        or "Failed to establish a new connection" in text)
             self._last_error = IBKRError(
                 category=category,
-                message=f"{name}: {error}", endpoint=endpoint,
-                context={"latency_ms": round(elapsed, 2)})
+                message=text, endpoint=endpoint,
+                context={"latency_ms": round(elapsed, 2), "possibly_sent": not not_sent})
             raise self._last_error from error
 
         elapsed = (time.perf_counter() - started) * 1000.0
@@ -344,6 +369,8 @@ class ClientPortalTransport(IBKRTransport):
                 message=message or f"HTTP {response.status_code}",
                 ibkr_code=code, http_status=response.status_code,
                 endpoint=endpoint, latency_ms=round(elapsed, 2))
+            # M02 (QB-164): a 5xx from the gateway may come after it forwarded.
+            self._last_error.context["possibly_sent"] = response.status_code >= 500
             raise self._last_error
 
         return body
@@ -429,6 +456,11 @@ class ClientPortalTransport(IBKRTransport):
             self._session = None
 
     # ---------------- account ----------------
+
+    def session_account_info(self) -> Dict[str, Any]:
+        """M02 (QB-159): the raw answer; see paper_verification.py (UNVERIFIED mapping)."""
+        body = self.request("GET", "/iserver/accounts")
+        return body if isinstance(body, dict) else {}
 
     def accounts(self) -> List[Dict[str, Any]]:
         body = self.request("GET", "/iserver/accounts")

@@ -152,7 +152,10 @@ class TestTrainEndToEnd(unittest.TestCase):
 
     def _run(self, extra=None):
         argv = sys.argv
-        sys.argv = ["x", "--db", self.db_path] + (extra or [])
+        # These cases test the SINGLE chronological split. Walk-forward became the
+        # default on 2026-11-13 (tests/scripts/test_train_walk_forward.py), so the
+        # path under test is now named explicitly; the assertions are unchanged.
+        sys.argv = ["x", "--db", self.db_path, "--validation", "single"] + (extra or [])
         try:
             return main()
         finally:

@@ -48,7 +48,8 @@ ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 PACKAGE = os.path.join(ROOT, "src", "experiments")
 
 WRITABLE = {"experiments", "experiment_runs", "experiment_results",
-            "experiment_artifacts", "hypothesis_families"}
+            "experiment_artifacts", "hypothesis_families",
+            "experiment_proposal_log"}   # M06 (C, O-M05-4a): the append-only proposal log
 
 FORBIDDEN = {
     "trained_models", "model_evaluations", "model_promotions", "predictions",

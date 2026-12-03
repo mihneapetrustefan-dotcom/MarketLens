@@ -61,16 +61,18 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.model_schema import initialize_model_schema
 from src.data_access.signal_schema import initialize_signal_schema
 from src.data_access.signal_repository import SignalRepository
 from src.domain.model_models import Prediction
 from src.domain.signal_models import SignalContext, SignalStrategyDefinition, SignalType
 from src.signals.engine import SignalEngine
-from src.signals.strategy import DEFAULT_STRENGTH_SCALE, GenerationContext, MLDirectionalStrategy
+from src.signals.strategy import (
+    DEFAULT_STRENGTH_SCALE, GenerationContext, MLDirectionalStrategy, current_predictions,
+)
 from src.signals.validator import SignalValidator, ValidationConfig
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 STRATEGY = SignalStrategyDefinition(
     strategy_id="ml_directional",
@@ -90,6 +92,21 @@ def load_small_sample_models(conn: sqlite3.Connection) -> set:
         "SELECT DISTINCT trained_model_id FROM model_evaluations WHERE small_sample = 1"
     ).fetchall()
     return {row[0] for row in rows}
+
+
+def load_model_catalogue(conn: sqlite3.Connection) -> Dict[str, Dict[str, Optional[str]]]:
+    """trained_model_id -> when it was trained and the label it was trained on."""
+    have = {row[1] for row in conn.execute("PRAGMA table_info(trained_models)")}
+    if not have:
+        return {}
+    wanted = ["trained_at", "label_name"]
+    select = ", ".join(name if name in have else f"NULL AS {name}" for name in wanted)
+    return {row[0]: dict(zip(wanted, row[1:])) for row in conn.execute(
+        f"SELECT trained_model_id, {select} FROM trained_models")}
+
+
+#: Filled by `load_contexts`: what was left out of the contexts, and why.
+SELECTION_COUNTS: Dict[str, int] = {}
 
 
 def load_contexts(conn: sqlite3.Connection, limit: Optional[int]) -> List[GenerationContext]:
@@ -132,6 +149,30 @@ def load_contexts(conn: sqlite3.Connection, limit: Optional[int]) -> List[Genera
         if row[1] in small_sample_models:
             flagged[row[3]] = True
 
+    if not by_observation:
+        return []
+
+    # ONE CURRENT PREDICTION PER MODEL SPECIFICATION (2026-11-13). Every
+    # pipeline run trains a new model, so an observation carries a
+    # prediction from each refit; all of them used to be averaged as equal,
+    # current opinions. Only the most recently trained model of each
+    # specification speaks now, and only models trained for the strategy's
+    # own horizon. See `current_predictions`.
+    catalogue = load_model_catalogue(conn)
+    horizon_days = STRATEGY.parameters.get("horizon_days")
+    SELECTION_COUNTS.clear()
+    SELECTION_COUNTS.update({"superseded_refit": 0, "other_horizon": 0,
+                             # M04 (QB-113): excluded with a named reason.
+                             "unknown_horizon": 0, "unknown_specification": 0})
+    for observation_id in list(by_observation):
+        kept, counts = current_predictions(by_observation[observation_id], catalogue, horizon_days)
+        for key, value in counts.items():
+            SELECTION_COUNTS[key] = SELECTION_COUNTS.get(key, 0) + value
+        if kept:
+            by_observation[observation_id] = kept
+            flagged[observation_id] = any(p.trained_model_id in small_sample_models for p in kept)
+        else:
+            del by_observation[observation_id]
     if not by_observation:
         return []
 
@@ -202,14 +243,16 @@ def load_contexts(conn: sqlite3.Connection, limit: Optional[int]) -> List[Genera
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--limit", type=int, default=None,
                         help="Max observations to process, newest first.")
     parser.add_argument("--min-confidence", type=float, default=0.25)
     parser.add_argument("--min-strength", type=float, default=0.10)
     parser.add_argument("--allow-small-sample", action="store_true",
                         help="Do NOT suppress signals whose evidence was flagged "
-                             "small-sample. Off by default; see module docstring.")
+                             "small-sample. The caveat stays on the signal and its "
+                             "confidence stays halved. Off by default; see module "
+                             "docstring.")
     parser.add_argument("--apply", action="store_true",
                         help="Actually write. Without this the script is a dry run.")
     args = parser.parse_args()
@@ -218,7 +261,7 @@ def main() -> int:
         print(f"EROARE: baza nu exista: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_signal_schema(conn)
     # Phase 9's schema is created here too, defensively: this script
     # READS `predictions`, and a raw "no such table" from SQLite is a
@@ -248,22 +291,34 @@ def main() -> int:
     flagged = sum(1 for c in contexts if c.small_sample_evidence)
     print(f"  dintre care cu dovezi de esantion mic: {flagged:,}")
 
+    if SELECTION_COUNTS.get("superseded_refit") or SELECTION_COUNTS.get("other_horizon"):
+        print(f"  predictii lasate deoparte: {SELECTION_COUNTS.get('superseded_refit', 0):,} de la "
+              f"reantrenari mai vechi ale aceleiasi specificatii, "
+              f"{SELECTION_COUNTS.get('other_horizon', 0):,} de la modele pe alt orizont")
+    if SELECTION_COUNTS.get("unknown_horizon") or SELECTION_COUNTS.get("unknown_specification"):
+        # M04 (QB-113): fail closed, and say so.
+        print(f"  predictii excluse (M04): {SELECTION_COUNTS.get('unknown_horizon', 0):,} de la modele "
+              f"necunoscute sau fara eticheta, {SELECTION_COUNTS.get('unknown_specification', 0):,} "
+              f"fara specificatie")
+
     config = ValidationConfig(
         version="v1",
         min_confidence=args.min_confidence,
         min_strength=args.min_strength,
+        # The CAVEAT STAYS (2026-11-13). This flag used to clear
+        # `small_sample_evidence` on every context, which removed the caveat
+        # from the stored signal AND the halving of its confidence: the
+        # record no longer said the evidence was thin, and confidence
+        # doubled. It now lifts the suppression and nothing else.
+        suppress_on_small_sample=not args.allow_small_sample,
     )
     validator = SignalValidator(config)
     engine = SignalEngine(repository, validator)
     strategies = [MLDirectionalStrategy(STRATEGY)]
 
     if args.allow_small_sample:
-        # Removing the caveat is what disables the corresponding
-        # suppression — the flag is not deleted from the record, only
-        # from the text the validator inspects.
-        for context in contexts:
-            context.small_sample_evidence = False
-        print("  ATENTIE: suprimarea pentru esantion mic e DEZACTIVATA (--allow-small-sample)")
+        print("  ATENTIE: suprimarea pentru esantion mic e DEZACTIVATA (--allow-small-sample); "
+              "avertismentul si penalizarea de incredere raman pe semnal")
 
     report = engine.run(strategies, contexts, apply=args.apply)
 

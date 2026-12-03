@@ -37,6 +37,10 @@ IF NOT EXISTS.
 
 import sqlite3
 
+from src.data_access.canonical_identity_schema import (
+    initialize_canonical_identity_schema,
+)
+
 
 def initialize_fusion_schema(conn: sqlite3.Connection) -> None:
     """Create the Phase 5 tables and indexes. Idempotent."""
@@ -147,5 +151,12 @@ def initialize_fusion_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_contradictions_event ON fusion_contradictions(canonical_event_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_timeline_event ON fusion_timeline(canonical_event_id, occurred_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_review_unresolved ON fusion_review_cases(resolved)")
+
+    # Canonical event identity lifecycle and lineage (TD-20 / Design D,
+    # task T2). Additive new tables only, created here so that every
+    # existing caller of this initializer gets them without a second
+    # wiring step. Creating them resolves nothing and remaps nothing --
+    # see src/data_access/canonical_identity_schema.py.
+    initialize_canonical_identity_schema(conn)
 
     conn.commit()

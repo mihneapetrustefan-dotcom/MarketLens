@@ -39,6 +39,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive import flags as adaptive_flags                  # noqa: E402
 from src.adaptive.admission import AdmissionConfig                # noqa: E402
 from src.adaptive.eligibility import EligibilityConfig            # noqa: E402
@@ -50,7 +51,6 @@ from src.adaptive.universe import (                               # noqa: E402
     DEFAULT_ARTIFACT, MarketHistory, ParentUniverse, ParentUniverseError,
 )
 
-DEFAULT_DB = os.path.join(ROOT, "data", "marketlens.db")
 CAPTURE_UNIVERSE = os.path.join(ROOT, "config", "capture_universe_v1.json")
 
 
@@ -65,7 +65,7 @@ def fixed_universe_ids(path: str = CAPTURE_UNIVERSE):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--as-of", required=True)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--parent", default=DEFAULT_ARTIFACT)
     parser.add_argument("--max-capacity", type=int, default=None)
     parser.add_argument("--pass-threshold", type=float, default=None)
@@ -79,6 +79,8 @@ def main(argv=None) -> int:
                         help="write the snapshot to the adaptive_* tables")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     raw = args.as_of if "T" in args.as_of else args.as_of + "T13:25:00+00:00"
     as_of = datetime.fromisoformat(raw)

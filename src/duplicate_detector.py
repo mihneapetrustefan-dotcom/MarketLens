@@ -29,13 +29,31 @@ and which independently corroborate the same event.
 
 import re
 import uuid
+import hashlib
 import logging
 from itertools import combinations
-from typing import List, Dict, Any, Set
+from typing import List, Dict, Any, Optional, Set, Tuple
 
 logger = logging.getLogger("marketlens.duplicate_detector")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
+
+
+#: M03 (WP-3, QB-021): grouping versions. `legacy` (the default, unchanged):
+#: one batch only, a random uuid per group, size = number of ARTICLES.
+#: `cluster-v1` (opt-in): size = number of DISTINCT SOURCES in the component
+#: (a same-source chain A(s1)~B(s2)~C(s1) is size 2, not 3), a deterministic
+#: group id, and recently STORED rows take part, so a later corroborating
+#: article joins the stored row's group instead of starting a new one. The
+#: stored row is never rewritten: membership is appended separately
+#: (NewsDatabase.record_cluster_members). A source is identified by its
+#: recorded PUBLISHER when there is one (QB-027): two Google News searches
+#: returning the same Reuters story are one source, not two.
+GROUPING_LEGACY = "legacy"
+GROUPING_CLUSTER_V1 = "cluster-v1"
+GROUPING_VERSIONS = (GROUPING_LEGACY, GROUPING_CLUSTER_V1)
+#: How far back stored rows are offered to cluster-v1 (owner-configurable).
+CLUSTER_LOOKBACK_HOURS = 48
 
 
 class DisjointSet:
@@ -107,7 +125,8 @@ class DuplicateDetector:
     # and mostly just add noise to the similarity calculation.
     _MIN_WORD_LENGTH = 3
 
-    def __init__(self, similarity_threshold: float = 0.5, same_source_duplicate_threshold: float = 0.75):
+    def __init__(self, similarity_threshold: float = 0.5, same_source_duplicate_threshold: float = 0.75,
+                 grouping: str = GROUPING_LEGACY):
         """
         Args:
             similarity_threshold: minimum Jaccard similarity for two
@@ -128,6 +147,13 @@ class DuplicateDetector:
         """
         self.similarity_threshold = similarity_threshold
         self.same_source_duplicate_threshold = same_source_duplicate_threshold
+        # M03 (QB-021): the grouping rule is explicit; legacy stays the default.
+        if grouping not in GROUPING_VERSIONS:
+            raise ValueError(f"unknown grouping: {grouping!r}")
+        self.grouping = grouping
+        #: cluster-v1 only: (group_id, url, source) of STORED rows that joined
+        #: a group in the last call -- appended, never written onto the row.
+        self.stored_links: List[Tuple[str, Optional[str], Optional[str]]] = []
 
     def _tokenize(self, title: str) -> Set[str]:
         """
@@ -241,7 +267,74 @@ class DuplicateDetector:
 
         return result
 
-    def group_near_duplicates(self, articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    @staticmethod
+    def source_identity(node: Dict[str, Any]) -> str:
+        """cluster-v1: the publisher when recorded (QB-027), else the source name."""
+        return str(node.get("publisher") or node.get("source") or "")
+
+    @staticmethod
+    def _member_key(node: Dict[str, Any]) -> Tuple[str, str, str, str]:
+        return (str(node.get("published_at") or ""), (node.get("url") or "").strip().lower(),
+                str(node.get("source") or ""), str(node.get("title") or ""))
+
+    def _group_cluster_v1(self, articles: List[Dict[str, Any]],
+                          stored: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """`cluster-v1` (QB-021). Stored rows only link; they are never returned."""
+        self.stored_links = []
+        new_count = len(articles)
+        if new_count == 0:
+            return []
+        nodes = list(articles) + list(stored)
+        tokens = [self._tokenize(node.get("title", "") or "") for node in nodes]
+        urls = [(node.get("url") or "").strip().lower() for node in nodes]
+        dsu = DisjointSet(len(nodes))
+        for i, j in combinations(range(len(nodes)), 2):
+            if i >= new_count and j >= new_count:
+                continue  # two stored rows are never re-grouped with each other here
+            if urls[i] and urls[i] == urls[j]:
+                dsu.union(i, j)  # the same article seen again (feed still lists it)
+                continue
+            if self.source_identity(nodes[i]) == self.source_identity(nodes[j]):
+                continue
+            if self._jaccard_similarity(tokens[i], tokens[j]) >= self.similarity_threshold:
+                dsu.union(i, j)
+
+        components: Dict[int, List[int]] = {}
+        for index in range(len(nodes)):
+            components.setdefault(dsu.find(index), []).append(index)
+        group_of: Dict[int, str] = {}
+        size_of: Dict[int, int] = {}
+        for members in components.values():
+            if not any(index < new_count for index in members):
+                continue  # a stored row nothing new joined: untouched
+            stored_with_group = [i for i in members if i >= new_count and nodes[i].get("duplicate_group_id")]
+            if stored_with_group:
+                anchor = min(stored_with_group, key=lambda i: (str(nodes[i].get("published_at") or ""),
+                                                               str(nodes[i]["duplicate_group_id"])))
+                group_id = str(nodes[anchor]["duplicate_group_id"])
+            else:
+                anchor_key = min(self._member_key(nodes[i]) for i in members)
+                group_id = "dg1-" + hashlib.sha1(
+                    (GROUPING_CLUSTER_V1 + "|" + "|".join(anchor_key[1:])).encode("utf-8")).hexdigest()[:16]
+            size = len({self.source_identity(nodes[i]) for i in members})
+            for index in members:
+                group_of[index] = group_id
+                size_of[index] = size
+                if index >= new_count:
+                    self.stored_links.append((group_id, nodes[index].get("url"),
+                                              self.source_identity(nodes[index])))
+
+        result: List[Dict[str, Any]] = []
+        for index, article in enumerate(articles):
+            tagged = dict(article)
+            tagged["duplicate_group_id"] = group_of[index]
+            tagged["duplicate_group_size"] = size_of[index]
+            tagged["duplicate_grouping"] = GROUPING_CLUSTER_V1
+            result.append(tagged)
+        return result
+
+    def group_near_duplicates(self, articles: List[Dict[str, Any]],
+                              stored: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """
         Cluster articles describing the same underlying event and tag
         every article with its cluster's `duplicate_group_id` and
@@ -266,6 +359,9 @@ class DuplicateDetector:
             group of size 1 — that's meaningful information too (an
             uncorroborated, single-source story).
         """
+        if getattr(self, "grouping", GROUPING_LEGACY) == GROUPING_CLUSTER_V1:
+            return self._group_cluster_v1(articles, list(stored or []))
+        # legacy (default): `stored` is ignored, behaviour unchanged.
         n = len(articles)
         if n == 0:
             return []
@@ -312,7 +408,8 @@ class DuplicateDetector:
 
         return result
 
-    def deduplicate(self, articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def deduplicate(self, articles: List[Dict[str, Any]],
+                    stored: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """
         Full pipeline:
         1. Remove exact duplicates (identical URL).
@@ -334,7 +431,7 @@ class DuplicateDetector:
         no_same_source_dupes = self.collapse_same_source_near_duplicates(no_exact_dupes)
         same_source_removed = len(no_exact_dupes) - len(no_same_source_dupes)
 
-        grouped = self.group_near_duplicates(no_same_source_dupes)
+        grouped = self.group_near_duplicates(no_same_source_dupes, stored=stored)
         multi_source_groups = len({a["duplicate_group_id"] for a in grouped if a["duplicate_group_size"] > 1})
 
         logger.info(

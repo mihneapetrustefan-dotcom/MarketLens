@@ -176,10 +176,15 @@ def _drawdown(context: FeatureContext, periods: int = 60) -> Optional[float]:
 
 def _rsi(context: FeatureContext, periods: int = 14) -> Optional[float]:
     """
-    Relative Strength Index — Wilder's definition, computed
+    Relative Strength Index, SIMPLE-AVERAGE variant (Cutler's RSI), computed
     deterministically (spec §8: never an LLM, never approximated).
 
-        RSI = 100 - 100 / (1 + avg_gain / avg_loss)
+        RSI = 100 - 100 / (1 + mean(gains) / mean(losses))   over the last 14 changes
+
+    M04 (QB-255): this docstring used to say "Wilder's definition". It is
+    not: Wilder smooths the averages recursively (alpha = 1/14) over the
+    whole history, which gives different values. The implementation is
+    unchanged (v1); a Wilder RSI would be a NEW feature version beside it.
     """
     prices = context.prices(periods + 1)
     if len(prices) < periods + 1:
@@ -362,9 +367,9 @@ def build_default_registry() -> FeatureRegistry:
     def add(feature_id, name, namespace, formula, compute, description="",
             dependencies=None, lookback=None, cost=ComputationCost.CHEAP,
             missing=MissingPolicy.MISSING, semantics=TimestampSemantics.TRAILING_WINDOW,
-            source="market_observations", output_type="float"):
+            source="market_observations", output_type="float", version="v1"):
         registry.register(FeatureDefinition(
-            feature_id=feature_id, name=name, namespace=namespace, formula=formula,
+            feature_id=feature_id, name=name, namespace=namespace, formula=formula, version=version,
             description=description, dependencies=dependencies or [], lookback_periods=lookback,
             cost=cost, missing_policy=missing, timestamp_semantics=semantics,
             source=source, output_type=output_type, compute=compute,
@@ -414,20 +419,22 @@ def build_default_registry() -> FeatureRegistry:
 
     # --- TECHNICAL (spec §8) ---
     add("technical.rsi_14", "rsi_14", FeatureNamespace.TECHNICAL,
-        "100 - 100/(1 + avg_gain/avg_loss) over 14 sessions (Wilder)",
+        "100 - 100/(1 + mean_gain/mean_loss) over the last 14 changes (simple average, not Wilder smoothing)",
         lambda ctx: _rsi(ctx, 14),
-        description="Relative Strength Index, deterministic.", lookback=14)
+        description="Relative Strength Index (simple-average variant), deterministic.", lookback=14)
 
     # --- EVENT (spec §9, §10, §11, §12) ---
     add("event.confidence", "confidence", FeatureNamespace.EVENT,
         "carried from the fused canonical event (Phase 5)",
         _event_confidence, description="How confident we are the event is correctly represented.",
         semantics=TimestampSemantics.CONTEMPORANEOUS_EVENT, source="event_fusion")
+    # M04 (QB-249): reads context metadata; cache-keyed on it (definition unchanged: v1)
 
     add("event.independent_source_count", "independent_source_count", FeatureNamespace.EVENT,
         "distinct sources with ORIGINAL_REPORT lineage (Phase 5)",
         _independent_source_count, description="Independent confirmations, excluding syndicated copies.",
         semantics=TimestampSemantics.CONTEMPORANEOUS_EVENT, source="event_fusion", output_type="int")
+    # M04 (QB-249): reads context metadata; cache-keyed on it (definition unchanged: v1)
 
     add("event.days_since_last", "days_since_last", FeatureNamespace.EVENT,
         "(cutoff - publication_time of most recent prior event) in days",
@@ -446,6 +453,7 @@ def build_default_registry() -> FeatureRegistry:
         lambda ctx: _event_novelty(ctx, 365),
         description="How unusual this event type is for this entity. 1.0 = first occurrence in the window.",
         source="event_store")
+    # M04 (QB-249, TD-34): reads metadata event_type; cache-keyed on it (definition unchanged: v1)
 
     # --- NEWS & SENTIMENT (spec §13, §14, §15) ---
     add("news.article_count_7d", "article_count_7d", FeatureNamespace.NEWS,

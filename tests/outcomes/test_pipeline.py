@@ -254,7 +254,14 @@ class TestOutcomeStatus(PipelineCase):
         self.assertEqual(self.conn.execute(
             "SELECT status FROM outcome_measurements").fetchone()[0], "pending")
 
+    # PREMISE UPDATED 2026-11-12. These three cases used an EMPTY price
+    # cache, where "no candle" was settled as INSUFFICIENT_DATA at once.
+    # That same rule permanently wrote off every signal issued after the
+    # newest cached bar. "No coverage" is now concluded only when the
+    # market's data has moved past the cutoff, so the fixture gives the
+    # market a clock (candles for another instrument). Assertions unchanged.
     def test_an_instrument_with_no_prices_is_insufficient_data(self):
+        self.add_candles()                                  # the market has data; i-missing has none
         self.add_signal(instrument_id="i-missing")
         self.measure_all()
         statuses = {row[0] for row in self.conn.execute(
@@ -263,14 +270,17 @@ class TestOutcomeStatus(PipelineCase):
 
     def test_insufficient_data_never_carries_a_return(self):
         """The default that would poison every aggregate downstream."""
+        self.add_candles()
         self.add_signal(instrument_id="i-missing")
         self.measure_all()
-        for (value,) in self.conn.execute(
-                "SELECT simple_return FROM outcome_measurements "
-                "WHERE status='insufficient_data'"):
+        rows = self.conn.execute("SELECT simple_return FROM outcome_measurements "
+                                 "WHERE status='insufficient_data'").fetchall()
+        self.assertTrue(rows)                               # not a vacuous loop
+        for (value,) in rows:
             self.assertIsNone(value)
 
     def test_insufficient_data_never_counts_as_a_miss(self):
+        self.add_candles()
         self.add_signal(instrument_id="i-missing")
         self.measure_all()
         for (result,) in self.conn.execute(

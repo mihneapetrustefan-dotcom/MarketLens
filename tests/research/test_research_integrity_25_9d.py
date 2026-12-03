@@ -34,6 +34,8 @@ from src.domain.autoresearch_models import ResearchBudget
 from src.domain.experiment_models import DatasetSnapshot, Hypothesis, HypothesisSource
 from src.experiments import engine
 from src.research import protected_ledger as L
+from src.safety.protected_paths import ProtectedPathError, hermetic
+from tests.research.synthetic_ledger import SyntheticLedger
 from tests.autoresearch.test_research_loop import a_database as research_database
 from tests.autoresearch.test_research_loop import a_hypothesis
 from tests.challengers.test_challenger_lifecycle import BASE as CH_BASE
@@ -46,18 +48,26 @@ import scripts.audit_research_integrity as audit
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 
 
-def _real_ledger_bytes():
-    with open(L.DEFAULT_LEDGER, "rb") as handle:
-        return handle.read()
+#: The real ledger's path, captured before any patch. It is never opened
+#: here: it is only handed to the guard to prove the guard refuses it.
+REAL_LEDGER_PATH = L.DEFAULT_LEDGER
 
 
 class LedgerSafeCase(unittest.TestCase):
+    """
+    Every test sees a synthetic temporary ledger (M02, QB-202; D-NEW-CI-LEDGER
+    option (a)). The real ledger is never opened, parsed or hashed: under
+    MARKETLENS_TEST_HERMETIC=1 any attempt raises ProtectedPathError, which is
+    a stronger check than the byte comparison this class used to make.
+    """
+
     def setUp(self):
-        self.ledger_before = _real_ledger_bytes()
+        self.synthetic_ledger = SyntheticLedger()
+        self.synthetic_ledger.start()
+        self.addCleanup(self.synthetic_ledger.stop)
 
     def tearDown(self):
-        self.assertEqual(_real_ledger_bytes(), self.ledger_before,
-                         "a test modified the REAL protected-test ledger")
+        pass
 
 
 def insert_experience(conn, **fields):
@@ -613,10 +623,18 @@ class TestIntegrityCommand(LedgerSafeCase):
     def test_the_real_research_code_writes_only_research_tables(self):
         self.assertEqual(audit.research_writes_outside_scope(), [])
 
-    def test_the_real_ledger_reads_d20_unconsumed(self):
+    def test_the_ledger_state_reads_d20_unconsumed(self):
+        """On the synthetic ledger; the real one is checked by scripts/audit_protected_ledger.py."""
         state = audit.ledger_state(L.DEFAULT_LEDGER)
         self.assertTrue(state["intact"])
         self.assertEqual(state["d20_state"], "NOT_CONSUMED")
+
+    @unittest.skipUnless(hermetic(), "the guard raises only under MARKETLENS_TEST_HERMETIC=1")
+    def test_the_real_ledger_is_refused_under_the_hermetic_flag(self):
+        with self.assertRaises(ProtectedPathError):
+            audit.ledger_state(REAL_LEDGER_PATH)
+        with self.assertRaises(ProtectedPathError):
+            L.read(REAL_LEDGER_PATH)
 
 
 # ======================================================================

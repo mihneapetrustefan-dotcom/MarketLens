@@ -64,10 +64,11 @@ from src.trading.eligibility import EligibilityPolicy
 from src.trading.loop import LoopConfig, TradingLoop
 from src.trading.mode import TradingModeStore
 from src.trading.stack import build_stack
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402
+from src.execution.adapters.ibkr.paper_verification import mask_account  # noqa: E402
 from src.trading.validation import PaperValidator
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -111,7 +112,7 @@ def show_status(conn: sqlite3.Connection, now: datetime) -> None:
         print("  no account state has been recorded")
     else:
         print(f"  broker/account        {account['broker_id']} / "
-              f"{account['account_id']}")
+              f"{mask_account(account['account_id'])}")   # M02 (QB-163): masked
         print(f"  source                {account['source']}")
         print(f"  equity                {fmt(account['equity'])} "
               f"{account['base_currency']}")
@@ -183,12 +184,17 @@ def run_cycles(conn: sqlite3.Connection, args, now: datetime) -> int:
         **({"max_signal_age_hours": args.max_signal_age_hours}
            if args.max_signal_age_hours is not None else {}))
 
-    stack = build_stack(conn, actor=args.actor, mock=args.mock,
-                        account_id=args.account,
-                        allow_paper_orders=args.allow_paper_orders,
-                        universe_limit=args.universe_limit,
-                        persist=not args.dry_run,
-                        pre_submission_only=args.pre_submission_only)
+    from src.trading.stack import MockHistoryRefused
+    try:
+        stack = build_stack(conn, actor=args.actor, mock=args.mock,
+                            account_id=args.account,
+                            allow_paper_orders=args.allow_paper_orders,
+                            universe_limit=args.universe_limit,
+                            persist=not args.dry_run,
+                            pre_submission_only=args.pre_submission_only)
+    except MockHistoryRefused as refused:
+        print(f"REFUSED: {refused}")
+        return 2
 
     config = LoopConfig(
         session_id=args.session, name=args.name,
@@ -214,7 +220,7 @@ def run_cycles(conn: sqlite3.Connection, args, now: datetime) -> int:
     line("GATEWAY")
     print(f"  transport             {stack.transport.name}")
     print(f"  connection            {stack.connect_detail}")
-    print(f"  account               {stack.account_id or '(none resolved)'}")
+    print(f"  account               {mask_account(stack.account_id) if stack.account_id else '(none resolved)'}")
     print(f"  ordering enabled      {stack.config.ordering_enabled}")
     print(f"  may submit            {stack.may_submit}")
     if args.dry_run:
@@ -343,7 +349,7 @@ def review_validation(conn: sqlite3.Connection, args, now: datetime) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Phase 25 — the IBKR paper-trading operating loop.")
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--actor", default="loop-operator")
     parser.add_argument("--worker", default="",
                         help="worker identity for the cycle claim")
@@ -403,6 +409,9 @@ def main() -> int:
     parser.add_argument("--set-mode", choices=("off", "paper", "live"),
                         help="record the durable trading mode ('live' is refused)")
     parser.add_argument("--kill-switch", choices=("on", "off"))
+    parser.add_argument("--release-loss-limit", action="store_true",
+                        help="operator: release a tripped automatic loss limit (needs --reason); "
+                             "recorded append-only (M02, G11)")
     parser.add_argument("--reason", default="",
                         help="required for a mode change, the kill switch or a review")
 
@@ -417,8 +426,23 @@ def main() -> int:
         print(f"No database at {args.db}")
         return 2
 
-    conn = sqlite3.connect(args.db)
+    # M02 (QB-194, J1-03): an operator command or a --no-dry-run cycle writes;
+    # everything else (the default dry-run cycle, status, integrity) works on
+    # an in-memory copy of the file opened read-only, so it writes nothing.
+    writes = bool(args.set_mode or args.kill_switch or args.review or args.release_loss_limit
+                  or not args.dry_run)
+    conn = resolve_db(args.db, apply=writes, allow_protected=allow_from_args(args), scratch=True)
     try:
+        if args.release_loss_limit:
+            if not args.reason:
+                print("--reason is required to release the loss limit.")
+                return 2
+            from src.execution.adapters.ibkr.paper_verification import mask_account
+            from src.execution.loss_limit import release_all
+            released = release_all(conn, actor=args.actor, reason=args.reason, at=now)
+            print("loss limit released for: " + (", ".join(mask_account(a) for a in released)
+                                                 or "nothing (no active trip)"))
+            return 0
         if args.set_mode:
             if not args.reason:
                 print("--reason is required to change the trading mode.")
@@ -443,6 +467,11 @@ def main() -> int:
         if args.accept_broker_positions:
             if not args.reason:
                 print("--reason is required to accept broker positions.")
+                return 2
+            if args.dry_run:
+                # M02 (review finding 10): accepting a baseline is a write; a
+                # dry run would record it only in the in-memory copy.
+                print("--accept-broker-positions needs --no-dry-run (it records a baseline).")
                 return 2
             return run_cycles(conn, args, now)
 

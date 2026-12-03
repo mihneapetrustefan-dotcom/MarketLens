@@ -52,11 +52,15 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from src.data_access.memory_schema import initialize_memory_schema
 from src.domain.attribution_models import ATTRIBUTION_METHOD_VERSION
 from src.domain.memory_models import (
-    CONTEXT_SCHEMA_VERSION, MEMORY_METHOD_VERSION, ExperienceClass,
+    CONTEXT_SCHEMA_VERSION, MEMORY_METHOD_VERSION, MEMORY_METHOD_VERSION_V2, MEMORY_METHOD_VERSION_V3,
+    MEMORY_V2_FAMILY, ExperienceClass,
     ExperienceContext, ExperienceKind, ExperienceQuality, TradingExperience,
     classify_experience, experience_id_for,
 )
 from src.domain.outcome_models import OUTCOME_METHOD_VERSION
+
+#: M03 (QB-123): outcome statuses that are final.
+_SETTLED_OUTCOMES = ("available", "insufficient_data", "invalid")
 
 
 def _parse(value: Optional[str]) -> Optional[datetime]:
@@ -88,11 +92,18 @@ _OUTCOME_COLUMNS = (
 def load_outcomes(conn: sqlite3.Connection, *,
                   outcome_version: str = OUTCOME_METHOD_VERSION,
                   since: Optional[str] = None,
-                  limit: Optional[int] = None) -> List[Dict[str, Any]]:
+                  limit: Optional[int] = None,
+                  exclude_horizons: Optional[Tuple[str, ...]] = None,
+                  exclude_sql: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Phase 19 measurements, optionally only those that became knowable
     after `since` — which is how incremental updates avoid rebuilding
     the whole record (§55).
+
+    M05: `exclude_sql` is a trusted, module-built predicate (the protected-
+    content exclusion of src/safety/protected_content.py) ANDed into the
+    query, so a read-only report never reads the rows it excludes. Unused
+    by the pipeline stages; None keeps the query exactly as before.
     """
     if not _table_exists(conn, "outcome_measurements"):
         return []
@@ -102,6 +113,13 @@ def load_outcomes(conn: sqlite3.Connection, *,
     if since:
         sql += " AND window_end IS NOT NULL AND window_end > ?"
         params.append(since)
+    if exclude_horizons:
+        # M04: callers that must never read some horizons (the protected D20
+        # study) exclude them in the query itself.
+        sql += f" AND COALESCE(horizon, '') NOT IN ({','.join('?' * len(exclude_horizons))})"
+        params.extend(exclude_horizons)
+    if exclude_sql:
+        sql += f" AND ({exclude_sql})"
     sql += " ORDER BY window_end, subject_id, horizon"
     if limit:
         sql += " LIMIT ?"
@@ -140,6 +158,14 @@ def load_attributions(conn: sqlite3.Connection, *,
             record["status"] = row[7]
         else:
             record["contributing"].append(row[3])
+    # M03 (QB-123): the outcome status each conclusion was made on, when the
+    # attribution layer recorded it (attribution_subject_basis, M03 QB-120).
+    if _table_exists(conn, "attribution_subject_basis"):
+        for kind, subject, horizon, status in conn.execute(
+                "SELECT subject_kind, subject_id, horizon, outcome_status "
+                "FROM attribution_subject_basis WHERE method_version = ?", (attribution_version,)):
+            if (kind, subject, horizon) in out:
+                out[(kind, subject, horizon)]["basis_outcome_status"] = status
     return out
 
 
@@ -206,7 +232,8 @@ def load_instrument_context(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any
 
 
 def load_unexpectedness(conn: sqlite3.Connection, *,
-                        outcome_version: str = OUTCOME_METHOD_VERSION
+                        outcome_version: str = OUTCOME_METHOD_VERSION,
+                        exclude_horizons: Optional[Tuple[str, ...]] = None
                         ) -> Dict[Tuple[str, str], Tuple[Optional[float], Optional[float], int]]:
     """
     The cohort percentile band Phase 19 computed, for expected versus
@@ -217,15 +244,71 @@ def load_unexpectedness(conn: sqlite3.Connection, *,
     """
     if not _table_exists(conn, "outcome_aggregates"):
         return {}
+    # M04: callers that must never read some horizons exclude them in the query.
+    horizon_clause = ""
+    if exclude_horizons:
+        horizon_clause = " AND COALESCE(horizon, '') NOT IN (%s)" % ",".join("?" * len(exclude_horizons))
+    sql = ("SELECT subject_kind, horizon, p10_return, p90_return, sample_size FROM outcome_aggregates "
+           "WHERE method_version = ? AND cohort_kind='overall' AND cohort_value='all'" + horizon_clause)
     return {
         (row[0], row[1]): (row[2], row[3], row[4] or 0)
-        for row in conn.execute("""
-            SELECT subject_kind, horizon, p10_return, p90_return, sample_size
-            FROM outcome_aggregates
-            WHERE method_version = ? AND cohort_kind='overall'
-              AND cohort_value='all'
-        """, (outcome_version,))
+        for row in conn.execute(sql, (outcome_version, *(exclude_horizons or ())))
     }
+
+
+#: M04 (QB-122): the band quantiles of the memory-v2 "unexpected" rule.
+EXPANDING_BAND_QUANTILES = (0.10, 0.90)
+
+
+def _quantile(sorted_values: List[float], q: float) -> float:
+    """Linear interpolation between closest ranks (the band rule `expanding-v1`)."""
+    position = q * (len(sorted_values) - 1)
+    low = int(position)
+    high = min(low + 1, len(sorted_values) - 1)
+    return sorted_values[low] + (sorted_values[high] - sorted_values[low]) * (position - low)
+
+
+def expanding_unexpectedness(outcomes: List[Dict[str, Any]], *, minimum: int
+                             ) -> Dict[Tuple[str, str, str], Optional[bool]]:
+    """
+    M04 (QB-122, memory-v2 only): whether each outcome was UNEXPECTED, judged
+    against the outcomes of its (subject_kind, horizon) cohort that were
+    AVAILABLE STRICTLY BEFORE it (expanding, as-of window).
+
+    The v1 rule reads Phase 19's whole-history percentile band, so an
+    experience's class can change when LATER outcomes arrive -- a
+    point-in-time leak. Here adding later outcomes never changes a class
+    already visible at an earlier time. Fewer than `minimum` prior outcomes:
+    None (nothing is claimed).
+    """
+    from bisect import insort
+    cohorts: Dict[Tuple[str, str], List[Tuple[str, Tuple[str, str, str], float]]] = {}
+    for outcome in outcomes:
+        value, available = outcome.get("simple_return"), outcome.get("window_end")
+        if value is None or not available:
+            continue
+        key = (outcome["subject_kind"], outcome["subject_id"], outcome["horizon"])
+        cohorts.setdefault((outcome["subject_kind"], outcome["horizon"]), []).append(
+            (str(available), key, float(value)))
+    result: Dict[Tuple[str, str, str], Optional[bool]] = {}
+    for members in cohorts.values():
+        members.sort(key=lambda item: (item[0], item[1]))
+        seen: List[float] = []
+        index = 0
+        while index < len(members):
+            moment = members[index][0]
+            same = [m for m in members[index:] if m[0] == moment]
+            for _, key, value in same:
+                if len(seen) < minimum:
+                    result[key] = None
+                else:
+                    low = _quantile(seen, EXPANDING_BAND_QUANTILES[0])
+                    high = _quantile(seen, EXPANDING_BAND_QUANTILES[1])
+                    result[key] = not (low <= value <= high)
+            for _, _, value in same:
+                insort(seen, value)
+            index += len(same)
+    return result
 
 
 def build_experience(outcome: Dict[str, Any], *,
@@ -278,7 +361,9 @@ def build_experience(outcome: Dict[str, Any], *,
     experience = TradingExperience(
         experience_id=experience_id_for(
             outcome.get("subject_kind", ""), outcome.get("subject_id", ""),
-            outcome.get("horizon", ""), memory_version),
+            outcome.get("horizon", ""), memory_version,
+            outcome_method_version=outcome.get("method_version") or "",
+            attribution_method_version=attribution_version),
         kind=kind, memory_version=memory_version,
         subject_kind=outcome.get("subject_kind", ""),
         subject_id=outcome.get("subject_id", ""),
@@ -324,6 +409,13 @@ def build_experience(outcome: Dict[str, Any], *,
                        "which it became knowable")
     if not experience.primary_error:
         reasons.append("no error attribution explains it")
+    elif (memory_version in MEMORY_V2_FAMILY
+          and str(experience.primary_error).lower() == "unknown"
+          and (attribution.get("basis_outcome_status") or "") not in _SETTLED_OUTCOMES):
+        # M03 (QB-123): 'unknown' from an attribution made while the outcome
+        # was still pending (or with no recorded basis) explains nothing.
+        reasons.append("the primary error is 'unknown' from an attribution made on an outcome "
+                       "that was not settled")
 
     if reasons:
         experience.quality = ExperienceQuality.INCOMPLETE
@@ -366,6 +458,12 @@ def build_all(conn: sqlite3.Connection, *,
     bands = load_unexpectedness(conn, outcome_version=outcome_version)
 
     from src.domain.memory_models import MIN_PATTERN_SAMPLE
+    # The as-of band is judged against EVERY earlier outcome, so an
+    # incremental build (`since` / `limit`) classifies exactly as a full one.
+    band_source = (outcomes if since is None and limit is None
+                   else load_outcomes(conn, outcome_version=outcome_version))
+    expanding = (expanding_unexpectedness(band_source, minimum=MIN_PATTERN_SAMPLE)
+                 if memory_version == MEMORY_METHOD_VERSION_V3 else {})
 
     experiences = []
     for outcome in outcomes:
@@ -373,6 +471,11 @@ def build_all(conn: sqlite3.Connection, *,
                outcome["horizon"])
         band = bands.get((outcome["subject_kind"], outcome["horizon"]))
         unexpected: Optional[bool] = None
+        if memory_version == MEMORY_METHOD_VERSION_V3:
+            # M04 (QB-122, memory-v3 only): as-of expanding band; v1 and
+            # memory-v2 keep the whole-history band below.
+            unexpected = expanding.get(key)
+            band = None
         if band and outcome.get("simple_return") is not None:
             low, high, sample = band
             # Below the sample threshold the cohort cannot say what is
@@ -408,26 +511,57 @@ def save(conn: sqlite3.Connection,
     def iso(value):
         return value.isoformat() if value else None
 
+    # M03 (QB-123): REBUILD HISTORY IS AUDITABLE. A rebuild that produces the
+    # same experience writes nothing (its first created_at is kept); one that
+    # CHANGES a stored experience appends the previous row to
+    # `trading_experience_revisions` before replacing it.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS trading_experience_revisions (
+            experience_id     TEXT NOT NULL,
+            revision          INTEGER NOT NULL,
+            memory_version    TEXT NOT NULL,
+            previous_row_json TEXT NOT NULL,
+            recorded_at       TEXT NOT NULL,
+            PRIMARY KEY (experience_id, revision)
+        )
+    """)
+    columns = (
+        "experience_id", "memory_version", "kind", "subject_kind", "subject_id",
+        "horizon", "outcome_method_version", "attribution_method_version",
+        "trained_model_id", "model_status", "strategy_id", "observation_id",
+        "information_cutoff", "available_at", "expected_direction",
+        "expected_return", "expected_horizon", "signal_confidence",
+        "signal_strength", "actual_return", "actual_direction",
+        "direction_result", "mfe", "mae", "time_to_mfe_seconds",
+        "primary_error", "contributing_errors", "attribution_confidence",
+        "attribution_severity", "evidence_count", "context_schema_version",
+        "context_json", "market_regime", "event_type", "instrument_id",
+        "asset_class", "sector_id", "experience_class", "quality",
+        "notes_json", "created_at")
+    stamp = datetime.now(timezone.utc).isoformat()
+    # M03 (QB-123): `trading_experiences` is keyed by (subject, horizon,
+    # memory version), so an experience built from outcome v2 would REPLACE
+    # the one built from v1. memory-v2 rows therefore live in their own
+    # table, keyed by the outcome and attribution versions too (versioning
+    # rule: a new version is a separate table, v1 untouched).
+    v2_ready = False
+    # Literal statements (not an f-string table name), so the static
+    # one-writer-per-table test sees both targets (M03 QB-197).
+    upsert = {
+        "trading_experiences": "INSERT OR REPLACE INTO trading_experiences ({cols}) VALUES ({marks})",
+        "trading_experiences_v2": "INSERT OR REPLACE INTO trading_experiences_v2 ({cols}) VALUES ({marks})",
+    }
+
     written = 0
     for experience in experiences:
+        table = "trading_experiences"
+        if experience.memory_version in MEMORY_V2_FAMILY:
+            if not v2_ready:
+                _initialize_v2_experience_table(conn)
+                v2_ready = True
+            table = "trading_experiences_v2"
         context = experience.context
-        conn.execute("""
-            INSERT OR REPLACE INTO trading_experiences (
-                experience_id, memory_version, kind, subject_kind, subject_id,
-                horizon, outcome_method_version, attribution_method_version,
-                trained_model_id, model_status, strategy_id, observation_id,
-                information_cutoff, available_at, expected_direction,
-                expected_return, expected_horizon, signal_confidence,
-                signal_strength, actual_return, actual_direction,
-                direction_result, mfe, mae, time_to_mfe_seconds,
-                primary_error, contributing_errors, attribution_confidence,
-                attribution_severity, evidence_count, context_schema_version,
-                context_json, market_regime, event_type, instrument_id,
-                asset_class, sector_id, experience_class, quality,
-                notes_json, created_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-                      ?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, (
+        values = (
             experience.experience_id, experience.memory_version,
             experience.kind.value, experience.subject_kind,
             experience.subject_id, experience.horizon,
@@ -449,7 +583,37 @@ def save(conn: sqlite3.Connection,
             context.market_regime, context.event_type, context.instrument_id,
             context.asset_class, context.sector_id,
             experience.experience_class.value, experience.quality.value,
-            json.dumps(experience.notes), iso(experience.created_at)))
+            json.dumps(experience.notes), iso(experience.created_at))
+        stored = conn.execute(f"SELECT {', '.join(columns)} FROM {table} "
+                              f"WHERE experience_id = ?", (experience.experience_id,)).fetchone()
+        if stored is not None:
+            if tuple(stored)[:-1] == values[:-1]:
+                continue                                  # unchanged: nothing rewritten
+            revision = conn.execute(
+                "SELECT COALESCE(MAX(revision), 0) + 1 FROM trading_experience_revisions "
+                "WHERE experience_id = ?", (experience.experience_id,)).fetchone()[0]
+            conn.execute("INSERT INTO trading_experience_revisions VALUES (?,?,?,?,?)",
+                         (experience.experience_id, revision, experience.memory_version,
+                          json.dumps(dict(zip(columns, stored)), sort_keys=True, default=str), stamp))
+        conn.execute(upsert[table].format(cols=", ".join(columns), marks=",".join("?" * len(columns))),
+                     values)
         written += 1
     conn.commit()
     return written
+
+
+def _initialize_v2_experience_table(conn: sqlite3.Connection) -> None:
+    """
+    M03 (QB-123): the memory-v2 experience store -- the same columns as
+    `trading_experiences`, keyed also by the outcome and attribution method
+    versions. Created on the write path only.
+    """
+    columns = conn.execute("PRAGMA table_info(trading_experiences)").fetchall()
+    definition = ", ".join(f"{c[1]} {c[2] or ''}".strip() for c in columns)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS trading_experiences_v2 ({definition},
+            PRIMARY KEY (subject_kind, subject_id, horizon, memory_version,
+                         outcome_method_version, attribution_method_version))
+    """)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_experience_v2_id "
+                 "ON trading_experiences_v2 (experience_id)")

@@ -135,6 +135,13 @@ def _relax_beats_all_baselines(conn: sqlite3.Connection) -> bool:
     # to whatever the caller had, not to a guessed default.
     foreign_keys_were_on = bool(
         conn.execute("PRAGMA foreign_keys").fetchone()[0])
+    # M04 (QB-190): the rebuild must never commit a CALLER's pending work. It
+    # used to call commit() here unconditionally, silently making a caller's
+    # uncommitted rows durable; inside an open transaction it now refuses.
+    if conn.in_transaction:
+        raise RuntimeError(
+            "model_evaluations needs its one-off rebuild, which cannot run inside an open "
+            "transaction: commit or roll back first, then initialise the schema again")
     conn.commit()
     if foreign_keys_were_on:
         conn.execute("PRAGMA foreign_keys=OFF")
@@ -251,6 +258,19 @@ def initialize_model_schema(conn: sqlite3.Connection) -> None:
             abstention_reason       TEXT
         )
     """)
+
+    # M04 (WP-4): additive provenance columns, NULL for rows written before.
+    #   trained_models / model_evaluations.evaluation_contract_version -- NULL
+    #     reads as evaluation-contract-v1;
+    #   predictions.model_status / selection_policy -- the model's status and
+    #     the selection policy at prediction time (QB-111).
+    for table, column in (("trained_models", "evaluation_contract_version"),
+                          ("model_evaluations", "evaluation_contract_version"),
+                          ("predictions", "model_status"),
+                          ("predictions", "selection_policy")):
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_models_qualified ON trained_models(model_qualified_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_models_label ON trained_models(label_name)")

@@ -51,6 +51,16 @@ class NewsArticle:
     #     so we don't have to migrate the schema when those modules are built) ---
     raw_language: Optional[str] = None  # e.g. "ro", "en" — filled in later by language detection
 
+    # --- M03 (WP-3, QB-023, QB-027): provenance, recorded beside `source` ---
+    # `source` keeps its v1 meaning (what dedup/grouping use today). These
+    # only RECORD more: who delivered the article (provider: rss, finnhub,
+    # alpha_vantage, google_news), who published it (publisher: the outlet,
+    # e.g. the Google News `<source>` element), and the channel a search
+    # feed came through (e.g. 'google_news_search:<query>').
+    provider: Optional[str] = None
+    publisher: Optional[str] = None
+    channel: Optional[str] = None
+
     def to_dict(self) -> dict:
         """
         Convert this article into a plain, JSON-safe dictionary.

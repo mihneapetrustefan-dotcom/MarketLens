@@ -61,6 +61,9 @@ from src.domain.trading_loop_models import finite_or_none, require_utc
 #: Below this a position counts as flat. Same tolerance the delta
 #: arithmetic uses, for the same reason.
 QUANTITY_TOLERANCE = 1e-6
+#: M02 (QB-150): P&L agreement tolerances -- absolute floor and relative part.
+PNL_ABSOLUTE_TOLERANCE = 0.01
+PNL_RELATIVE_TOLERANCE = 0.005
 
 
 
@@ -102,12 +105,28 @@ class PaperPnL:
     gross_exposure: Optional[float] = None
     turnover: Optional[float] = None
     fees: float = 0.0
+    #: M02 (QB-150): why the two sides cannot be compared like with like
+    #: (the account holds positions our fills do not explain, or more than
+    #: one currency is involved). Empty when they can.
+    not_comparable: str = ""
 
     def __post_init__(self):
         require_utc(self.at, "at")
 
-    def agrees_within(self, tolerance: float = 0.01) -> Optional[bool]:
-        pairs = [(self.broker_realized, self.local_realized),
+    def agrees_within(self, tolerance: float = PNL_ABSOLUTE_TOLERANCE,
+                      relative: float = PNL_RELATIVE_TOLERANCE) -> Optional[bool]:
+        """
+        M02 (QB-150): like with like. None when the books differ in scope
+        (`not_comparable`); realized P&L is compared NET of our fees; the
+        tolerance is the larger of the absolute floor and a relative share.
+        """
+        if self.not_comparable:
+            return None
+        local_realized = self.local_realized
+        if local_realized is not None and local_realized.value is not None:
+            local_realized = PnLComponent(local_realized.value - (self.fees or 0.0),
+                                          local_realized.source, "net of our fees")
+        pairs = [(self.broker_realized, local_realized),
                  (self.broker_unrealized, self.local_unrealized)]
         compared = False
         for broker, local in pairs:
@@ -116,7 +135,8 @@ class PaperPnL:
             if broker.value is None or local.value is None:
                 continue
             compared = True
-            if abs(broker.value - local.value) > tolerance:
+            allowed = max(tolerance, relative * max(abs(broker.value), abs(local.value)))
+            if abs(broker.value - local.value) > allowed:
                 return False
         return True if compared else None
 
@@ -180,6 +200,25 @@ def compute_pnl(account: Optional[Any], fills: Sequence[ExecutionFill],
         gross_exposure=gross or None,
         turnover=sum(f.notional for f in fills) or None,
         fees=local_fees)
+
+    # M02 (QB-150): scope. The broker reports the WHOLE account; our side
+    # covers only our fills. If the account holds a position our fills do
+    # not explain (an adopted baseline, a manual trade), or the currencies
+    # differ, the two numbers measure different things.
+    reasons = []
+    for position in positions or []:
+        quantity = float(getattr(position, "quantity", 0.0) or 0.0)
+        if abs(quantity) <= QUANTITY_TOLERANCE:
+            continue
+        entry = book.get(getattr(position, "instrument_id", None))
+        if entry is None or abs(entry.quantity - quantity) > QUANTITY_TOLERANCE:
+            reasons.append(f"the account holds {getattr(position, 'instrument_id', '?')} "
+                           f"beyond what our fills explain")
+    currencies = {getattr(f, "currency", None) for f in fills} - {None, ""}
+    base = getattr(account, "base_currency", None) if account is not None else None
+    if len(currencies) > 1 or (base and currencies and currencies != {base}):
+        reasons.append("more than one currency is involved")
+    result.not_comparable = "; ".join(reasons)
 
     if account is not None:
         result.broker_realized = PnLComponent(

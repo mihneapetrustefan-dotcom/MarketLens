@@ -130,14 +130,14 @@ def current_data_cutoff(conn: sqlite3.Connection) -> str:
 
 
 def code_version() -> str:
-    """The commit an experiment ran against (§9, §74). Best effort."""
-    import subprocess
-    try:
-        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
-                             capture_output=True, text=True, timeout=5)
-        return out.stdout.strip() if out.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    """
+    The code an experiment ran against (§9, §74). Best effort.
+
+    M04 (QB-126): includes a dirty marker and digest when the working tree has
+    tracked changes (src/research/code_version.py).
+    """
+    from src.research.code_version import code_version as _current
+    return _current()
 
 
 # ======================================================================
@@ -403,7 +403,8 @@ def run(conn: sqlite3.Connection, experiment: Experiment, *,
         seed=seed if seed is not None else experiment.protocol.random_seed,
         environment=environment,
         dataset_snapshot_id=experiment.dataset.snapshot_id,
-        code_version=experiment.code_version or code_version(),
+        # M04 (QB-126/QB-127): the run records the code that EXECUTED it.
+        code_version=code_version() or experiment.code_version,
         fingerprint=fingerprint,
         started_at=now)
 
@@ -427,15 +428,19 @@ def run(conn: sqlite3.Connection, experiment: Experiment, *,
         return run_record, None
 
     # ---- cache (§61) -------------------------------------------------
-    if allow_cache and rows:
+    # M04 (QB-127): the code version is part of the cache key, and an
+    # unknown code version never reuses anything (a changed evaluator must
+    # force a recomputation).
+    from src.research.code_version import is_known as _known_code
+    if allow_cache and rows and _known_code(run_record.code_version):
         cached = conn.execute("""
             SELECT r.run_id FROM experiment_runs r
             JOIN experiment_results x ON x.run_id = r.run_id
             WHERE r.fingerprint = ? AND r.seed = ? AND r.status = 'completed'
-              AND r.cache_hit = 0 AND r.cohort_digest = ?
+              AND r.cache_hit = 0 AND r.cohort_digest = ? AND r.code_version = ?
             ORDER BY r.completed_at DESC LIMIT 1
         """, (fingerprint, run_record.seed,
-              run_record.cohort_digest)).fetchone()
+              run_record.cohort_digest, run_record.code_version)).fetchone()
         if cached:
             # Reuse is NEVER silent. The run is recorded as a cache hit
             # naming the run it copied, so a reader can tell a fresh

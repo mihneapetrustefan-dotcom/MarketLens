@@ -31,10 +31,10 @@ from datetime import date, datetime, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import allow_from_args, guard_path  # noqa: E402
 from src.capture import quality  # noqa: E402
 
 CAPTURE_DIR = os.path.join(ROOT, "data", "capture")
-DEFAULT_DB = os.path.join(CAPTURE_DIR, "intraday_capture.db")
 STATE_FILE = os.path.join(CAPTURE_DIR, "supervisor.json")
 STOP_FILE = os.path.join(CAPTURE_DIR, "STOP")
 
@@ -282,10 +282,16 @@ def verdict(report: dict) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--db", default=DEFAULT_DB)
+    # M02 (QB-194): no default store. The capture store under data/capture/
+    # is protected: it needs --db AND the explicit --allow-protected-db.
+    parser.add_argument("--db", required=True, help="capture store (required, no default)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept the protected capture store path (owner only)")
     parser.add_argument("--state-file", default=STATE_FILE)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    guard_path(args.db, allow_protected=["capture"] if allow_from_args(args) else False,
+               purpose="open the capture store")   # M02 (QB-194)
 
     now = datetime.now(timezone.utc)
     report = collect(args.db, args.state_file, now)

@@ -187,6 +187,28 @@ class MarketCalendar:
         index = bisect_right(stamps, moment) - 1
         return self._bars[instrument_id][index] if index >= 0 else None
 
+    def bar_known_at_or_before(self, instrument_id: str, moment: datetime) -> Optional[Bar]:
+        """
+        M03 (WP-3, QB-067, `valuation-v2`): the most recent session whose
+        CLOSE was already knowable at `moment`. A US day bar is stamped at New
+        York midnight, so `bar_at_or_before` at 14:00 UTC returns a bar whose
+        close is only known after 20:15 UTC. Here the close availability
+        (src/marketdata/candle_availability.py) must be <= `moment`; a bar
+        whose availability cannot be resolved is not used (fail closed).
+        """
+        from src.marketdata.candle_availability import availability
+        _require_utc(moment, "moment")
+        stamps = self._timestamps.get(instrument_id) or []
+        index = bisect_right(stamps, moment) - 1
+        bars = self._bars.get(instrument_id, [])
+        while index >= 0:
+            bar = bars[index]
+            av = availability(instrument_id, self.interval, bar.timestamp)
+            if av.close_available_at is not None and av.close_available_at <= moment:
+                return bar
+            index -= 1
+        return None
+
     def next_bar_after(self, instrument_id: str, moment: datetime) -> Optional[Bar]:
         """
         The first session STRICTLY after `moment`.

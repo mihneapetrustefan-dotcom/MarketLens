@@ -44,6 +44,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive.horizon_intelligence import (                    # noqa: E402
     HorizonIntelligence, HorizonPolicy, horizon_answer_for_request,
 )
@@ -60,7 +61,6 @@ from src.domain.signal_availability_models import (                 # noqa: E402
 )
 from src.domain.signal_models import SignalDirection                # noqa: E402
 
-RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 UTC = timezone.utc
 
 
@@ -182,7 +182,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Signal and horizon availability diagnostics. Read-only; "
                     "changes no threshold and promotes no model.")
-    parser.add_argument("--db", default=RESEARCH_DB)
+    # M07b (CI parity): `--scenario` renders in-memory fixtures and opens no
+    # database (scenarios() uses only horizon_intelligence/target_estimation),
+    # so it is the ONE mode that may run without --db. Every other mode still
+    # requires it (exit 2 below), and a --db given with --scenario is still guarded.
+    add_db_arguments(parser, required=False,
+                     help_text="path of the SQLite database (required unless --scenario, which opens "
+                               "no database; no default). Use a disposable copy, never the protected "
+                               "snapshot.")
     parser.add_argument("--instrument", default=None,
                         help="show one instrument in full")
     parser.add_argument("--limit", type=int, default=12,
@@ -195,6 +202,11 @@ def main() -> int:
     parser.add_argument("--stale-after-days", type=float, default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.db is None and not args.scenario:
+        parser.error("the following arguments are required: --db")   # exit 2, as before
+    if args.db is not None:
+        guard_path(args.db, allow_protected=allow_from_args(args),
+                   purpose="open the database")   # M02 (QB-194): no protected default
 
     now = datetime.now(UTC)
 

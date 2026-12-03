@@ -17,6 +17,7 @@ between each — takes several minutes. Worth doing periodically
 (weekly), not on every single daily run, which should stay fast.
 """
 
+import argparse
 import sys
 import time
 from pathlib import Path
@@ -29,13 +30,14 @@ from company_registry import COMPANY_REGISTRY
 from rss_collector import RSSCollector
 from pipeline_core import process_articles
 from news_database import NewsDatabase
+from safety.protected_paths import add_db_arguments, allow_from_args, resolve_db_path
 
 import run_daily  # reuses the exact same scoring/recommendation/Dashboard pipeline
 
-DB_PATH = str(REPO_ROOT / "data" / "marketlens.db")
+# M02 (QB-194, QB-210): no default database; --db is required.
 
 
-def run_backfill() -> None:
+def run_backfill(db_path: str, allow_protected=False) -> None:
     """
     Search Google News for every company in the registry and merge any
     new articles found into the persistent database. Never raises on
@@ -62,16 +64,23 @@ def run_backfill() -> None:
 
     processed = process_articles(historical_raw)
 
-    db = NewsDatabase(DB_PATH)
+    # M04 (QB-189): through the shared M02 helper; foreign keys unchanged (OFF).
+    from src.data_access.connection import open_pipeline_db
+    db = NewsDatabase(db_path, conn=open_pipeline_db(db_path, apply=True, allow_protected=allow_protected,
+                                                     create=True, foreign_keys=False))
     newly_stored = db.save_articles(processed)
     print(f"Archived {newly_stored} new historical article(s) into the database")
     db.close()
 
 
 if __name__ == "__main__":
-    run_backfill()
+    parser = argparse.ArgumentParser(description="Weekly Google News backfill, then the daily run.")
+    add_db_arguments(parser)
+    args = parser.parse_args()
+    db_path = resolve_db_path(args.db, apply=True, allow_protected=allow_from_args(args), create=True)
+    run_backfill(db_path, allow_protected=allow_from_args(args))
     # Re-run the standard daily pipeline so the freshly-backfilled
     # history is immediately reflected in Confidence Score,
     # Recommendation Engine, and the Dashboard — not just sitting in
     # the database until tomorrow's daily run picks it up.
-    sys.exit(run_daily.main())
+    sys.exit(run_daily.main(["--db", args.db] + (["--allow-protected-db"] if allow_from_args(args) else [])))

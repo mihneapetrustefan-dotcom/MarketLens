@@ -157,6 +157,17 @@ class PositionSizingStrategy(ABC):
             return None
         return -quantity if direction == SignalDirection.SHORT else quantity
 
+    def _signed_weight(self, weight: float, direction: SignalDirection) -> float:
+        """
+        M02 (QB-142): from sizing v2 a SHORT signal targets a NEGATIVE weight, so
+        risk projects it as a short and backtest, paper and intents SELL. v1
+        (positive weight for every direction) stays available, unchanged, so
+        v1 proposals remain reproducible and attributable.
+        """
+        if self.version != "v1" and direction == SignalDirection.SHORT:
+            return -weight
+        return weight
+
     @abstractmethod
     def propose(self, context: SizingContext) -> AllocationProposal:
         """Produce a request to change exposure. Never approves anything."""
@@ -175,12 +186,16 @@ class FixedFractionSizing(PositionSizingStrategy):
     """
 
     strategy_id = "fixed_fraction"
-    version = "v1"
+    #: M02 (QB-142, owner default): v2 signs SHORT weights; v1 kept beside it.
+    version = "v2"
 
-    def __init__(self, target_weight: float = DEFAULT_TARGET_WEIGHT):
+    def __init__(self, target_weight: float = DEFAULT_TARGET_WEIGHT, version: str = "v2"):
         if not 0 < target_weight <= 1:
             raise ValueError("target_weight must be within (0, 1]")
+        if version not in ("v1", "v2"):
+            raise ValueError("fixed_fraction sizing has versions v1 and v2")
         self.target_weight = target_weight
+        self.version = version
 
     def propose(self, context: SizingContext) -> AllocationProposal:
         proposal = AllocationProposal(
@@ -199,7 +214,7 @@ class FixedFractionSizing(PositionSizingStrategy):
             proposal.changes.append(AllocationChange(
                 instrument_id=signal.instrument_id,
                 current_weight=current,
-                target_weight=target,
+                target_weight=self._signed_weight(target, signal.direction),
                 current_quantity=None,
                 target_quantity=self._target_quantity(
                     context, signal.instrument_id, target, signal.direction),
@@ -233,12 +248,16 @@ class VolatilityTargetSizing(PositionSizingStrategy):
     """
 
     strategy_id = "volatility_target"
-    version = "v1"
+    #: M02 (QB-142): v2 signs SHORT weights; v1 kept beside it.
+    version = "v2"
 
     def __init__(self, volatility_target: float = DEFAULT_VOLATILITY_TARGET,
-                 max_weight: float = DEFAULT_TARGET_WEIGHT * 2):
+                 max_weight: float = DEFAULT_TARGET_WEIGHT * 2, version: str = "v2"):
         if volatility_target <= 0:
             raise ValueError("volatility_target must be positive")
+        if version not in ("v1", "v2"):
+            raise ValueError("volatility_target sizing has versions v1 and v2")
+        self.version = version
         self.volatility_target = volatility_target
         self.max_weight = max_weight
 
@@ -270,7 +289,7 @@ class VolatilityTargetSizing(PositionSizingStrategy):
             proposal.changes.append(AllocationChange(
                 instrument_id=signal.instrument_id,
                 current_weight=current,
-                target_weight=target,
+                target_weight=self._signed_weight(target, signal.direction),
                 target_quantity=self._target_quantity(
                     context, signal.instrument_id, target, signal.direction),
                 signal_id=signal.signal_id,

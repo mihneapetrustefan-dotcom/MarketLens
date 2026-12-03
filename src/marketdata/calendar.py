@@ -36,6 +36,7 @@ in this project trades extended hours.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -93,6 +94,18 @@ def _observed(day: date) -> Optional[date]:
 
 def holidays(year: int) -> dict:
     """NYSE full-day closures for `year`, name by date."""
+    return dict(_holidays(year))
+
+
+@lru_cache(maxsize=None)
+def _holidays(year: int) -> dict:
+    """
+    `holidays`, computed once per year. A year's closures never change,
+    and `USEquityCalendar.session` asks for them on every call: the
+    point-in-time stages call it hundreds of thousands of times per run
+    and spent three quarters of their time rebuilding this table. The
+    public function hands out a COPY, so a caller cannot alter the cache.
+    """
     found = {}
     new_year = date(year, 1, 1)
     # NYSE does not close the preceding Friday when 1 January is a
@@ -116,8 +129,14 @@ def holidays(year: int) -> dict:
 
 def early_closes(year: int) -> dict:
     """13:00 closes: 3 July, the day after Thanksgiving, Christmas Eve."""
+    return dict(_early_closes(year))
+
+
+@lru_cache(maxsize=None)
+def _early_closes(year: int) -> dict:
+    """`early_closes`, computed once per year (see `_holidays`)."""
     found = {}
-    closed = holidays(year)
+    closed = _holidays(year)
     july3 = date(year, 7, 3)
     if july3.weekday() < 5 and july3 not in closed:
         found[july3] = "Independence Day eve"
@@ -147,12 +166,12 @@ class USEquityCalendar:
     def session(self, day: date) -> SessionWindow:
         if day.weekday() >= 5:
             return SessionWindow(day, None, None, "weekend")
-        closed = holidays(day.year).get(day)
+        closed = _holidays(day.year).get(day)
         if closed:
             return SessionWindow(day, None, None, f"holiday: {closed}")
         close = REGULAR_CLOSE
         reason = "regular session"
-        early = early_closes(day.year).get(day)
+        early = _early_closes(day.year).get(day)
         if early:
             close, reason = EARLY_CLOSE, f"early close: {early}"
         opens = datetime.combine(day, REGULAR_OPEN, NEW_YORK)

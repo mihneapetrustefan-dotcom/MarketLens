@@ -273,7 +273,11 @@ class TestStructureSurvives(_Database):
         initialize_model_schema(conn)
         after = _table_info(conn)
 
-        self.assertEqual(set(before), set(after), "column set changed")
+        # M04 (WP-4): one additive, nullable provenance column is added
+        # after the rebuild (NULL = evaluation-contract-v1); nothing else.
+        self.assertEqual(set(after) - set(before), {"evaluation_contract_version"}, "column set changed")
+        self.assertEqual(set(before) - set(after), set(), "a column was lost")
+        self.assertEqual(after["evaluation_contract_version"][3], 0)
         for name in before:
             if name == "beats_all_baselines":
                 continue
@@ -400,18 +404,23 @@ class TestIdempotency(_Database):
         conn.close()
 
     def test_an_uncommitted_write_does_not_break_the_migration(self):
-        # The rebuild needs its own transaction, so it has to cope with
-        # a caller that already has one open.
+        # The rebuild needs its own transaction. M04 (QB-190): it used to
+        # COMMIT a caller's pending work to get one; inside an open
+        # transaction it now refuses, so nothing becomes durable behind the
+        # caller's back, and after a rollback the migration runs normally.
         conn = self.seed_old_schema(WON)
         conn.execute(
             "INSERT INTO model_evaluations "
             "(evaluation_id, trained_model_id, model_qualified_id, "
             " beats_all_baselines) VALUES ('ev-pending', 'tm', 'm:v1', 1)")
         self.assertTrue(conn.in_transaction)
+        with self.assertRaises(RuntimeError):
+            initialize_model_schema(conn)
+        conn.rollback()
         initialize_model_schema(conn)
         self.assertEqual(_table_info(conn)["beats_all_baselines"][3], 0)
         self.assertEqual(conn.execute(
-            "SELECT COUNT(*) FROM model_evaluations").fetchone()[0], 2)
+            "SELECT COUNT(*) FROM model_evaluations").fetchone()[0], 1)
         conn.close()
 
 

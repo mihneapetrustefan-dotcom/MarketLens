@@ -70,6 +70,11 @@ def _run_id(challenger: Challenger, seed: int) -> str:
 # Cohort
 # ======================================================================
 
+def _current_code_version() -> str:
+    from src.research.code_version import code_version
+    return code_version()
+
+
 def load_cohort(conn: sqlite3.Connection, challenger: Challenger,
                 *, limits: Optional[ChallengerLimits] = None
                 ) -> List[Dict[str, Any]]:
@@ -188,7 +193,8 @@ def evaluate(conn: sqlite3.Connection, challenger: Challenger, *,
         "seed": seed,
         "fingerprint": challenger.fingerprint,
         "dataset_cutoff": challenger.dataset_cutoff,
-        "code_version": challenger.code_version,
+        # M04 (QB-126/QB-127): the code that EXECUTES this run.
+        "code_version": _current_code_version() or challenger.code_version,
         "cohort_digest": "",
         "rows_examined": 0, "cache_hit": 0, "cached_from_run": None,
         "error": "", "cancelled_reason": "",
@@ -222,16 +228,18 @@ def evaluate(conn: sqlite3.Connection, challenger: Challenger, *,
             return run, None
 
     # --- reuse only on identical inputs (§56) ---------------------
-    if allow_cache and rows:
+    from src.research.code_version import is_known as _known_code
+    if allow_cache and rows and _known_code(run["code_version"]):
+        # M04 (QB-127): the executing code version is part of the key.
         cached = conn.execute("""
             SELECT r.run_id FROM challenger_runs r
             JOIN challenger_results x ON x.run_id = r.run_id
             WHERE r.fingerprint = ? AND r.seed = ? AND r.status = 'completed'
               AND r.cache_hit = 0 AND r.environment = ?
-              AND r.cohort_digest = ?
+              AND r.cohort_digest = ? AND r.code_version = ?
             ORDER BY r.completed_at DESC LIMIT 1
         """, (challenger.fingerprint, seed, environment.value,
-              run["cohort_digest"])).fetchone()
+              run["cohort_digest"], run["code_version"])).fetchone()
         if cached:
             # Reuse is never silent. The fingerprint contains the
             # dataset cutoff and the key contains the cohort's contents,
@@ -265,6 +273,22 @@ def evaluate(conn: sqlite3.Connection, challenger: Challenger, *,
     # --- protected test governance (§14, §21) ---------------------
     window_start = str(test[0].get("available_at") or "") if test else ""
     window_end = str(test[-1].get("available_at") or "") if test else ""
+
+    # M04 (QB-129): a challenger may not be evaluated on (or before the end
+    # of) the window its originating experiment was SELECTED on -- that is
+    # the same record seen twice. The autoresearch cycle records each
+    # experiment's test window; an unknown origin is put on the record.
+    origin = (governance.origin_test_window(conn, challenger.experiment_id)
+              if challenger.experiment_id else None)
+    origin_unknown = bool(challenger.experiment_id) and origin is None
+    if origin is not None and window_start and window_start[:10] <= origin[1]:
+        run.update({"status": RunStatus.FAILED.value,
+                    "error": ("challenger test window starts %s, on or before the end (%s) of the test "
+                              "window its originating experiment %s was selected on"
+                              % (window_start[:10], origin[1], challenger.experiment_id))[:400],
+                    "completed_at": utcnow()})
+        save_run(conn, run, None)
+        return run, None
     try:
         governance.assert_window_allowed(conn, starts_at=window_start,
                                          ends_at=window_end)
@@ -418,6 +442,10 @@ def evaluate(conn: sqlite3.Connection, challenger: Challenger, *,
             "is a signal rule rather than a validated production model")
     for warning in warnings:
         result.limitations.append("overfitting shape present: " + warning)
+    if origin_unknown:
+        result.limitations.append(
+            "the originating experiment's test window is not recorded, so overlap with the "
+            "window it was selected on cannot be excluded (M04, QB-129)")
     result.validate()
 
     governance.record_window_use(

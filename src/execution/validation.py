@@ -79,6 +79,8 @@ class ValidationRequest:
     #: which is treated as a failure rather than as approval.
     risk_approved: Optional[bool] = None
     risk_detail: str = ""
+    #: M02 (QB-172): when the intent stops being valid. Enforced below.
+    expires_at: Optional[datetime] = None
     #: True when the data behind the decision is too old to trade on.
     data_is_stale: bool = False
     freshness_detail: str = ""
@@ -301,5 +303,14 @@ class PreTradeValidator:
         elif not request.risk_approved:
             result.fail(ExecutionRejectCode.RISK_REJECTED,
                         request.risk_detail, at=at, correlation_id=cid)
+
+        # --- 14. intent expiry (M02, QB-172) --------------------------
+        result.checks_performed += 1
+        if request.expires_at is not None:
+            if at is None or at > request.expires_at:
+                result.fail(ExecutionRejectCode.STALE_DATA,
+                            f"The intent expired at {request.expires_at.isoformat()}.",
+                            at=at, correlation_id=cid,
+                            expires_at=request.expires_at.isoformat())
 
         return result

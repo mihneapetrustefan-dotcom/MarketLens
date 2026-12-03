@@ -32,6 +32,11 @@ from urllib.request import urlopen
 from urllib.parse import urlencode
 from typing import List, Dict, Any, Optional
 
+try:                                    # repository root on the path
+    from src.news.fetch_outcomes import FetchOutcomes, with_retry
+except ImportError:                     # only src/ on the path
+    from news.fetch_outcomes import FetchOutcomes, with_retry
+
 logger = logging.getLogger("marketlens.alpha_vantage_news_collector")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
@@ -43,7 +48,7 @@ class AlphaVantageNewsCollector:
     endpoint, in a single quota-conscious call per batch.
     """
 
-    def __init__(self, api_key: Optional[str] = None, limit: int = 50):
+    def __init__(self, api_key: Optional[str] = None, limit: int = 50, sleep=None):
         """
         Args:
             api_key: Alpha Vantage API key. Defaults to the
@@ -54,6 +59,9 @@ class AlphaVantageNewsCollector:
         """
         self.api_key = api_key if api_key is not None else os.environ.get("ALPHA_VANTAGE_API_KEY")
         self.limit = limit
+        # M03 (QB-026): outcomes and an injectable retry sleep.
+        self.outcomes = FetchOutcomes()
+        self._sleep = sleep
 
     def is_configured(self) -> bool:
         """Whether an API key is available."""
@@ -91,10 +99,12 @@ class AlphaVantageNewsCollector:
 
         tickers_param = ",".join(tickers)
 
-        try:
-            data = self.fetch_raw(tickers_param)
-        except Exception as exc:  # noqa: BLE001 — a connector failure must never break the pipeline
-            logger.error("Alpha Vantage fetch failed: %s", exc)
+        # M03 (QB-026): bounded retry with backoff; every outcome recorded.
+        retry_kwargs = {"sleep": self._sleep} if self._sleep is not None else {}
+        data, attempts, error = with_retry(lambda: self.fetch_raw(tickers_param), **retry_kwargs)
+        if error is not None:  # a connector failure must never break the pipeline
+            logger.error("Alpha Vantage fetch failed: %s", error)
+            self.outcomes.record("NEWS_SENTIMENT", "alpha_vantage", 0, attempts, error=error)
             return []
 
         if not isinstance(data, dict) or "feed" not in data:
@@ -107,6 +117,8 @@ class AlphaVantageNewsCollector:
                 "Alpha Vantage response had no 'feed' field (likely quota exhausted or invalid key): %s",
                 str(data)[:200],
             )
+            self.outcomes.record("NEWS_SENTIMENT", "alpha_vantage", 0, attempts,
+                                 error=ValueError("no 'feed' field (quota exhausted or invalid key)"))
             return []
 
         articles = []
@@ -133,7 +145,12 @@ class AlphaVantageNewsCollector:
                 "category": "stocks",
                 "published_at": published_at,
                 "collected_at": datetime.now(timezone.utc).isoformat(),
+                # M03 (QB-023): the provider is recorded beside the publisher.
+                "provider": "alpha_vantage",
+                "publisher": item.get("source") or None,
+                "channel": "alpha_vantage:NEWS_SENTIMENT",
             })
+        self.outcomes.record("NEWS_SENTIMENT", "alpha_vantage", len(articles), attempts)
 
         logger.info("Alpha Vantage: collected %d article(s) for %d ticker(s) in 1 call", len(articles), len(tickers))
         return articles

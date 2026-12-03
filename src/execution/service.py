@@ -312,9 +312,17 @@ class ExecutionService:
         ack = entry.gateway.cancel_order(
             order.broker_order_id or order.order_id, now)
         if ack.accepted:
+            # M02 (QB-158): an accepted cancel REQUEST is not a cancellation.
+            # The order takes the state the venue reported (IBKR answers
+            # CANCEL_REQUESTED); polling or reconciliation moves it to
+            # CANCELLED only when the venue confirms, so a fill that arrives
+            # meanwhile still lands on a live order.
+            target = (ack.state if ack.state in (ExecutionOrderState.CANCELLED,
+                                                 ExecutionOrderState.CANCEL_REQUESTED)
+                      else ExecutionOrderState.CANCEL_REQUESTED)
             self.orchestrator.machine.apply(
-                order, ExecutionOrderState.CANCELLED, at=now,
-                reason="cancelled via the execution service", strict=False)
+                order, target, at=now,
+                reason="cancel requested via the execution service", strict=False)
         return {"cancelled": ack.accepted, "state": order.state.value,
                 "reason": ack.detail}
 

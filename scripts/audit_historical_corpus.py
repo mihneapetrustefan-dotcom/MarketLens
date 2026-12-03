@@ -38,6 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive.corpus_funnel import (                            # noqa: E402
     canonical_cutoff, classify_losses, coverage_by_period,
     entity_cutoff, entity_resolution_audit, extraction_audit,
@@ -47,7 +48,6 @@ from src.adaptive.corpus_funnel import (                            # noqa: E402
 )
 
 UTC = timezone.utc
-DEFAULT_DB = os.path.join(ROOT, "data", "marketlens.db")
 
 
 def audit(db_path: str, *, grain: str = "day") -> Dict[str, object]:
@@ -227,12 +227,14 @@ def _print(report: Dict[str, object], *, show_periods: int) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--grain", default="day", choices=("day", "month", "year"))
     parser.add_argument("--periods", type=int, default=70,
                         help="How many time-distribution rows to print (0 = all).")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     if not os.path.exists(args.db):
         print(f"ERROR: database not found: {args.db}")

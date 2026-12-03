@@ -87,10 +87,18 @@ def _parse(value: Optional[str]) -> Optional[datetime]:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+#: How long an instrument's own series may stay silent, while the rest of
+#: the market's data moves on, before a window that is waiting for it is
+#: declared unmeasurable. Generous on purpose (see `_CALENDAR_SLACK_DAYS`):
+#: a late fetch must resolve on a later run, not be written off.
+STALE_SERIES = timedelta(days=10)
+
+
 def load_bars(conn: sqlite3.Connection, instrument_id: str, interval: str,
-              start: datetime, limit: int = 4000) -> List[Dict[str, Any]]:
+              start: datetime, limit: int = 4000,
+              end: Optional[datetime] = None) -> List[Dict[str, Any]]:
     """
-    Bars at or after `start`, oldest first.
+    Bars at or after `start` (and at or before `end`, if given), oldest first.
 
     `adjusted_close` is preferred over `close` where present (§25):
     measuring a return across a split on unadjusted prices manufactures
@@ -98,12 +106,13 @@ def load_bars(conn: sqlite3.Connection, instrument_id: str, interval: str,
     counterpart in this cache, so when the two closes disagree the row
     is flagged rather than silently mixed — see `_adjustment_factor`.
     """
-    rows = conn.execute("""
-        SELECT timestamp, open, high, low, close, adjusted_close, volume
-        FROM price_candle_cache
-        WHERE instrument_id = ? AND interval = ? AND timestamp >= ?
-        ORDER BY timestamp ASC LIMIT ?
-    """, (instrument_id, interval, start.isoformat(), limit)).fetchall()
+    sql = ("SELECT timestamp, open, high, low, close, adjusted_close, volume "
+           "FROM price_candle_cache WHERE instrument_id = ? AND interval = ? AND timestamp >= ?")
+    params: List[Any] = [instrument_id, interval, start.isoformat()]
+    if end is not None:
+        sql += " AND timestamp <= ?"
+        params.append(end.isoformat())
+    rows = conn.execute(sql + " ORDER BY timestamp ASC LIMIT ?", (*params, limit)).fetchall()
 
     bars = []
     for timestamp, open_, high, low, close, adjusted, volume in rows:
@@ -191,6 +200,7 @@ def measure(subject_kind: SubjectKind, subject_id: str,
             data_source: str = "",
             method_version: str = OUTCOME_METHOD_VERSION,
             neutral_band: float = NEUTRAL_BAND,
+            series_as_of: Optional[datetime] = None,
             **context: Any) -> OutcomeMeasurement:
     """
     One subject, one horizon. Returns a measurement in every case —
@@ -199,7 +209,24 @@ def measure(subject_kind: SubjectKind, subject_id: str,
 
     A dropped subject is invisible; an INSUFFICIENT_DATA row is a
     question someone can answer.
+
+    TWO CLOCKS. `data_as_of` is the newest bar held for ANY instrument;
+    `series_as_of` (when the caller supplies it) is the newest bar held for
+    THIS instrument at this interval. "Has the data moved past moment X"
+    is answered by the instrument's own series: one instrument's lagging
+    fetch must not be judged by another's fresh bars. The market-wide
+    clock only decides when to stop waiting for a series that has gone
+    silent (`STALE_SERIES`). Without `series_as_of` the single-clock rule
+    applies unchanged.
     """
+    def data_passed(moment: datetime) -> bool:
+        if series_as_of is not None and series_as_of >= moment:
+            return True
+        if data_as_of is None:
+            return False
+        if series_as_of is None:
+            return data_as_of >= moment
+        return data_as_of >= moment + STALE_SERIES
     outcome = OutcomeMeasurement(
         subject_kind=subject_kind, subject_id=subject_id, horizon=window,
         method_version=method_version, information_cutoff=cutoff,
@@ -213,13 +240,23 @@ def measure(subject_kind: SubjectKind, subject_id: str,
 
     reference_price, reference_at = reference_price_for(bars, cutoff)
     if reference_price is None or reference_at is None:
-        # No price at or after the cutoff. Either the instrument has no
-        # coverage, or it stopped trading — and both are the same answer
-        # to the question "can this be measured".
-        outcome.status = OutcomeStatus.INSUFFICIENT_DATA
-        outcome.notes.append(
-            "no candle at or after the information cutoff — the instrument "
-            "has no price coverage for this window")
+        # No price at or after the cutoff. That is "not yet" until the
+        # data has had time to contain one: a signal issued after the
+        # newest cached bar (the price cache is refreshed less often than
+        # signals are produced) must be revisited, not written off.
+        # INSUFFICIENT_DATA is a SETTLED status that is never re-measured,
+        # so it is given only once the first session after the cutoff
+        # could not still be coming.
+        if data_passed(cutoff + _calendar_bound(1)):
+            outcome.status = OutcomeStatus.INSUFFICIENT_DATA
+            outcome.notes.append(
+                "no candle at or after the information cutoff — the instrument "
+                "has no price coverage for this window")
+        else:
+            outcome.status = OutcomeStatus.PENDING
+            outcome.notes.append(
+                "no candle at or after the information cutoff yet — the price "
+                "data has not caught up with this cutoff")
         return outcome
 
     outcome.reference_price = reference_price
@@ -254,10 +291,10 @@ def measure(subject_kind: SubjectKind, subject_id: str,
             # admits that it cannot.
             outcome.window_end = None
             latest_possible = reference_at + _calendar_bound(window.bars or 0)
-            still_open = data_as_of is None or data_as_of < latest_possible
+            still_open = not data_passed(latest_possible)
         else:
             outcome.window_end = reference_at + window.duration
-            still_open = data_as_of is None or data_as_of < outcome.window_end
+            still_open = not data_passed(outcome.window_end)
 
         outcome.status = (OutcomeStatus.PENDING if still_open
                           else OutcomeStatus.INSUFFICIENT_DATA)
@@ -268,6 +305,33 @@ def measure(subject_kind: SubjectKind, subject_id: str,
             f"{len(inside)} of {required} bars available at "
             f"{interval_label}{tail}")
         return outcome
+
+    if window.horizon_unit != "d":
+        # AN INTRADAY HORIZON MUST HAVE ELAPSED IN THE DATA. Two bars
+        # inside the window say nothing about whether the window is over:
+        # with the cache ending one minute after the reference bar, a
+        # one-minute return used to be stored as the 4h outcome, AVAILABLE
+        # and never revisited.
+        window_end = reference_at + window.duration
+        if not data_passed(window_end):
+            outcome.window_end = window_end
+            outcome.status = OutcomeStatus.PENDING
+            outcome.notes.append(
+                f"{len(inside)} bars so far at {interval or 'the requested interval'}; "
+                f"the {window.key} horizon has not elapsed in the price data yet")
+            return outcome
+        tolerance = max(window.duration / 10, timedelta(minutes=2))
+        if inside[-1]["timestamp"] < window_end - tolerance:
+            # The data is past the window, yet its last bar stops well short
+            # of the end: the session closed (or trading halted) first. That
+            # is not a `window.key` return and is not reported as one.
+            outcome.window_end = window_end
+            outcome.status = OutcomeStatus.INSUFFICIENT_DATA
+            outcome.notes.append(
+                f"trading stopped at {inside[-1]['timestamp'].isoformat()}, before the "
+                f"{window.key} horizon ended at {window_end.isoformat()} — the session "
+                f"closed inside the window, so there is no {window.key} return")
+            return outcome
 
     final = inside[-1]
     end_price = final["close"] * _adjustment_factor(final)

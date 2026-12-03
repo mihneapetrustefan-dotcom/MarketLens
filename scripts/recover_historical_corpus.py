@@ -900,8 +900,12 @@ def _print_result(result: Dict[str, object]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-db", default=SOURCE_DB)
-    parser.add_argument("--target-db", default=TARGET_DB)
+    # M02 (QB-194): no defaults. Both databases are protected by design, so the
+    # owner names them and passes --allow-protected-db explicitly.
+    parser.add_argument("--source-db", required=True)
+    parser.add_argument("--target-db", required=True)
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept a protected or historical database path (owner only)")
     parser.add_argument("--plan", action="store_true",
                         help="Measure and report; write nothing. The default.")
     parser.add_argument("--validate-slice", action="store_true",
@@ -912,6 +916,9 @@ def main() -> int:
                         help="Build the full recovered corpus and the new snapshot.")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    from src.safety.protected_paths import allow_from_args, guard_path
+    for path in (args.source_db, args.target_db):
+        guard_path(path, allow_protected=allow_from_args(args), purpose="open the database")
 
     if not os.path.exists(args.source_db):
         print(f"ERROR: source database not found: {args.source_db}")

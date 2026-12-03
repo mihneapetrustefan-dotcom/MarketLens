@@ -102,7 +102,8 @@ def list_attributions(conn: sqlite3.Connection, *,
                       instrument_id: Optional[str] = None,
                       observability: str = Observability.OBSERVED.value,
                       method_version: str = ATTRIBUTION_METHOD_VERSION,
-                      limit: int = 100, offset: int = 0
+                      limit: int = 100, offset: int = 0,
+                      outcome_method_version: Optional[str] = analytics.LATEST_OUTCOME_VERSION
                       ) -> List[Dict[str, Any]]:
     """
     `GET /error-attribution`.
@@ -122,6 +123,12 @@ def list_attributions(conn: sqlite3.Connection, *,
         if value:
             clauses.append(f"{column} = ?")
             params.append(value)
+    # M04 (QB-121): one outcome methodology (the newest by default; None pools).
+    outcome_clause, outcome_params = analytics.outcome_version_filter(conn, method_version,
+                                                                      outcome_method_version)
+    if outcome_clause:
+        clauses.append(outcome_clause.replace(" AND ", "", 1))
+        params.extend(outcome_params)
     sql = (f"SELECT {', '.join(_COLUMNS)} FROM error_attributions "
            f"WHERE {' AND '.join(clauses)} "
            f"ORDER BY attributed_at DESC, subject_id, horizon LIMIT ? OFFSET ?")

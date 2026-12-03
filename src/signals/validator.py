@@ -51,6 +51,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Set
 
+from src.domain.signal_models import (  # noqa: E402
+    SIGNAL_IDENTITY_V2, identity_hash_for, signal_id_for_identity,
+)
 from src.domain.signal_models import (
     AgreementState, Signal, SignalCandidate, SignalDirection, SignalStatus,
     SuppressionReason,
@@ -85,6 +88,10 @@ class ValidationConfig:
     supported_instruments: Set[str] = field(default_factory=set)
     #: How long a produced signal stays valid.
     validity_days: float = 5.0
+    #: Suppress a signal whose supporting evaluation was small-sample.
+    #: Turning this off lifts ONLY the suppression: the caveat stays on the
+    #: signal and its confidence stays halved.
+    suppress_on_small_sample: bool = True
 
 
 class SignalValidator:
@@ -186,11 +193,23 @@ class SignalValidator:
             notes.append("contributing models disagree on direction")
 
         # --- small-sample evidence ---
-        if any("small-sample" in c for c in candidate.explanation.caveats):
+        if config.suppress_on_small_sample and any(
+                "small-sample" in c for c in candidate.explanation.caveats):
             reasons.append(SuppressionReason.SMALL_SAMPLE_EVIDENCE)
             notes.append("supporting evaluation was flagged small-sample")
 
         valid_from = cutoff or moment
+        # --- born expired. Validity runs from the information cutoff and the
+        # freshness limit above is longer than the validity, so a signal
+        # could pass every check and already be past `valid_until` when it
+        # was created: ACTIVE for the rest of the run, able to supersede a
+        # live signal, then expired by the same run. A view that is over
+        # before it is stated is not issued. ---
+        if (valid_from + timedelta(days=config.validity_days) <= moment
+                and SuppressionReason.STALE_PREDICTION not in reasons):
+            reasons.append(SuppressionReason.STALE_PREDICTION)
+            notes.append(f"validity ({config.validity_days} days from the information cutoff) "
+                         f"had already ended when the signal was created")
         signal = Signal(
             signal_id=self.signal_id_for(candidate),
             instrument_id=candidate.instrument_id,
@@ -212,7 +231,13 @@ class SignalValidator:
             valid_until=valid_from + timedelta(days=config.validity_days),
             metadata=dict(candidate.metadata),
         )
-        signal.provenance.configuration_version = config.version
+        # M04 (QB-105, signal-identity-v2): the validation configuration is
+        # recorded in its OWN field; provenance.configuration_version keeps the
+        # strategy configuration; signal_id and the identity hash derive from
+        # the same tuple.
+        signal.provenance.validation_config_version = config.version
+        signal.provenance.identity_version = SIGNAL_IDENTITY_V2
+        signal.signal_id = signal_id_for_identity(identity_hash_for(signal))
 
         for reason in reasons:
             signal.suppress(reason)

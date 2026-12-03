@@ -140,7 +140,13 @@ class TestFixedFractionSizing(unittest.TestCase):
         proposal = FixedFractionSizing().propose(
             context([make_signal("a", confidence=0.9)]))
         self.assertEqual(proposal.sizing_strategy_id, "fixed_fraction")
-        self.assertEqual(proposal.sizing_version, "v1")
+        # M02 (QB-142): v2 (signed SHORT weights) is the default for new
+        # proposals; v1 stays available and is recorded as v1.
+        self.assertEqual(proposal.sizing_version, "v2")
+        legacy = FixedFractionSizing(version="v1").propose(
+            context([make_signal("a", confidence=0.9)]))
+        self.assertEqual(legacy.sizing_version, "v1")
+        self.assertNotEqual(legacy.proposal_id, proposal.proposal_id)
 
     def test_invalid_target_weight_is_rejected(self):
         with self.assertRaises(ValueError):

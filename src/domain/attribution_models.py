@@ -79,6 +79,13 @@ from typing import Any, Dict, List, Optional
 #: ones and never rewrites a conclusion somebody has already read.
 ATTRIBUTION_METHOD_VERSION = "v1"
 
+#: M03 (WP-2, QB-120): the same rules, but a subject whose stored
+#: attribution was made on a NOT-SETTLED outcome (e.g. PENDING) is
+#: re-diagnosed on the next run, with the previous conclusion kept in
+#: `error_attribution_revisions`. A NEW version beside v1 (opt-in:
+#: `attribute_errors.py --method-version attribution-v2`); v1 is unchanged.
+ATTRIBUTION_METHOD_VERSION_V2 = "attribution-v2"
+
 
 class ErrorType(str, Enum):
     """

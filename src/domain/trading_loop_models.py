@@ -309,6 +309,9 @@ class EligibilityCode(str, Enum):
     NO_PRICE = "no_price"
     STALE_PRICE = "stale_price"
     MODEL_NOT_DEPLOYABLE = "model_not_deployable"
+    #: M07 (4A, owner decision O-M06-12): the model's stored feature list
+    #: contains a protected predictor; refused in every session type.
+    MODEL_PROTECTED_PREDICTOR = "model_protected_predictor"
     STRATEGY_DISABLED = "strategy_disabled"
     BELOW_CONFIDENCE_POLICY = "below_confidence_policy"
     BELOW_STRENGTH_POLICY = "below_strength_policy"

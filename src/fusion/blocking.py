@@ -150,9 +150,16 @@ class BlockingIndex:
                 hit_counts[event_id] = hit_counts.get(event_id, 0) + 1
 
         def rank(item):
+            # M03 (QB-050): the engine id is a uuid4 that differs every run,
+            # so it must never decide an order. Equal hits and fingerprint
+            # (a report spun off as its own event has the same fingerprint)
+            # are broken on the candidate's SORTED REPORT IDS, which are
+            # content-derived; the engine id stays only as a last resort for
+            # two events built from the same reports (which cannot happen).
             event_id, hits = item
             event = self._events.get(event_id)
-            return (-hits, (event.fingerprint or "") if event else "", event_id)
+            reports = "|".join(sorted(event.report_ids)) if event else ""
+            return (-hits, (event.fingerprint or "") if event else "", reports, event_id)
 
         ranked = sorted(hit_counts.items(), key=rank)[:max_candidates]
         return [self._events[event_id] for event_id in (eid for eid, _ in ranked) if event_id in self._events]

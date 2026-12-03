@@ -257,6 +257,28 @@ class ArticleArchive:
 
     # ------------------------------------------------------------- queries
 
+    def records(self):
+        """
+        Yield `(article_id, record)` for every readable archive line,
+        with the record EXACTLY as the writer stored it.
+
+        `fetch` reduces a record to the four fields features consume,
+        which is right for features and wrong for event extraction:
+        the extractor needs `title` and `summary`, and those are not in
+        `ArchivedArticle`. This accessor exposes the full row instead
+        of a second reduction that would have to be kept in step with
+        the first.
+
+        Added for TD-20 T5 (archive-aware event scanning). Same
+        guarantees as the rest of this class: deterministic file order,
+        never raises, and damage is recorded in `stats` rather than
+        thrown. Duplicates are NOT filtered here -- the caller decides
+        what a duplicate means, because "first wins" is right for a
+        feature lookup and not necessarily right for an extraction
+        input that may conflict with a live row.
+        """
+        return self._stream()
+
     def article_ids(self) -> FrozenSet[str]:
         """
         Every archived article id.
@@ -275,6 +297,26 @@ class ArticleArchive:
                 self.stats.records_kept += 1
             self._ids = frozenset(seen)
         return self._ids
+
+    def incomplete_reasons(self) -> List[str]:
+        """
+        M03 (QB-042): why this archive cannot be trusted to say "not
+        archived". Forces one full pass (cached), then reports every file
+        that could not be read to its end and every malformed or id-less
+        line. Empty means the archive was read completely.
+        """
+        # A MISSING directory is not evidence that nothing was archived: it is
+        # the wrong place (e.g. a database copy outside the repository). An
+        # existing directory without files is genuine "nothing archived yet".
+        if not self.archive_dir or not os.path.isdir(self.archive_dir):
+            return [f"archive directory not found: {self.archive_dir}"]
+        self.article_ids()
+        reasons = [f"unreadable archive file {name}" for name in sorted(set(self.stats.files_unreadable))]
+        if self.stats.malformed_lines:
+            reasons.append(f"{self.stats.malformed_lines} malformed archive line(s)")
+        if self.stats.records_without_id:
+            reasons.append(f"{self.stats.records_without_id} archive record(s) without an article id")
+        return reasons
 
     def contains(self, article_id: Optional[str]) -> bool:
         """Was this article archived? False for None and for unknown ids."""

@@ -28,6 +28,19 @@ from src.domain.model_models import ModelEvaluation
 from src.modeling.splits import embargo, purge
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 RESEARCH_DB = os.path.join(ROOT, "data", "marketlens.db")
 UTC = timezone.utc
 
@@ -227,7 +240,7 @@ class TestD20Isolation(unittest.TestCase):
                 for term in protected_terms:
                     self.assertNotIn(term, source, f"{name}: {term}")
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_d20_produces_no_trainable_dataset(self):
         from src.adaptive.sample_adequacy import (
             ResearchReadiness, assess_horizon,
@@ -244,25 +257,26 @@ class TestD20Isolation(unittest.TestCase):
 class TestRunnerIsReadOnly(unittest.TestCase):
     """Sections 26-28 -- research changes nothing."""
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_runner_writes_nothing(self):
         before = os.path.getmtime(RESEARCH_DB)
         environment = dict(os.environ)
         environment["PYTHONPATH"] = os.path.abspath(ROOT)
         subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts",
-                                          "research_multi_horizon.py"), "--run"],
+                                          "research_multi_horizon.py"), "--run",
+             "--db", RESEARCH_DB, "--allow-protected-db"],
             capture_output=True, text=True, env=environment, timeout=1800)
         self.assertEqual(before, os.path.getmtime(RESEARCH_DB))
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_runner_reports_zero_promotions_and_never_opens_the_holdout(self):
         environment = dict(os.environ)
         environment["PYTHONPATH"] = os.path.abspath(ROOT)
         result = subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts",
                                           "research_multi_horizon.py"),
-             "--run", "--json"],
+             "--run", "--json", "--db", RESEARCH_DB, "--allow-protected-db"],
             capture_output=True, text=True, env=environment, timeout=1800)
         self.assertEqual(result.returncode, 0, result.stderr[-800:])
         report = json.loads(result.stdout)
@@ -271,7 +285,7 @@ class TestRunnerIsReadOnly(unittest.TestCase):
         self.assertFalse(report["holdout_opened"])
         self.assertEqual(report["horizons_protected"], ["d20"])
 
-    @unittest.skipUnless(os.path.exists(RESEARCH_DB), "research store absent")
+    @unittest.skipUnless(_protected_present(RESEARCH_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_every_researched_horizon_gets_an_explained_verdict(self):
         """Brief section 54 -- an unexplained horizon is not acceptable."""
         environment = dict(os.environ)
@@ -279,7 +293,7 @@ class TestRunnerIsReadOnly(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts",
                                           "research_multi_horizon.py"),
-             "--run", "--json"],
+             "--run", "--json", "--db", RESEARCH_DB, "--allow-protected-db"],
             capture_output=True, text=True, env=environment, timeout=1800)
         report = json.loads(result.stdout)
         self.assertEqual(len(report["horizons"]), len(rmh.HORIZONS))
@@ -290,7 +304,7 @@ class TestRunnerIsReadOnly(unittest.TestCase):
                 self.assertTrue(record.get("reason"))
 
     def test_no_model_was_promoted_in_the_registry(self):
-        if not os.path.exists(RESEARCH_DB):
+        if not _protected_present(RESEARCH_DB):
             self.skipTest("research store absent")
         conn = sqlite3.connect(f"file:{RESEARCH_DB}?mode=ro", uri=True)
         try:

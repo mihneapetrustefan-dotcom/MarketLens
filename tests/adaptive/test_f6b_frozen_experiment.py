@@ -32,6 +32,19 @@ from src.adaptive.sample_adequacy import MIN_EFFECTIVE_SAMPLE, MIN_VALID_FOLDS
 from src.domain.model_models import ModelEvaluation
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 V2_DB = os.path.join(ROOT, "data", "marketlens_corpus_v2.db")
 V1_DB = os.path.join(ROOT, "data", "marketlens.db")
 HANDOFF = os.path.join(ROOT, "docs", "PHASE_25_9I_F6B_HANDOFF.json")
@@ -72,7 +85,7 @@ class TestFrozenPlanUnchanged(unittest.TestCase):
         self.assertEqual(self.handoff["preregistration_hash"],
                          file_digest(PREREG))
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_snapshot_hash_matches_f7(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -88,7 +101,7 @@ class TestFrozenPlanUnchanged(unittest.TestCase):
     def test_the_old_f6_holdout_is_not_this_one(self):
         self.assertNotEqual(self.handoff["holdout"]["boundary"], OLD_HOLDOUT)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_holdout_rule_still_derives_the_frozen_boundary(self):
         """
         The boundary is not merely recorded, it is reproducible: the
@@ -214,7 +227,7 @@ def _without_prose(relative: str) -> str:
 # 11-13. The cell list is frozen, and runs once
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestCellListFrozen(unittest.TestCase):
 
     @classmethod
@@ -266,7 +279,7 @@ class TestCellListFrozen(unittest.TestCase):
         self.assertEqual(cells["d5:C3"]["feature_config"], "dense_only")
 
 
-@unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestRunsOnlyOnce(unittest.TestCase):
 
     def test_a_complete_execution_blocks_a_second_run(self):
@@ -340,7 +353,7 @@ class TestRunsOnlyOnce(unittest.TestCase):
 # 18-22. Temporal discipline
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestTemporalDiscipline(unittest.TestCase):
 
     @classmethod
@@ -630,7 +643,7 @@ class TestDownstreamBoundary(unittest.TestCase):
                           "confidence_floor"):
             self.assertNotIn(forbidden, source, forbidden)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_no_model_was_activated_in_the_snapshot(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -645,7 +658,7 @@ class TestDownstreamBoundary(unittest.TestCase):
         self.assertEqual(active, 0)
         self.assertEqual(orders, 0)
 
-    @unittest.skipUnless(os.path.exists(V1_DB), "production snapshot absent")
+    @unittest.skipUnless(_protected_present(V1_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_production_snapshot_was_not_touched_by_research(self):
         conn = sqlite3.connect(f"file:{V1_DB}?mode=ro", uri=True)
         try:
@@ -723,7 +736,7 @@ class TestNegativeKnowledgePersisted(unittest.TestCase):
             self.assertEqual(horizon["preregistration_hash"],
                              handoff()["preregistration_hash"])
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_rejected_candidates_are_queryable_for_future_phases(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:

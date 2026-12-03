@@ -45,12 +45,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.marketdata.intraday import (
     MINUTE, RESEARCH_INTERVAL, contiguous_runs, instruments_with_bars,
     load_research_bars, session_governed,
 )
 
-DEFAULT_DB = os.path.join(ROOT, "data", "marketlens.db")
 
 #: Horizons reported. Each needs its own lookback AND its own forward
 #: window, so the usable count falls as the horizon grows.
@@ -245,11 +245,13 @@ def report(conn: sqlite3.Connection, instruments: Optional[Sequence[str]],
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--instrument", action="append", dest="instruments")
     parser.add_argument("--top", type=int, default=10)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     data = report(open_copy(args.db), args.instruments, args.top)
     if args.json:

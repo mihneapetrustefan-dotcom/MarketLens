@@ -29,6 +29,19 @@ from src.domain.corpus_recovery_models import (
 )
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 SOURCE_DB = os.path.join(ROOT, "data", "marketlens.db")
 V2_DB = os.path.join(ROOT, "data", "marketlens_corpus_v2.db")
 UTC = timezone.utc
@@ -50,7 +63,7 @@ def a_run(**kw) -> RecoveryRun:
 # 1. Earliest timestamps are measured from real records
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(SOURCE_DB), "source corpus absent")
+@unittest.skipUnless(_protected_present(SOURCE_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestMeasuredNotAssumed(unittest.TestCase):
 
     @classmethod
@@ -144,7 +157,7 @@ class TestFunnelReconciliation(unittest.TestCase):
             material_drop_pct=99.0)
         self.assertIsNotNone(wiped.first_material_break)
 
-    @unittest.skipUnless(os.path.exists(SOURCE_DB), "source corpus absent")
+    @unittest.skipUnless(_protected_present(SOURCE_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_real_funnel_reconciles_and_breaks_at_entity_resolution(self):
         conn = sqlite3.connect(f"file:{SOURCE_DB}?mode=ro", uri=True)
         try:
@@ -155,7 +168,7 @@ class TestFunnelReconciliation(unittest.TestCase):
         self.assertIs(measured.first_material_break.stage,
                       PipelineStage.ENTITY_RESOLVED)
 
-    @unittest.skipUnless(os.path.exists(SOURCE_DB), "source corpus absent")
+    @unittest.skipUnless(_protected_present(SOURCE_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_loss_accounting_adds_up_to_the_article_count(self):
         conn = sqlite3.connect(f"file:{SOURCE_DB}?mode=ro", uri=True)
         try:
@@ -217,7 +230,7 @@ class TestInformationTimeIsNotProcessingTime(unittest.TestCase):
 # 4-7. Replay, and failures that stay explicit
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(SOURCE_DB), "source corpus absent")
+@unittest.skipUnless(_protected_present(SOURCE_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestOldSourceCanBeReplayed(unittest.TestCase):
 
     @classmethod
@@ -300,7 +313,7 @@ class TestOldSourceCanBeReplayed(unittest.TestCase):
 # 8-9. Duplicate safety and idempotency
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(V2_DB), "recovered corpus absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestRecoveredCorpusIntegrity(unittest.TestCase):
 
     @classmethod
@@ -589,7 +602,7 @@ class TestCrossVersionLineage(unittest.TestCase):
         finally:
             conn.close()
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "recovered corpus absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_real_recovery_recorded_cross_version_lineage(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -607,7 +620,7 @@ class TestCrossVersionLineage(unittest.TestCase):
 # 18-20. As-of preservation, no future leakage
 # ======================================================================
 
-@unittest.skipUnless(os.path.exists(V2_DB), "recovered corpus absent")
+@unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
 class TestAsOfIntegrity(unittest.TestCase):
 
     @classmethod

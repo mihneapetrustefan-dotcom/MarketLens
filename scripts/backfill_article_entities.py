@@ -46,15 +46,16 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.news_schema import initialize_news_schema
 from src.entities.index_builder import build_index_from_registries
+from src.entities.link_provenance import record_links, registry_digest
 from src.entities.resolver import EntityResolver
 from src.domain.entity_models import EntityType
 
 from company_registry import COMPANY_REGISTRY
 from sector_registry import COMPANY_SECTOR_MAP
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 # Measured at 219 bytes/row over the full 48,457-row backfill (row +
 # primary-key index + page overhead), rounded up to 230 for margin.
@@ -148,7 +149,7 @@ def resolve_articles(conn: sqlite3.Connection,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--limit", type=int, default=None,
                         help="Max articles to process, newest first.")
     parser.add_argument("--since", default=None,
@@ -173,7 +174,7 @@ def main() -> int:
     resolver = EntityResolver(index)
     print(f"Index alias   : {len(COMPANY_REGISTRY)} companii")
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_news_schema(conn)
     conn.commit()
 
@@ -211,7 +212,13 @@ def main() -> int:
         "INSERT OR IGNORE INTO article_entities (article_id, entity_type, entity_id) VALUES (?, ?, ?)",
         rows,
     )
+    # M03 (WP-3, QB-037): first-seen provenance of every link produced by this
+    # run -- when, by which resolver, from which registry. INSERT OR IGNORE,
+    # so a link keeps the time it was FIRST produced (additive table).
+    provenance = record_links(conn, rows, registry_version=registry_digest(COMPANY_REGISTRY),
+                              method="backfill_article_entities")
     conn.commit()
+    print(f"Provenienta legaturilor (M03, prima aparitie): {provenance:,} randuri noi")
     written = conn.execute("SELECT COUNT(*) FROM article_entities").fetchone()[0] - existing
     conn.close()
 

@@ -24,6 +24,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
 
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
+
 F7_MODULES = (
     os.path.join("src", "domain", "corpus_recovery_models.py"),
     os.path.join("src", "adaptive", "corpus_funnel.py"),
@@ -260,9 +273,19 @@ class TestOldArtifactsNotMutated(unittest.TestCase):
     """The protected artifact is never opened for writing."""
 
     def test_the_recovery_refuses_to_target_its_own_source(self):
+        # M02 (QB-216): a synthetic path in a temporary directory. The real
+        # source database is never handed to code that could open it writable.
+        import tempfile
         from scripts.recover_historical_corpus import RecoveryError, prepare_target
-        with self.assertRaises(RecoveryError):
-            prepare_target(SOURCE_DB, SOURCE_DB)
+        with tempfile.TemporaryDirectory() as folder:
+            same = os.path.join(folder, "source_copy.db")
+            sqlite3.connect(same).close()
+            with open(same, "rb") as handle:
+                before = handle.read()
+            with self.assertRaises(RecoveryError):
+                prepare_target(same, same)
+            with open(same, "rb") as handle:
+                self.assertEqual(handle.read(), before)
 
     def test_the_audit_script_opens_the_database_read_only(self):
         source = without_prose(os.path.join("scripts",
@@ -385,7 +408,7 @@ class TestNoCostAndNoNetwork(unittest.TestCase):
 
     def test_the_plan_reports_zero_external_cost(self):
         from scripts.recover_historical_corpus import build_plan
-        if not os.path.exists(SOURCE_DB):
+        if not _protected_present(SOURCE_DB):
             self.skipTest("source corpus absent")
         cost = build_plan(SOURCE_DB)["external_cost"]
         self.assertEqual(cost["paid_api_calls"], 0)

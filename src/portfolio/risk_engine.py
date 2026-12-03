@@ -220,6 +220,7 @@ class RiskEngine:
                 decision.skipped_scopes[scope_label] = (
                     f"{constraint.constraint_id} could not be evaluated: "
                     f"no measurement available")
+                decision.hard_skipped_scopes.append(scope_label)
             else:
                 decision.skipped_scopes[scope_label] = (
                     f"{constraint.constraint_id} not evaluated (soft, unmeasurable)")
@@ -236,8 +237,17 @@ class RiskEngine:
         return False
 
     def _hard_scope_skipped(self, decision: RiskDecision) -> bool:
-        return any("could not be evaluated" in reason
-                   for reason in decision.skipped_scopes.values())
+        # M02 (QB-144): the structured flag first; the old text match is kept
+        # so the rule is at least as strict as before.
+        return bool(decision.hard_skipped_scopes) or any(
+            "could not be evaluated" in reason for reason in decision.skipped_scopes.values())
+
+    @staticmethod
+    def _skip(decision: RiskDecision, constraint, scope_label: str, reason: str) -> None:
+        """A measured-risk scope that could not be evaluated; HARD ones are flagged."""
+        decision.skipped_scopes[scope_label] = reason
+        if constraint.severity == ConstraintSeverity.HARD:
+            decision.hard_skipped_scopes.append(scope_label)
 
     # ---------------- the waterfall ----------------
 
@@ -288,7 +298,7 @@ class RiskEngine:
         self._check_portfolio_limits(decision, inputs, projection)
 
         # --- stages 7-10: measured risk ---
-        self._check_measured_risk(decision, inputs, accepted)
+        self._check_measured_risk(decision, inputs, accepted, projection)
 
         return self._resolve(decision, proposal, accepted, reduced)
 
@@ -568,7 +578,8 @@ class RiskEngine:
     # ---------------- stages 7-10 ----------------
 
     def _check_measured_risk(self, decision: RiskDecision, inputs: EvaluationInputs,
-                             changes: Sequence[AllocationChange]) -> None:
+                             changes: Sequence[AllocationChange],
+                             projection: Optional["_Projection"] = None) -> None:
         constraint_set = inputs.constraint_set
         metrics = inputs.metrics
 
@@ -583,8 +594,26 @@ class RiskEngine:
                             applies_to=change.instrument_id,
                             label=f"liquidity[{change.instrument_id}]")
 
+        # --- concentration, on the PROJECTED book (M02, QB-143) ---
+        # The current book alone let a flat portfolio proposing five 20%
+        # positions pass any HHI cap. The stricter of the current and the
+        # projected HHI (sum of squared |weight|, the analytics definition)
+        # is checked.
+        hhi_constraint = constraint_set.first(ConstraintScope.CONCENTRATION_HHI)
+        if hhi_constraint is not None:
+            current_hhi = metrics.concentration.hhi if metrics is not None else None
+            projected_hhi = (sum(w * w for w in projection.weights.values())
+                             if projection is not None else None)   # an empty book is 0
+            measured = [v for v in (current_hhi, projected_hhi) if v is not None]
+            self._check(decision, hhi_constraint, max(measured) if measured else None,
+                        current=current_hhi)
+
         if metrics is None:
             decision.skipped_scopes["measured_risk"] = "no risk metrics were supplied"
+            for scope in (ConstraintScope.PORTFOLIO_VOLATILITY, ConstraintScope.DRAWDOWN):
+                constraint = constraint_set.first(scope)
+                if constraint is not None and constraint.severity == ConstraintSeverity.HARD:
+                    decision.hard_skipped_scopes.append(scope.value)   # QB-144
             return
 
         # --- volatility ---
@@ -593,22 +622,17 @@ class RiskEngine:
             observed = (None if metrics.volatility.insufficient_data
                         else metrics.volatility.value)
             if observed is None:
-                decision.skipped_scopes["portfolio_volatility"] = (
-                    metrics.volatility.note or "volatility not measurable")
+                self._skip(decision, volatility_constraint, "portfolio_volatility",
+                           metrics.volatility.note or "volatility not measurable")
             else:
                 self._check(decision, volatility_constraint, observed)
-
-        # --- concentration ---
-        hhi_constraint = constraint_set.first(ConstraintScope.CONCENTRATION_HHI)
-        if hhi_constraint is not None:
-            self._check(decision, hhi_constraint, metrics.concentration.hhi)
 
         # --- drawdown ---
         drawdown_constraint = constraint_set.first(ConstraintScope.DRAWDOWN)
         if drawdown_constraint is not None:
             if metrics.drawdown.insufficient_data or metrics.drawdown.max_drawdown is None:
-                decision.skipped_scopes["drawdown"] = (
-                    "no stored equity history for this portfolio yet")
+                self._skip(decision, drawdown_constraint, "drawdown",
+                           "no stored equity history for this portfolio yet")
             else:
                 # Stored as a negative fraction; limits are stated as
                 # positive magnitudes.

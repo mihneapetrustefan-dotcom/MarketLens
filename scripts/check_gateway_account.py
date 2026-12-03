@@ -5,10 +5,11 @@ Which IBKR account is the gateway logged into, and is its data real-time?
 
 WHY. Capture polls whatever account the Client Portal Gateway happens to
 hold, and does not record which one. On 2026-09-24 that turned out to be
-DUT101249 -- a standalone paper account predating the live one -- while
-the funded account's paper is DUT168120, so no shared subscription could
-ever have reached it. A login that "succeeds" tells you nothing about
-WHICH account succeeded: ask the gateway.
+a standalone paper account predating the live one, not the funded
+account's paper account, so no shared subscription could ever have
+reached it. A login that "succeeds" tells you nothing about WHICH account
+succeeded: ask the gateway. (M02, QB-163: account identifiers are not
+written in this file and are printed masked.)
 
 READ-ONLY. Goes through the same capture-only transport the runner uses,
 so no venue write is reachable. Costs a handful of requests, which is
@@ -34,6 +35,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from src.capture.stack import build_capture_gateway          # noqa: E402
+from src.execution.adapters.ibkr.paper_verification import mask_account  # noqa: E402
 
 #: SPY, AAPL, VZ: one ARCA, one NASDAQ, one NYSE listing.
 DEFAULT_CONIDS = "756733,265598,4901"
@@ -82,7 +84,7 @@ def main(argv=None) -> int:
         return 1
     for account in accounts:
         kind = "PAPER" if str(account).upper().startswith("DU") else "LIVE"
-        print("account: %s  (%s)" % (account, kind))
+        print("account: %s  (%s)" % (mask_account(account), kind))   # M02 (QB-163): masked
 
     conids = [c.strip() for c in args.conids.split(",") if c.strip()]
     payloads = []

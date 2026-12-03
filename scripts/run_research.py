@@ -39,6 +39,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.autoresearch import (  # noqa: E402
     api, audit, candidates as candidate_registry, cycle as cycle_layer,
     governance, observations as observation_layer, prioritization,
@@ -46,7 +47,6 @@ from src.autoresearch import (  # noqa: E402
 )
 from src.domain.autoresearch_models import ResearchBudget  # noqa: E402
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 WIDTH = 74
 
 
@@ -292,7 +292,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--apply", action="store_true",
                         help="persist; without it nothing is written")
 
@@ -322,7 +322,7 @@ def main() -> int:
         print("EROARE: baza nu exista: %s" % args.db)
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     budget = ResearchBudget(
         max_experiments_per_cycle=args.max_experiments,
         max_variants_per_experiment=args.max_variants,

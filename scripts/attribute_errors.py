@@ -45,6 +45,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.attribution import analytics, api
 from src.attribution.pipeline import (
     compare_versions, queue_for_review, run, save,
@@ -53,7 +54,6 @@ from src.data_access.attribution_schema import initialize_attribution_schema
 from src.domain.attribution_models import ATTRIBUTION_METHOD_VERSION
 from src.domain.outcome_models import OUTCOME_METHOD_VERSION
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -62,7 +62,7 @@ def line(title: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--method-version", default=ATTRIBUTION_METHOD_VERSION,
                         help="Bump to record a rule change as NEW rows beside "
                              "the old ones rather than over them.")
@@ -86,7 +86,7 @@ def main() -> int:
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_attribution_schema(conn)
 
     # ---- export ------------------------------------------------------

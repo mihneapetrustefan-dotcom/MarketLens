@@ -48,6 +48,7 @@ stray headline can never break out of its <script> block.
 """
 
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -61,6 +62,27 @@ if _SRC_DIR not in sys.path:
 from company_registry import COMPANY_REGISTRY
 from sector_registry import COMPANY_SECTOR_MAP, SECTOR_KEYWORDS
 from event_lexicon import EVENT_LEXICON
+
+
+def _finite_or_none(value: Any) -> Any:
+    """
+    M04 (QB-248, TD-23): the dashboard data as STRICT JSON. A NaN or an
+    infinity is not a number a browser can parse (`JSON.parse` rejects the
+    whole blob), so a non-finite float is published as null -- "no value",
+    which every view already renders as missing -- never as NaN/Infinity.
+    """
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite_or_none(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_or_none(item) for item in value]
+    return value
+
+
+def strict_json(data: Any) -> str:
+    """The serialisation the dashboard embeds (strict: `allow_nan=False`)."""
+    return json.dumps(_finite_or_none(data), ensure_ascii=False, default=str, allow_nan=False)
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -417,34 +439,50 @@ class DashboardGenerator:
             return {"available": False}
         v = (version,)
 
-        by_status = _rows(conn, """
+        # M04 (QB-121): ONE outcome method version too. Attribution rows
+        # record the outcome version they diagnosed; a page that pooled
+        # outcome versions would add two measurement methodologies together.
+        # Newest wins (same ordering rule as the method version), the page says
+        # which, and the subject kinds are reported separately as well.
+        has_outcome = "outcome_method_version" in {
+            row[1] for row in conn.execute("PRAGMA table_info(error_attributions)")}
+        outcome_version = _scalar(conn, """
+            SELECT COALESCE(outcome_method_version, '') FROM error_attributions
+            WHERE method_version = ?
+            ORDER BY attributed_at DESC, outcome_method_version DESC LIMIT 1
+        """, v, default="") if has_outcome else ""
+        oc = " AND COALESCE(outcome_method_version, '')=?" if has_outcome else ""
+        oca = " AND COALESCE(a.outcome_method_version, '')=?" if has_outcome else ""
+        va = v + ((outcome_version or "",) if has_outcome else ())
+
+        by_status = _rows(conn, f"""
             SELECT status, COUNT(*) FROM error_attributions
-            WHERE method_version=? AND role='primary' AND observability='observed'
+            WHERE method_version=?{oc} AND role='primary' AND observability='observed'
             GROUP BY 1
-        """, v)
+        """, va)
         total = sum(row[1] for row in by_status) or 0
         assessable = total - dict(by_status).get("insufficient_evidence", 0)
 
-        primary = _rows(conn, """
+        primary = _rows(conn, f"""
             SELECT error_type, COUNT(*) FROM error_attributions
-            WHERE method_version=? AND role='primary' AND observability='observed'
+            WHERE method_version=?{oc} AND role='primary' AND observability='observed'
             GROUP BY 1 ORDER BY 2 DESC
-        """, v)
-        contributing = _rows(conn, """
+        """, va)
+        contributing = _rows(conn, f"""
             SELECT error_type, COUNT(*) FROM error_attributions
-            WHERE method_version=? AND role='contributing' AND observability='observed'
+            WHERE method_version=?{oc} AND role='contributing' AND observability='observed'
             GROUP BY 1 ORDER BY 2 DESC
-        """, v)
+        """, va)
 
-        cohort = lambda kind: _rows(conn, """
+        cohort = lambda kind: _rows(conn, f"""
             SELECT a.trained_model_id, a.error_type, COUNT(*)
-            FROM error_attributions a WHERE a.role='primary'
+            FROM error_attributions a WHERE a.method_version=?{oca} AND a.role='primary'
               AND a.observability='observed' AND a.status != 'insufficient_evidence'
             GROUP BY 1,2 ORDER BY 3 DESC LIMIT 40
-        """) if kind == "model" else []
+        """, va) if kind == "model" else []
 
         # Per model: assessed count and the leading failure mode (49, 50).
-        models = _rows(conn, """
+        models = _rows(conn, f"""
             SELECT trained_model_id,
                    SUM(CASE WHEN status != 'insufficient_evidence' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN error_type NOT IN ('no_error','expected_loss','unknown')
@@ -455,31 +493,31 @@ class DashboardGenerator:
                    SUM(CASE WHEN error_type='timing_error' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN error_type='expected_loss' THEN 1 ELSE 0 END)
             FROM error_attributions
-            WHERE method_version=? AND role='primary' AND observability='observed'
+            WHERE method_version=?{oc} AND role='primary' AND observability='observed'
               AND trained_model_id IS NOT NULL
             GROUP BY 1 ORDER BY 2 DESC LIMIT 10
-        """, v)
+        """, va)
 
-        by_horizon = _rows(conn, """
+        by_horizon = _rows(conn, f"""
             SELECT horizon,
                    SUM(CASE WHEN status != 'insufficient_evidence' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN error_type NOT IN ('no_error','expected_loss','unknown')
                             AND status != 'insufficient_evidence' THEN 1 ELSE 0 END)
             FROM error_attributions
-            WHERE method_version=? AND role='primary' AND observability='observed'
+            WHERE method_version=?{oc} AND role='primary' AND observability='observed'
             GROUP BY 1
-        """, v)
+        """, va)
 
-        by_signal_status = _rows(conn, """
+        by_signal_status = _rows(conn, f"""
             SELECT signal_status, error_type, COUNT(*)
             FROM error_attributions
-            WHERE method_version=? AND role='primary' AND observability='observed'
+            WHERE method_version=?{oc} AND role='primary' AND observability='observed'
               AND subject_kind='signal' AND signal_status IS NOT NULL
             GROUP BY 1,2 ORDER BY 3 DESC LIMIT 30
-        """, v)
+        """, va)
 
         # Individual cases, with their evidence (52).
-        recent = _rows(conn, """
+        recent = _rows(conn, f"""
             SELECT a.subject_kind, a.subject_id, a.horizon, a.error_type,
                    a.confidence, a.severity, a.status, a.summary,
                    a.expected_direction, a.expected_return, a.realized_return,
@@ -488,12 +526,12 @@ class DashboardGenerator:
                      WHERE e.subject_kind=a.subject_kind AND e.subject_id=a.subject_id
                        AND e.horizon=a.horizon AND e.error_type=a.error_type)
             FROM error_attributions a
-            WHERE a.method_version=? AND a.role='primary'
+            WHERE a.method_version=?{oca} AND a.role='primary'
               AND a.observability='observed' AND a.error_type NOT IN ('unknown')
             ORDER BY CASE a.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
                      WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
                      a.subject_id LIMIT 40
-        """, v)
+        """, va)
 
         evidence = _rows(conn, """
             SELECT kind, COUNT(*) FROM attribution_evidence
@@ -507,6 +545,12 @@ class DashboardGenerator:
             WHERE method_version=? AND state='open'
             ORDER BY queued_at DESC LIMIT 25
         """, v) if _table_exists(conn, "attribution_review_queue") else []
+
+        by_subject_kind = _rows(conn, f"""
+            SELECT subject_kind, COUNT(*) FROM error_attributions
+            WHERE method_version=?{oc} AND role='primary' AND observability='observed'
+            GROUP BY 1 ORDER BY 1
+        """, va)
 
         return {
             "available": True,
@@ -526,6 +570,8 @@ class DashboardGenerator:
                 conn, "SELECT COUNT(*) FROM attribution_evidence "
                       "WHERE method_version=?", v, default=0),
             "method_version": version,
+            "outcome_method_version": outcome_version,
+            "by_subject_kind": by_subject_kind,
         }
 
     def _collect_memory(self, conn: sqlite3.Connection) -> Dict[str, Any]:
@@ -2647,7 +2693,8 @@ class DashboardGenerator:
             "portfolio_result": portfolio_result if (portfolio_result and portfolio_result.get("trades_simulated")) else None,
         }
 
-        json_blob = json.dumps(data, ensure_ascii=False, default=str).replace("</", "<\\/")
+        # M04 (QB-248): strict JSON (no NaN/Infinity), see strict_json().
+        json_blob = strict_json(data).replace("</", "<\\/")
         return _HTML_TEMPLATE.replace("__DATA_JSON__", json_blob)
 
     def save_report(self, html: str, path: str) -> None:

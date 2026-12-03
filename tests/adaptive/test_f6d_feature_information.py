@@ -37,6 +37,19 @@ from src.adaptive.sample_adequacy import MIN_EFFECTIVE_SAMPLE, MIN_VALID_FOLDS
 from src.modeling import feature_information as fi
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
+
+from src.safety.protected_paths import (  # noqa: E402
+    PROTECTED_TESTS_SKIP_REASON, protected_tests_allowed)
+
+
+def _protected_present(path):
+    """
+    M02 (QB-216): a protected file is used only with the owner's explicit
+    opt-in (MARKETLENS_ALLOW_PROTECTED_TESTS=1, hermetic flag unset), never
+    merely because it exists on this machine.
+    """
+    return protected_tests_allowed() and os.path.exists(path)
+
 V1_DB = os.path.join(ROOT, "data", "marketlens.db")
 V2_DB = os.path.join(ROOT, "data", "marketlens_corpus_v2.db")
 PREREG = os.path.join(ROOT, "docs", "PHASE_25_9I_F6D_PREREGISTRATION.md")
@@ -333,7 +346,7 @@ class TestScenarioLeakage(unittest.TestCase):
         self.assertEqual(verdict,
                          fi.FeatureVerdict.TEMPORAL_INTEGRITY_FAILED.value)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_no_feature_in_the_snapshot_is_dated_after_its_cutoff(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -491,7 +504,7 @@ class TestFrozenPlan(unittest.TestCase):
         self.assertNotIn("d10", f6d.HORIZONS)
         self.assertNotIn("d20", f6d.HORIZONS)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_preflight_verifies_both_predecessors(self):
         context = f6d.preflight(V2_DB)
         for phase, rows in (("25.9I-F.6B", 16), ("25.9I-F.6C", 12)):
@@ -501,13 +514,13 @@ class TestFrozenPlan(unittest.TestCase):
             self.assertEqual(record["candidate_rows"], rows, phase)
             self.assertEqual(record["qualified_rows"], 0, phase)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_holdout_is_inherited_and_unchanged(self):
         context = f6d.preflight(V2_DB)
         self.assertEqual(context["holdout_boundary"], FROZEN_HOLDOUT)
         self.assertIn("inherited", context["holdout_origin"])
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_family_is_exactly_the_declared_size(self):
         context = f6d.preflight(V2_DB)
         self.assertEqual(context["hypothesis_family_size"],
@@ -515,7 +528,7 @@ class TestFrozenPlan(unittest.TestCase):
         self.assertEqual(len(context["numeric_features"]) * len(FROZEN_HORIZONS),
                          FROZEN_FAMILY_SIZE)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_a_completed_execution_refuses_a_second_run(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -529,7 +542,7 @@ class TestFrozenPlan(unittest.TestCase):
         with self.assertRaises(f6d.FrozenPlanViolation):
             f6d.run(V2_DB, verbose=False)
 
-    @unittest.skipUnless(os.path.exists(V2_DB), "snapshot absent")
+    @unittest.skipUnless(_protected_present(V2_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_invalidated_run_is_kept_on_the_record(self):
         conn = sqlite3.connect(f"file:{V2_DB}?mode=ro", uri=True)
         try:
@@ -648,7 +661,7 @@ class TestProtectedAndBoundary(unittest.TestCase):
                                      "dataclasses", "enum", "typing",
                                      "__future__"}, imported)
 
-    @unittest.skipUnless(os.path.exists(V1_DB), "production snapshot absent")
+    @unittest.skipUnless(_protected_present(V1_DB), PROTECTED_TESTS_SKIP_REASON)
     def test_the_production_snapshot_is_untouched(self):
         conn = sqlite3.connect(f"file:{V1_DB}?mode=ro", uri=True)
         try:

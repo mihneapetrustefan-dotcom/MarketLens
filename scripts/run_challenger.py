@@ -42,12 +42,12 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "src"))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.challengers import api, evaluation, registry, workflow  # noqa: E402
 from src.domain.challenger_models import (  # noqa: E402
     ChallengerLimits, ReviewOutcome,
 )
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 WIDTH = 74
 
 
@@ -323,7 +323,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--force", action="store_true",
                         help="create from a candidate that does not qualify")
@@ -353,7 +353,7 @@ def main() -> int:
         print("EROARE: baza nu exista: %s" % args.db)
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     limits = ChallengerLimits(max_runs_per_challenger=args.max_runs,
                               max_concurrent_jobs=args.max_concurrent)
     try:

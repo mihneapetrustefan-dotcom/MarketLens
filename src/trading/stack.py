@@ -50,6 +50,13 @@ from src.execution.adapters.ibkr.transport import ClientPortalTransport
 from src.execution.instruments import InstrumentRegistry
 from src.execution.orchestrator import BrokerRegistry, ExecutionOrchestrator
 from src.execution.safety import ExecutionSafety
+from src.execution.loss_limit import LossLimit, durable_gate, exposure_guard
+from src.execution.order_guards import durable_gate_guard, mock_execution_history
+from src.execution.safety_factory import build_execution_safety
+
+
+class MockHistoryRefused(RuntimeError):
+    """M02 (QB-168): a real stack refuses a database carrying mock execution rows."""
 from src.execution.service import Caller, ExecutionService
 
 #: The only broker id this project has. Named once so a typo is an
@@ -115,7 +122,11 @@ def build_stack(conn: sqlite3.Connection, *,
         overrides["account_id"] = account_id or MOCK_ACCOUNT
     if account_id:
         overrides["account_id"] = account_id
-    if allow_paper_orders:
+    # M02 (QB-160): for a real gateway the operator flag no longer opens the
+    # environment gate; IBKR_PAPER_ORDERING_ENABLED is a ceiling and both are
+    # required. The mock reaches no venue, so there the flag alone opens
+    # ordering on the double.
+    if allow_paper_orders and mock:
         overrides["ordering_enabled"] = True
 
     config = IBKRConfig.from_environment(**overrides)
@@ -147,6 +158,14 @@ def build_stack(conn: sqlite3.Connection, *,
 
     connected = False
     detail = ""
+    # M02 (QB-168): a real gateway never adopts mock execution history.
+    refused_history = None if mock else mock_execution_history(conn)
+    if refused_history:
+        # M02 (QB-168, review finding 2): a HARD refusal, before anything is
+        # restored, polled, resolved or saved -- mock orders must never be
+        # adopted, resolved FAILED or have their broker marker overwritten.
+        raise MockHistoryRefused(f"the database carries mock execution history "
+                                 f"({refused_history}); a real gateway refuses it")
     try:
         state = gateway.connect()
         # `can_submit` rather than "is it roughly up": DEGRADED means
@@ -178,10 +197,27 @@ def build_stack(conn: sqlite3.Connection, *,
                        environment=ExecutionEnvironment.PAPER,
                        created_at=now)] if resolved_account else [])
 
-    safety = ExecutionSafety(actor=actor)
+    # M02 (QB-155, QB-140, G11): the durable gate set -- mode PAPER, durable
+    # kill switch, loss limit -- re-read on every check and again right
+    # before each submission.
+    loss_limit = LossLimit(conn, resolved_account or "(none)")
+    safety = build_execution_safety(conn, actor=actor, extra_gate=durable_gate(loss_limit))
     orchestrator = ExecutionOrchestrator(registry, instruments, safety,
                                          actor=actor)
     repository = ExecutionRepository(conn)
+
+    def broker_equity(at: datetime) -> Optional[float]:
+        return gateway.get_account(resolved_account, at).equity if resolved_account else None
+
+    def broker_position(instrument_id: str) -> float:
+        return sum(p.quantity for p in gateway.get_positions(resolved_account,
+                                                              datetime.now(timezone.utc))
+                   if p.instrument_id == instrument_id)
+
+    orchestrator.pre_submit_guards.extend([
+        durable_gate_guard(safety),
+        exposure_guard(loss_limit, broker_equity, broker_position, apply=persist),
+    ])
 
     recovery = repository.restore(orchestrator, broker_id=BROKER_ID)
     known = [o for o in orchestrator.orders.values()

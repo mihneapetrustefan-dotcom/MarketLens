@@ -53,6 +53,7 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.signal_outcome_schema import initialize_signal_outcome_schema
 from src.data_access.signal_repository import SignalRepository
 from src.data_access.signal_schema import initialize_signal_schema
@@ -62,7 +63,6 @@ from src.signals.evaluation import (
     score_signal,
 )
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 DEFAULT_PAGE = os.path.join(REPO_ROOT, "docs", "signals.html")
 
 #: Horizons to score, mapped to the Phase 7 label that resolves them.
@@ -292,7 +292,7 @@ este de fapt sistemul. Evaluarile marcate <span class="badge warn">esantion mic<
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--page", default=DEFAULT_PAGE)
     parser.add_argument("--apply", action="store_true",
                         help="Write outcomes, evaluations and the page.")
@@ -302,7 +302,7 @@ def main() -> int:
         print(f"EROARE: baza nu exista: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_signal_schema(conn)
     initialize_signal_outcome_schema(conn)
     repository = SignalRepository(conn)

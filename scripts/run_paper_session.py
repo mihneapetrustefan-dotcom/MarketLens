@@ -57,6 +57,7 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db  # noqa: E402  (M02)
 from src.backtest.calendar import MarketCalendar
 from src.data_access.paper_repository import PaperRepository
 from src.data_access.paper_schema import initialize_paper_schema
@@ -69,7 +70,6 @@ from src.paper.clock import FixedClock, ReplayClock, SystemClock
 from src.paper.comparison import compare, detect_drift, paper_metrics_from
 from src.paper.session import PaperTradingSession
 
-DEFAULT_DB = os.path.join(REPO_ROOT, "data", "marketlens.db")
 
 
 def fmt(value, digits=2, suffix=""):
@@ -218,7 +218,7 @@ def print_status(session_runner, repository) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--account", default="paper-1")
     parser.add_argument("--session", default=None,
                         help="session id; defaults to one derived from the account")
@@ -260,7 +260,9 @@ def main() -> int:
         print(f"ERROR: database does not exist: {args.db}")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    # M02 (QB-194, J1-16): a dry run works on an in-memory copy of the file
+    # opened read-only; only --apply-equivalent runs write the database.
+    conn = resolve_db(args.db, apply=not args.dry_run, allow_protected=allow_from_args(args), scratch=True)
     initialize_portfolio_schema(conn)
     initialize_paper_schema(conn)
     repository = PaperRepository(conn)
@@ -361,6 +363,13 @@ def main() -> int:
     if args.stop:
         runner.stop(at=now, reason="requested from the command line")
         print("\nSession stopped.")
+    if (args.pause or args.resume_session or args.emergency_stop or args.stop) \
+            and not args.dry_run:
+        # M02 (QB-147): a control is durable at once -- the session AND the
+        # account status -- whether or not a tick follows, so the next
+        # process loads PAUSED / COMPLETED / EMERGENCY_STOP, not RUNNING.
+        repository.save_session(session, clock_kind=clock.kind)
+        repository.save_account(runner.account)
 
     # --- advance ---
     if not args.status and session.accepts_ticks:

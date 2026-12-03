@@ -33,6 +33,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, guard_path  # noqa: E402
 from src.adaptive import flags as adaptive_flags                   # noqa: E402
 from src.adaptive.billing import (                                 # noqa: E402
     MarketDataBillingGovernor, ibkr_snapshot_policy,
@@ -44,7 +45,6 @@ from src.adaptive.exchange_map import ExchangeMap                  # noqa: E402
 from src.adaptive.request_ledger import RequestLedger              # noqa: E402
 from src.domain.market_data_billing_models import BillingPeriod    # noqa: E402
 
-DEFAULT_DB = os.path.join(ROOT, "data", "capture", "intraday_capture.db")
 CAPTURE_UNIVERSE = os.path.join(ROOT, "config", "capture_universe_v1.json")
 PARENT_UNIVERSE = os.path.join(ROOT, "config", "parent_universe_v1.json")
 
@@ -200,7 +200,7 @@ def main() -> int:
     parser.add_argument("--scenarios", action="store_true",
                         help="worked COLD/WARM/HOT examples on the real "
                              "universe; still makes no request")
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--universe", choices=("capture", "parent"),
                         default="capture")
     parser.add_argument("--exposure-minutes", type=float, default=30.0,
@@ -213,6 +213,8 @@ def main() -> int:
                              "UNKNOWN rather than guessed")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    guard_path(args.db, allow_protected=allow_from_args(args),
+               purpose="open the database")   # M02 (QB-194): no protected default
 
     if args.scenarios:
         result = scenarios(args.db, datetime.now(timezone.utc))

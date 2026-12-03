@@ -51,7 +51,9 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence
 
 from src.data_access.signal_repository import SignalRepository, compute_identity_hash
-from src.domain.signal_models import Signal, SignalCandidate, SignalStatus
+from src.domain.signal_models import (  # M04 (QB-105)
+    SIGNAL_IDENTITY_V2, Signal, SignalCandidate, SignalStatus, identity_hash_for, legacy_identity_hash,
+)
 from src.signals.strategy import GenerationContext, SignalStrategy
 from src.signals.validator import SignalValidator
 
@@ -71,6 +73,20 @@ class GenerationReport:
     signals_suppressed: int = 0
     duplicates_skipped: int = 0
     signals_superseded: int = 0
+    #: Signals stored already SUPERSEDED because a newer ACTIVE signal for
+    #: the same strategy and instrument existed when they arrived (they are
+    #: included in `signals_created`: the claim is recorded, never active).
+    stale_on_arrival: int = 0
+    #: Candidates whose signal id was already taken by a DIFFERENT recorded
+    #: claim. Not written (included in `duplicates_skipped`).
+    history_conflicts: int = 0
+    #: M04 (QB-105, signal-identity-v2): signals of a DIFFERENT configuration
+    #: (strategy or validation version) for a cutoff that already has an ACTIVE
+    #: signal from the same strategy and instrument. Recorded -- the claim is no
+    #: longer lost -- but never active, pointing at the live view (included in
+    #: `signals_created`), so a configuration change never puts two live views
+    #: of one instrument side by side.
+    configuration_variants: int = 0
     strategies_run: int = 0
     suppression_reasons: Dict[str, int] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
@@ -99,11 +115,8 @@ class SignalEngine:
         self.persist_suppressed = persist_suppressed
 
     def _identity_for(self, signal: Signal) -> str:
-        p = signal.provenance
-        return compute_identity_hash(
-            p.strategy_id or "", p.strategy_version or "",
-            p.configuration_version or "v1", signal.instrument_id,
-            p.source_information_cutoff)
+        # M04 (QB-105): the identity under the signal's own identity version.
+        return identity_hash_for(signal)
 
     def _find_superseded(self, signal: Signal) -> Optional[Signal]:
         """
@@ -127,6 +140,50 @@ class SignalEngine:
               SignalStatus.ACTIVE.value, cutoff.isoformat())).fetchall()
         return self.repository.get(rows[0][0]) if rows else None
 
+    def _find_newer_active(self, signal: Signal) -> Optional[str]:
+        """
+        The id of an ACTIVE signal from the same strategy for the same
+        instrument built from NEWER information, if one exists.
+
+        `_find_superseded` only looks backwards, so a signal arriving out
+        of chronological order -- contexts are not processed oldest first --
+        used to be stored ACTIVE next to the newer one: two live views of
+        one instrument, possibly in opposite directions, until one expired.
+        A signal that is already out of date when it arrives is recorded
+        (its claim is history) but is never active.
+        """
+        cutoff = signal.provenance.source_information_cutoff
+        if cutoff is None:
+            return None
+        row = self.repository.conn.execute("""
+            SELECT signal_id FROM signals
+            WHERE instrument_id = ? AND strategy_id = ? AND status = ?
+              AND source_information_cutoff IS NOT NULL
+              AND source_information_cutoff > ?
+            ORDER BY source_information_cutoff ASC LIMIT 1
+        """, (signal.instrument_id, signal.provenance.strategy_id,
+              SignalStatus.ACTIVE.value, cutoff.isoformat())).fetchone()
+        return row[0] if row else None
+
+    def _find_same_cutoff_active(self, signal: Signal) -> Optional[str]:
+        """
+        M04 (QB-105): the id of an ACTIVE signal from the same strategy for the
+        same instrument and the SAME information cutoff under another identity
+        (another configuration). Under signal-identity-v1 such a claim was
+        refused or dropped as a duplicate; under v2 it is a distinct claim.
+        """
+        cutoff = signal.provenance.source_information_cutoff
+        if cutoff is None:
+            return None
+        row = self.repository.conn.execute("""
+            SELECT signal_id FROM signals
+            WHERE instrument_id = ? AND strategy_id = ? AND status = ?
+              AND source_information_cutoff = ? AND signal_id != ?
+            ORDER BY created_at, signal_id LIMIT 1
+        """, (signal.instrument_id, signal.provenance.strategy_id, SignalStatus.ACTIVE.value,
+              cutoff.isoformat(), signal.signal_id)).fetchone()
+        return row[0] if row else None
+
     def process_candidate(self, candidate: SignalCandidate,
                           report: GenerationReport,
                           now: Optional[datetime] = None,
@@ -142,9 +199,23 @@ class SignalEngine:
         identity = self._identity_for(signal)
 
         existing = self.repository.find_by_identity(identity)
+        if existing is None and signal.provenance.identity_version == SIGNAL_IDENTITY_V2:
+            # The same claim recorded before M04 under signal-identity-v1 is a
+            # duplicate, not a new signal (no population change across versions).
+            existing = self.repository.find_by_identity(legacy_identity_hash(signal))
         if existing is not None:
             report.duplicates_skipped += 1
             return existing
+
+        if apply and self.repository.history_conflict(signal) is not None:
+            # The id is taken by a DIFFERENT recorded claim. Writing would
+            # erase that signal; it is kept and this one is not stored.
+            report.duplicates_skipped += 1
+            report.history_conflicts += 1
+            report.notes.append(
+                f"signal id {signal.signal_id} already records a different claim for "
+                f"{signal.instrument_id}; the stored signal was kept, the new one not written")
+            return self.repository.get(signal.signal_id)
 
         is_suppressed = signal.status == SignalStatus.SUPPRESSED
         if is_suppressed:
@@ -164,10 +235,46 @@ class SignalEngine:
         # suppressed signal represents the system declining to speak,
         # which must not silence a previous, valid view.
         superseded = None if is_suppressed else self._find_superseded(signal)
+        newer_active = None if is_suppressed else self._find_newer_active(signal)
+        same_cutoff = None
+        if not is_suppressed and newer_active is None:
+            same_cutoff = self._find_same_cutoff_active(signal)
+            if same_cutoff is not None:
+                superseded = None                  # the live view stays the live view
 
-        self.repository.save(signal)
+        # ONE TRANSACTION. The save and the supersession used to be two
+        # commits; a failure between them left two ACTIVE signals for one
+        # strategy and instrument, with nothing to say which was current.
+        conn = self.repository.conn
+        # M04 review (F9): a signal that is never live is SAVED with its final
+        # status, so its lifecycle log, its provenance and signals_as_of never
+        # show it active, not even for an instant (it used to be saved ACTIVE
+        # and superseded a moment later, at wall-clock time).
+        never_live = newer_active if newer_active is not None else same_cutoff
+        if never_live is not None:
+            signal.status = SignalStatus.SUPERSEDED
+            signal.superseded_by = never_live
+        try:
+            self.repository.save(signal, commit=False)
+            if never_live is not None:
+                pass        # out of date on arrival (or another configuration's view): never active
+            elif superseded is not None:
+                self.repository.supersede(superseded.signal_id, signal.signal_id, commit=False)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        if newer_active is not None:
+            report.stale_on_arrival += 1
+            return self.repository.get(signal.signal_id) or signal
+        if same_cutoff is not None:
+            report.configuration_variants += 1
+            report.notes.append(
+                f"signal {signal.signal_id} ({signal.provenance.configuration_version}/"
+                f"{signal.provenance.validation_config_version}) recorded beside the live signal "
+                f"{same_cutoff} for the same cutoff; not active")
+            return self.repository.get(signal.signal_id) or signal
         if superseded is not None:
-            self.repository.supersede(superseded.signal_id, signal.signal_id)
             report.signals_superseded += 1
 
         return signal

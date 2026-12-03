@@ -1,89 +1,42 @@
 name: MIGRATE - Move Database Out Of Git (run once)
 
-# Rulare MANUALA, o SINGURA data. Muta data/marketlens.db din git
-# tracking intr-un GitHub Release asset (limita 2 GB, gratuit), ca
-# repo-ul sa nu mai loveasca plafonul de 100 MB per fisier la fiecare
-# crestere a bazei.
+# RETIRED (TD-35 Stage 2 scope B, 2026-11-11).
 #
-# CE FACE:
-#   1. Creeaza (sau actualizeaza) un release cu tag-ul 'db-latest' si
-#      incarca baza curenta ca asset.
-#   2. Scoate data/marketlens.db din git tracking (git rm --cached) —
-#      fisierul RAMANE pe disc, doar nu mai e urmarit de git.
-#   3. Adauga data/marketlens.db in .gitignore, ca sa nu fie readaugat
-#      din greseala la un commit viitor.
+# This one-time migration already ran: it moved data/marketlens.db out of
+# git into the release asset `db-latest/marketlens.db` (commit "Migrate
+# database out of git tracking, into Release asset db-latest"). Its own
+# guard ("Check database is currently tracked") has made it a no-op ever
+# since.
 #
-# CE NU FACE (deliberat):
-#   Nu curata istoricul git existent. Commit-urile vechi inca contin
-#   versiuni anterioare ale bazei — asta ramane o decizie separata,
-#   explicita, de rescriere de istoric (ireversibila), nu ceva facut
-#   automat aici.
+# It was still an operational WRITER of the legacy mutable asset (its
+# upload used `--clobber`, delete-then-upload) and it had no concurrency
+# group. Under scope B no workflow may write that asset: the database is
+# published only as an immutable, content-addressed asset whose pointer
+# is moved by compare-and-swap on branch `db-publication-ledger`
+# (scripts/db_publication.py). The one-time initialization of that
+# ledger is `bootstrap_db_publication.yml`.
 #
-# DUPA aceasta rulare, toate celelalte workflow-uri care ating baza
-# trebuie sa aiba pasul de download/upload din release (deja adaugat
-# in aceasta sesiune) — altfel nu vor mai gasi data/marketlens.db.
+# Kept dispatchable so a run is visible and explains itself; it refuses.
 on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: 'Scrie exact "MIGRATE" ca sa confirmi (actiune unica, greu de anulat).'
-        required: true
+        description: 'Retired. This workflow no longer writes anything; see bootstrap_db_publication.yml.'
+        required: false
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   migrate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15   # M04 (QB-010)
     steps:
-      - name: Verify confirmation
+      - name: Refuse (retired by TD-35 scope B)
         run: |
-          if [ "${{ github.event.inputs.confirm }}" != "MIGRATE" ]; then
-            echo "Confirmare lipsa sau incorecta. Scrie exact MIGRATE in campul confirm."
-            exit 1
-          fi
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Check database is currently tracked
-        run: |
-          if ! git ls-files --error-unmatch data/marketlens.db > /dev/null 2>&1; then
-            echo "data/marketlens.db nu mai e urmarit de git — migrarea a rulat deja probabil."
-            exit 1
-          fi
-          echo "Marime curenta: $(du -h data/marketlens.db | cut -f1)"
-
-      - name: Create release and upload current database
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view db-latest --repo ${{ github.repository }} > /dev/null 2>&1; then
-            echo "Release db-latest exista deja — incarc peste asset-ul curent."
-            gh release upload db-latest data/marketlens.db --repo ${{ github.repository }} --clobber
-          else
-            gh release create db-latest data/marketlens.db \
-              --repo ${{ github.repository }} \
-              --title "MarketLens database (rolling asset)" \
-              --notes "Baza de date live, actualizata de fiecare workflow de date. Nu este un release de cod — doar un loc de stocare pentru fisierul SQLite, in afara istoricului git."
-          fi
-
-      - name: Remove database from git tracking
-        run: |
-          git config user.name "marketlens-bot"
-          git config user.email "actions@github.com"
-          git rm --cached data/marketlens.db
-          if ! grep -qxF 'data/marketlens.db' .gitignore 2>/dev/null; then
-            echo 'data/marketlens.db' >> .gitignore
-          fi
-          git add .gitignore
-          git commit -m "Migrate database out of git tracking, into Release asset db-latest"
-          git push
-
-      - name: Confirm final state
-        run: |
-          echo "Baza a fost incarcata in Release db-latest."
-          echo "data/marketlens.db nu mai e urmarit de git de acum inainte."
-          echo "Fisierul ramane pe disc local in acest job, dar nu va mai fi comis."
-          ls -la data/marketlens.db
+          echo "RETIRED: the database lives in content-addressed release assets"
+          echo "(marketlens-<sha256>.db) pointed to by branch db-publication-ledger."
+          echo "Nothing was uploaded. For the one-time ledger initialization use"
+          echo "bootstrap_db_publication.yml."
+          exit 1

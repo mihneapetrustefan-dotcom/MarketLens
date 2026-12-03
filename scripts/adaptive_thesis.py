@@ -213,6 +213,8 @@ def main(argv=None) -> int:
             print("--persist needs --db (use a scratch copy, not production)")
             return 2
         from src.adaptive.thesis_repository import AdaptiveThesisRepository
+        from src.safety.protected_paths import guard_path   # M02 (QB-194)
+        guard_path(args.db, purpose="open the database")
         conn = sqlite3.connect(args.db)
         try:
             repository = AdaptiveThesisRepository(conn)

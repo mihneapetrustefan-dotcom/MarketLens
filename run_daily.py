@@ -31,6 +31,7 @@ failure in any one of them degrades gracefully to a safe fallback
 instead of failing the entire run and producing no report at all.
 """
 
+import argparse
 import os
 import sqlite3
 import sys
@@ -49,6 +50,7 @@ from finnhub_news_collector import FinnhubNewsCollector
 from alpha_vantage_news_collector import AlphaVantageNewsCollector
 from pipeline_core import process_articles
 from news_database import NewsDatabase
+from news.fetch_outcomes import FetchOutcomes, persist_outcomes  # M03 (QB-026)
 from confidence_engine import ConfidenceEngine
 from recommendation_engine import RecommendationEngine
 from time_horizon_classifier import TimeHorizonClassifier
@@ -70,8 +72,10 @@ from dashboard import DashboardGenerator
 from email_notifier import EmailNotifier, build_alert_email
 from ticker_registry import TICKER_REGISTRY
 from sector_registry import COMPANY_SECTOR_MAP
+from safety.protected_paths import add_db_arguments, allow_from_args, resolve_db_path
 
-DB_PATH = str(REPO_ROOT / "data" / "marketlens.db")
+# M02 (QB-194, QB-210): there is no default database. The caller names it
+# with --db; the protected snapshot needs the explicit --allow-protected-db.
 REPORT_PATH = str(REPO_ROOT / "docs" / "index.html")
 WATCHLIST_PATH = str(REPO_ROOT / "watchlist.txt")
 
@@ -127,11 +131,21 @@ def _safe_stage(step_name, fallback, func, *args, **kwargs):
         return fallback
 
 
-def main() -> int:
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="MarketLens daily news pipeline.")
+    add_db_arguments(parser, help_text="database to update (required, no default); use a "
+                                       "disposable copy outside CI")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
     """
     Run the full daily pipeline once. Returns a process exit code:
     0 on success, non-zero if something is clearly wrong.
     """
+    args = parse_args(argv)
+    db_path = resolve_db_path(args.db, apply=True, allow_protected=allow_from_args(args),
+                              create=True)
     print(f"=== MarketLens daily run started at {datetime.now(timezone.utc).isoformat()} ===")
 
     # --- 1. Collect ---
@@ -168,9 +182,26 @@ def main() -> int:
     print(f"{len(processed)} article(s) remain after cleaning/deduplication/scoring")
 
     # --- 3. Persist, then load the FULL accumulated history ---
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    db = NewsDatabase(DB_PATH)
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    # M04 (QB-189): opened through the shared M02 helper (guard re-checked,
+    # busy_timeout set). Foreign-key enforcement stays OFF here exactly as
+    # before: the registry and news writers use INSERT OR REPLACE on parent
+    # rows, and turning it on is the owner's decision (QB-187).
+    from src.data_access.connection import open_pipeline_db
+    db = NewsDatabase(db_path, conn=open_pipeline_db(db_path, apply=True, allow_protected=allow_from_args(args),
+                                                     create=True, foreign_keys=False))
     newly_stored = db.save_articles(processed)
+    # M03 (WP-3, QB-026): every source's fetch outcome of this run (ok /
+    # empty / error, attempts) is recorded, so "no news" and "source down"
+    # stay distinguishable. Additive table `news_fetch_outcomes`.
+    run_outcomes = FetchOutcomes()
+    for source_collector in (collector, finnhub, alpha_vantage):
+        run_outcomes.records.extend(getattr(source_collector, "outcomes", FetchOutcomes()).records)
+    persist_outcomes(db._conn, run_outcomes, run_id=f"run_daily@{datetime.now(timezone.utc).isoformat()}")
+    failed_sources = run_outcomes.failed()
+    if failed_sources:
+        print(f"WARNING: {len(failed_sources)} source fetch(es) failed after retries: "
+              f"{', '.join(sorted({f.source for f in failed_sources})[:10])}")
     all_articles = db.load_all_articles()
     stats = db.get_stats()
     print(f"Stored {newly_stored} new article(s); {stats['total_articles']} total now in the database")
@@ -192,7 +223,7 @@ def main() -> int:
             r["time_horizon_reason"] = h["reason"]
 
     # --- 5. Upgrade/downgrade vs. prior history, then log today's result ---
-    rec_log = RecommendationLog(DB_PATH)
+    rec_log = RecommendationLog(db_path)
     previously_logged = _safe_stage("RecommendationLog.load_all", [], rec_log.load_all)
     entity_to_ticker = {entry["name"]: entry["ticker"] for entry in TICKER_REGISTRY}
     upgrade_downgrade_results = _safe_stage(
@@ -339,7 +370,7 @@ def main() -> int:
     )
 
     def _log_and_load_portfolio_history():
-        portfolio_history_log = PortfolioHistory(DB_PATH)
+        portfolio_history_log = PortfolioHistory(db_path)
         portfolio_history_log.log_snapshot(portfolio_result)
         history = portfolio_history_log.load_all()
         portfolio_history_log.close()
@@ -359,7 +390,8 @@ def main() -> int:
     # readers, and this keeps the dashboard's phase 3-10 queries (event
     # fusion, impact, research, models, signals, full recommendation
     # history) decoupled from NewsDatabase's own connection lifecycle.
-    dashboard_conn = sqlite3.connect(DB_PATH)
+    dashboard_conn = open_pipeline_db(db_path, apply=True, allow_protected=allow_from_args(args),
+                                      foreign_keys=False)      # M04 (QB-189)
     dashboard = DashboardGenerator()
     report_html = dashboard.generate_report(
         conn=dashboard_conn,

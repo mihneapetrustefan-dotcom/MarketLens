@@ -40,11 +40,11 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.experiment_schema import initialize_experiment_schema
 from src.domain.experiment_models import ExperimentStatus
 from src.experiments import api, engine, evaluators, templates
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -102,7 +102,7 @@ def show_result(result: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--status", default=None)
     parser.add_argument("--detail", default=None, metavar="EXPERIMENT_ID")
@@ -132,7 +132,7 @@ def main() -> int:
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_experiment_schema(conn)
 
     # ---- catalogue --------------------------------------------------
@@ -178,15 +178,21 @@ def main() -> int:
 
     # ---- propose (§21, §22, §69, §70, §76) --------------------------
     if args.propose:
-        proposals = templates.propose_all(conn, created_by="cli")
+        # M06 (C, O-M05-4a): de-duplicated by comparison at proposal time.
+        batch = templates.propose_batch(conn, created_by="cli")
+        proposals = batch.proposals
         line("PROPOSED (DRAFT ONLY)")
-        if not proposals:
+        if not proposals and not batch.deduplicated:
             print("  Nothing to propose: no pattern clears the sample")
             print("  threshold and no error recurs often enough.")
         for proposal in proposals:
             print(f"  {proposal.experiment_id}  [{proposal.hypothesis.source.value}]")
             print(f"    {proposal.name}")
             print(f"    changes: {', '.join(proposal.changed_variables)}")
+        print(f"  new drafts: {len(proposals)}   merged in this batch: {batch.merged_in_batch}   "
+              f"deduplicated: {len(batch.deduplicated)}")
+        for item in batch.deduplicated:
+            print(f"  deduplicated -> existing {item['experiment_id']}  ({', '.join(item['triggers'])})")
         print()
         print("  These are DRAFTS. Nothing was run. Generating is not")
         print("  executing, and a proposal from memory is a hypothesis mined")
@@ -195,8 +201,11 @@ def main() -> int:
         if args.apply:
             for proposal in proposals:
                 api.create(conn, proposal)
+            logged = templates.record_proposal_batch(conn, batch, created_by="cli")   # append-only
+            conn.commit()
             print()
             print(f"  {len(proposals)} draft(s) written. Run one with --run.")
+            print(f"  {logged} proposal-log row(s) appended ({batch.batch_id}).")
         else:
             print()
             print("  Add --apply to store them.")

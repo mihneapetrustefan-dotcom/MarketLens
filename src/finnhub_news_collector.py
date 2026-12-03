@@ -33,6 +33,11 @@ from urllib.request import urlopen
 from urllib.parse import urlencode
 from typing import List, Dict, Any, Optional
 
+try:                                    # repository root on the path
+    from src.news.fetch_outcomes import FetchOutcomes, with_retry
+except ImportError:                     # only src/ on the path
+    from news.fetch_outcomes import FetchOutcomes, with_retry
+
 logger = logging.getLogger("marketlens.finnhub_news_collector")
 if not logger.handlers:
     logging.basicConfig(level=logging.INFO)
@@ -43,7 +48,7 @@ class FinnhubNewsCollector:
     Fetches and standardizes per-company news from Finnhub.
     """
 
-    def __init__(self, api_key: Optional[str] = None, days_back: int = 7):
+    def __init__(self, api_key: Optional[str] = None, days_back: int = 7, sleep=None):
         """
         Args:
             api_key: Finnhub API key. Defaults to the FINNHUB_API_KEY
@@ -54,6 +59,9 @@ class FinnhubNewsCollector:
         """
         self.api_key = api_key if api_key is not None else os.environ.get("FINNHUB_API_KEY")
         self.days_back = days_back
+        # M03 (QB-026): per-ticker outcomes and an injectable retry sleep.
+        self.outcomes = FetchOutcomes()
+        self._sleep = sleep
 
     def is_configured(self) -> bool:
         """Whether an API key is available."""
@@ -88,14 +96,19 @@ class FinnhubNewsCollector:
         date_from = (today - timedelta(days=self.days_back)).isoformat()
         date_to = today.isoformat()
 
-        try:
-            raw_items = self.fetch_raw(ticker, date_from, date_to)
-        except Exception as exc:  # noqa: BLE001 — never let one bad ticker halt a batch
-            logger.error("Finnhub fetch failed for '%s': %s", ticker, exc)
+        # M03 (QB-026): bounded retry with backoff; every outcome recorded.
+        retry_kwargs = {"sleep": self._sleep} if self._sleep is not None else {}
+        raw_items, attempts, error = with_retry(
+            lambda: self.fetch_raw(ticker, date_from, date_to), **retry_kwargs)
+        if error is not None:  # never let one bad ticker halt a batch
+            logger.error("Finnhub fetch failed for '%s': %s", ticker, error)
+            self.outcomes.record(ticker, "finnhub", 0, attempts, error=error)
             return []
 
         if not isinstance(raw_items, list):
             logger.warning("Finnhub returned an unexpected response shape for '%s'", ticker)
+            self.outcomes.record(ticker, "finnhub", 0, attempts,
+                                 error=ValueError("unexpected response shape"))
             return []
 
         articles = []
@@ -121,7 +134,12 @@ class FinnhubNewsCollector:
                 "category": "stocks",
                 "published_at": published_at,
                 "collected_at": datetime.now(timezone.utc).isoformat(),
+                # M03 (QB-023): the provider is recorded beside the publisher.
+                "provider": "finnhub",
+                "publisher": item.get("source") or None,
+                "channel": f"finnhub:company-news:{ticker}",
             })
+        self.outcomes.record(ticker, "finnhub", len(articles), attempts)
         return articles
 
     def collect_batch(self, tickers: List[str]) -> List[Dict[str, Any]]:

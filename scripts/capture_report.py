@@ -24,9 +24,9 @@ from datetime import datetime, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from src.safety.protected_paths import allow_from_args, guard_path  # noqa: E402
 from src.capture import quality  # noqa: E402
 
-DEFAULT_DB = os.path.join(ROOT, "data", "capture", "intraday_capture.db")
 
 
 def build(conn: sqlite3.Connection, limit: int) -> dict:
@@ -119,7 +119,11 @@ def print_acceptance(result: dict) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--db", default=DEFAULT_DB)
+    # M02 (QB-194): no default store. The capture store under data/capture/
+    # is protected: it needs --db AND the explicit --allow-protected-db.
+    parser.add_argument("--db", required=True, help="capture store (required, no default)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept the protected capture store path (owner only)")
     parser.add_argument("--sessions", type=int, default=20)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--acceptance", nargs="?", const="", metavar="SESSION_ID",
@@ -129,6 +133,8 @@ def main(argv=None) -> int:
     parser.add_argument("--trace", nargs=2, metavar=("INSTRUMENT", "BAR_START"),
                         help="provenance of one archived minute")
     args = parser.parse_args(argv)
+    guard_path(args.db, allow_protected=["capture"] if allow_from_args(args) else False,
+               purpose="open the capture store")   # M02 (QB-194)
     if not os.path.exists(args.db):
         print("No capture store at %s: capture has never run." % args.db)
         return 2

@@ -48,6 +48,23 @@ MANDATORY_BASELINES = [
     ModelFamily.BASELINE_MAJORITY_CLASS,
 ]
 
+#: The baselines of a REGRESSION task (2026-11-13). The majority-class
+#: baseline emits a class indicator -- 1.0 or 0.0 -- and used to be scored
+#: here on MAE against a RETURN: an "error" of roughly one, which any
+#: model beats and which therefore tested nothing. A return forecast is
+#: compared with the two honest constants instead: the training mean, and
+#: zero (no abnormal return at all, the null a model must actually beat).
+MANDATORY_REGRESSION_BASELINES = [
+    ModelFamily.BASELINE_HISTORICAL_MEAN,
+    ModelFamily.BASELINE_CONSTANT,
+]
+
+
+def mandatory_baselines(task: PredictionTask) -> List[ModelFamily]:
+    """The fixed baselines for a task. Still not the caller's to choose."""
+    return (MANDATORY_BASELINES if task == PredictionTask.DIRECTION
+            else MANDATORY_REGRESSION_BASELINES)
+
 
 # ============================================================
 # Metrics (spec §25)
@@ -325,14 +342,21 @@ class ModelingEngine:
         Y_train: Sequence[Optional[float]],
         window_label: str = "",
         cluster_count: Optional[int] = None,
+        test_cluster_ids: Optional[Sequence[Any]] = None,
     ) -> ModelEvaluation:
         """
         Evaluate out of sample, ALWAYS against baselines.
+
+        M04 (QB-089, evaluation-contract-v2): with `test_cluster_ids` (one per
+        test row, aligned with `X_test`) the cluster count is recomputed on the
+        rows the model ANSWERED, so abstentions concentrated in a few clusters
+        cannot leave an inflated effective sample.
 
         The baselines are fitted on the same training data and scored
         on the same test data, so the comparison is like-for-like. This
         is not optional and cannot be skipped by a caller (spec §29).
         """
+        clean_index = [index for index, y in enumerate(Y_test) if y is not None]
         clean_pairs = [(row, y) for row, y in zip(X_test, Y_test) if y is not None]
         X_clean = [row for row, _ in clean_pairs]
         Y_clean = [float(y) for _, y in clean_pairs]
@@ -353,6 +377,29 @@ class ModelingEngine:
         predicted = algorithms.predict_batch(model.parameters, X_clean)
         abstentions = sum(1 for p in predicted if p is None)
         evaluation.abstention_rate = round(abstentions / len(predicted), 4)
+
+        # ONE POPULATION (2026-11-13). The model abstains on a row with a
+        # missing feature; a constant baseline answers every row. Scoring
+        # each on "the rows it answered" compared the model on the complete
+        # rows with the baselines on ALL rows -- two different test sets
+        # under one headline. Everything is now scored on the rows the
+        # model answered, and the count is on the record.
+        answered = [index for index, value in enumerate(predicted) if value is not None]
+        X_scored = [X_clean[index] for index in answered]
+        Y_scored = [Y_clean[index] for index in answered]
+        predicted = [predicted[index] for index in answered]
+        evaluation.sample_size = len(answered)
+        if test_cluster_ids is not None and len(test_cluster_ids) == len(Y_test):
+            answered_clusters = {test_cluster_ids[clean_index[index]] for index in answered}
+            evaluation.cluster_count = len(answered_clusters)
+            evaluation.notes.append(
+                f"clusters counted on the {len(answered)} answered row(s): {len(answered_clusters)}")
+        if abstentions:
+            evaluation.notes.append(
+                f"scored on {len(answered)} of {len(Y_clean)} test rows (the model abstained on "
+                f"{abstentions}); every baseline is scored on the same {len(answered)} rows")
+        X_clean, Y_clean = X_scored, Y_scored
+
         evaluation.metrics = compute_metrics(
             model.specification.task, Y_clean, predicted,
             prediction_threshold=algorithms.decision_threshold(model.parameters))
@@ -360,7 +407,7 @@ class ModelingEngine:
         metric_name = primary_metric_name(model.specification.task)
         model_score = evaluation.metrics.get(metric_name)
 
-        for baseline_family in MANDATORY_BASELINES:
+        for baseline_family in mandatory_baselines(model.specification.task):
             baseline_parameters = algorithms.fit(baseline_family, X_train, Y_train)
             baseline_predicted = algorithms.predict_batch(baseline_parameters, X_clean)
             # Each baseline is scored in ITS OWN output space. A
@@ -404,6 +451,7 @@ class ModelingEngine:
         feature_names: Sequence[str],
         window: Optional[TrainingWindow] = None,
         cluster_count: Optional[int] = None,
+        test_cluster_ids: Optional[Sequence[Any]] = None,
     ) -> Tuple[TrainedModel, ModelEvaluation]:
         """Convenience path that makes the correct workflow the easy one: fit, then evaluate against baselines."""
         model = self.train(
@@ -415,6 +463,7 @@ class ModelingEngine:
         evaluation = self.evaluate(
             model, X_test, Y_test, X_train, Y_train,
             window_label=window.label if window else "", cluster_count=cluster_count,
+            test_cluster_ids=test_cluster_ids,
         )
         model.status = ModelStatus.EVALUATED
         return model, evaluation

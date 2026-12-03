@@ -486,9 +486,10 @@ class PaperTradingSession:
         there are no intents, so no orders can be created. Spec §76 case
         4 requires exactly that.
         """
-        sizing = (VolatilityTargetSizing()
+        sizing = (VolatilityTargetSizing(version=self.config.sizing_version)
                   if self.config.sizing_strategy_id == "volatility_target"
-                  else FixedFractionSizing(self.config.sizing_target_weight))
+                  else FixedFractionSizing(self.config.sizing_target_weight,
+                                           version=self.config.sizing_version))
         try:
             return self.service.evaluate(
                 PAPER_PORTFOLIO_ID, moment, sizing=sizing, signals=list(live),
@@ -627,7 +628,15 @@ class PaperTradingSession:
         target = (intent.target_weight * equity) / price
         current = self.ledger.positions.get(intent.instrument_id)
         held = current.quantity if current else 0.0
-        return finite_or_none(target - held)
+        # M02 (QB-146): what is already working at the venue counts. A resting
+        # order that has not filled yet is not re-ordered on the next tick.
+        pending = 0.0
+        for order in self.executor.get_orders(open_only=True):
+            if order.instrument_id != intent.instrument_id:
+                continue
+            remaining = max(0.0, float(order.quantity) - float(order.filled_quantity or 0.0))
+            pending += remaining if getattr(order.side, "value", order.side) == "buy" else -remaining
+        return finite_or_none(target - held - pending)
 
     def _snapshot(self, moment: datetime, prices: Dict[str, Optional[float]],
                   report: FreshnessReport, health: SystemHealth) -> PaperSnapshot:

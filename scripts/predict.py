@@ -62,13 +62,13 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
 from src.data_access.model_schema import initialize_model_schema
 from src.modeling.inference import (
-    FeatureContractBroken, NoUsableModel, save_predictions, score,
+    FeatureContractBroken, NoUsableModel, ProtectedPredictorModel, save_predictions, score,
 )
 from src.modeling.selection import NoValidatedModel, SelectionPolicy
 
-DEFAULT_DB = os.path.join("data", "marketlens.db")
 
 
 def line(title: str) -> None:
@@ -77,7 +77,7 @@ def line(title: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", default=DEFAULT_DB)
+    add_db_arguments(parser)
     parser.add_argument("--model", default=None, metavar="TRAINED_MODEL_ID",
                         help="Pin a specific model. Default: the most "
                              "recently trained one for --label.")
@@ -100,6 +100,10 @@ def main() -> int:
                              "For research and for keeping the chain "
                              "exercised while no model passes the gate. "
                              "Everything produced is marked experimental.")
+    parser.add_argument("--label-version", default="v1",
+                        help="M04 (QB-095): the label DEFINITION the model must have been trained "
+                             "on (default v1, the legacy labels; pit-session-v1 for point-in-time). "
+                             "A newer model of another definition is never selected.")
     parser.add_argument("--apply", action="store_true",
                         help="Actually write. Without this the script is a "
                              "dry run.")
@@ -112,7 +116,7 @@ def main() -> int:
         print(f"No database at {args.db}.")
         return 1
 
-    conn = sqlite3.connect(args.db)
+    conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_model_schema(conn)
 
     print("=" * 72)
@@ -130,7 +134,8 @@ def main() -> int:
             max_age_days=(None if args.max_age_days == 0 else args.max_age_days),
             min_feature_coverage=args.min_feature_coverage,
             rescore=args.rescore,
-            policy=policy)
+            policy=policy,
+            label_version=args.label_version)
     except NoValidatedModel as error:
         line("NO VALIDATED MODEL AVAILABLE")
         print(error.report())
@@ -140,6 +145,17 @@ def main() -> int:
         print("  beat its baselines produces numbers indistinguishable from")
         print("  real ones. Promote a model (scripts/promote_model.py) or")
         print("  pass --experimental to score for research.")
+        return 1
+    except ProtectedPredictorModel as error:
+        # M06 (A, O-M05-10c): caught before NoUsableModel, its base class.
+        line("REFUSED - PROTECTED PREDICTOR")
+        print("  models refused (protected predictor): 1")
+        print(f"  {error}")
+        print()
+        print("  Nothing was written. Only models trained before feature-policy-v2")
+        print("  can carry a protected predictor; train a new model")
+        print("  (scripts/train_models.py), which never uses one.")
+        conn.close()
         return 1
     except NoUsableModel as error:
         line("NO MODEL")
@@ -172,6 +188,11 @@ def main() -> int:
     print(f"  scored                   {report.scored:,}")
     print(f"  abstained                {report.abstained:,}")
     print(f"  skipped, thin features   {report.skipped_no_features:,}")
+    if report.skipped_in_sample:
+        # Rows inside the model's own training window. Scoring them would
+        # report in-sample fit as a forecast (see inference.candidates).
+        print(f"  skipped, in training window {report.skipped_in_sample:,}"
+              f"   <-- never scored: the model was fitted on this period")
     if report.skipped_leaky_features:
         print(f"  skipped, LEAKY features  {report.skipped_leaky_features:,}"
               f"   <-- computed after their own cutoff")

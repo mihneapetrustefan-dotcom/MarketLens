@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from news_database import NewsDatabase
+from news_database import ArchiveMethodDeprecated, NewsDatabase
 
 
 def make_article(**overrides):
@@ -164,7 +164,16 @@ class TestLoadArticlesSince(unittest.TestCase):
 
 
 class TestArchiveOldArticles(unittest.TestCase):
-    """Tests for archive_old_articles()."""
+    """
+    Tests for archive_old_articles().
+
+    M03 (WP-2, QB-024, intended contract change): the legacy method is
+    DEPRECATED. On an unreadable archive it started a fresh file holding only
+    the new batch and then deleted the rows, destroying what was archived
+    before. It now raises before reading, writing or deleting anything;
+    production archiving is scripts/archive_old_articles.py (verified
+    hand-off). These tests assert the new, safe contract.
+    """
 
     def setUp(self):
         self.db = NewsDatabase(":memory:")
@@ -178,56 +187,32 @@ class TestArchiveOldArticles(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def test_removes_only_articles_older_than_cutoff(self):
-        removed = self.db.archive_old_articles(older_than_days=30)
-        self.assertEqual(removed, 1)
-        remaining = self.db.load_all_articles()
-        self.assertEqual(len(remaining), 1)
-        self.assertEqual(remaining[0]["article_id"], "recent")
-
-    def test_no_articles_older_than_cutoff_returns_zero(self):
-        removed = self.db.archive_old_articles(older_than_days=365)
-        self.assertEqual(removed, 0)
+    def test_it_refuses_and_deletes_nothing(self):
+        with self.assertRaises(ArchiveMethodDeprecated):
+            self.db.archive_old_articles(older_than_days=30)
         self.assertEqual(len(self.db.load_all_articles()), 2)
 
-    def test_archived_articles_are_saved_to_file_before_deletion(self):
+    def test_it_writes_no_archive_file(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             archive_path = os.path.join(tmp_dir, "archive.json")
-            self.db.archive_old_articles(older_than_days=30, archive_path=archive_path)
+            with self.assertRaises(ArchiveMethodDeprecated):
+                self.db.archive_old_articles(older_than_days=30, archive_path=archive_path)
+            self.assertFalse(os.path.exists(archive_path))
 
-            self.assertTrue(os.path.exists(archive_path))
-            with open(archive_path, encoding="utf-8") as f:
-                archived = json.load(f)
-            self.assertEqual(len(archived), 1)
-            self.assertEqual(archived[0]["article_id"], "old")
-
-    def test_repeated_archival_appends_to_existing_file_not_overwrite(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            archive_path = os.path.join(tmp_dir, "archive.json")
-            self.db.archive_old_articles(older_than_days=30, archive_path=archive_path)
-
-            # Add and archive a second old article in a later "run".
-            even_older = (datetime.now(timezone.utc) - timedelta(days=200)).isoformat()
-            self.db.save_articles([make_article(article_id="older2", url="https://example.com/older2", collected_at=even_older)])
-            self.db.archive_old_articles(older_than_days=30, archive_path=archive_path)
-
-            with open(archive_path, encoding="utf-8") as f:
-                archived = json.load(f)
-            self.assertEqual(len(archived), 2)  # both archived batches preserved, not overwritten
-
-    def test_corrupted_archive_file_does_not_block_archival(self):
+    def test_a_corrupted_archive_file_is_left_byte_identical(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             archive_path = os.path.join(tmp_dir, "archive.json")
             with open(archive_path, "w", encoding="utf-8") as f:
                 f.write("{not valid json")
+            with self.assertRaises(ArchiveMethodDeprecated):
+                self.db.archive_old_articles(older_than_days=30, archive_path=archive_path)
+            with open(archive_path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "{not valid json")
+            self.assertEqual(len(self.db.load_all_articles()), 2)
 
-            removed = self.db.archive_old_articles(older_than_days=30, archive_path=archive_path)
-            self.assertEqual(removed, 1)  # still archives successfully, starting a fresh file
-
-    def test_no_archive_path_still_removes_from_live_table(self):
-        removed = self.db.archive_old_articles(older_than_days=30, archive_path=None)
-        self.assertEqual(removed, 1)
-        self.assertEqual(len(self.db.load_all_articles()), 1)
+    def test_the_message_points_to_the_verified_script(self):
+        with self.assertRaisesRegex(ArchiveMethodDeprecated, "scripts/archive_old_articles.py"):
+            self.db.archive_old_articles(older_than_days=30)
 
 
 class TestGetStats(unittest.TestCase):

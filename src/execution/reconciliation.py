@@ -362,6 +362,41 @@ class BrokerReconciler:
                     f"broker query failed: {error}"))
                 continue
 
+            if view is None and order.client_order_id:
+                # M02 (QB-167): the order lookup takes broker ids and lists
+                # only recent orders. Before calling the order FAILED, look
+                # for executions carrying our client order id; a filled or
+                # aged order shows up there. A failed search leaves UNKNOWN.
+                finder = getattr(gateway, "find_executions_by_client_id", None)
+                if finder is not None:
+                    try:
+                        found = finder(order.client_order_id)
+                    except Exception as error:            # noqa: BLE001
+                        resolutions.append(UnknownResolution(
+                            order.order_id, False, order.state,
+                            f"execution search failed: {error}"))
+                        continue
+                    if found:
+                        broker_id, quantity = found
+                        filled = (ExecutionOrderState.FILLED
+                                  if quantity >= order.quantity - 1e-9
+                                  else ExecutionOrderState.PARTIALLY_FILLED)
+                        machine.force(order, filled, at,
+                                      reason=("executions carrying this order's client id "
+                                              "were found at the venue"),
+                                      correlation_id=order.correlation_id)
+                        order.broker_order_id = broker_id
+                        if quantity > order.filled_quantity:
+                            order.filled_quantity = quantity
+                        attach = getattr(gateway, "attach_broker_id", None)
+                        if attach is not None:
+                            attach(order.order_id, broker_id)
+                        resolutions.append(UnknownResolution(
+                            order.order_id, True, filled,
+                            "found in the venue's executions by client order id; "
+                            "its fills are now attributed"))
+                        continue
+
             if view is None:
                 machine.force(
                     order, ExecutionOrderState.FAILED, at,

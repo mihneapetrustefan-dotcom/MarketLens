@@ -126,7 +126,9 @@ class NormalizedArticle:
 
     # --- time (all four kept distinct — see spec §9, look-ahead bias) ---
     published_at: Optional[datetime] = None      # when the SOURCE says it was published
-    ingested_at: Optional[datetime] = None       # when WE first stored it
+    ingested_at: Optional[datetime] = None       # when the PLATFORM first collected (fetched) it -- the
+                                                 # collection clock (legacy `collected_at`, raw `fetched_at`);
+                                                 # never `stored_at` or `published_at`. None = unknown. (TD-35 Q3)
     updated_at: Optional[datetime] = None        # when the provider last revised it, if ever
 
     # --- deduplication ---

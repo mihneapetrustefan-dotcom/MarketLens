@@ -72,6 +72,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from src.domain.model_models import (
     BaselineComparison, ModelEvaluation, ModelStatus,
 )
+from src.safety.protected_content import PROTECTED_PREDICTORS
 
 
 class SelectionPolicy(str, Enum):
@@ -93,6 +94,20 @@ class SelectionPolicy(str, Enum):
 #: so the string in a log, a test and a report cannot drift apart.
 NO_VALIDATED_MODEL_AVAILABLE = "NO_VALIDATED_MODEL_AVAILABLE"
 
+#: M05 (P8, owner decision O-M04-10): the label DEFINITION -- (label name,
+#: label version) -- by which the trading loop (`src/trading/loop.py`) and the
+#: promotion CLI (`scripts/promote_model.py`) select models. Owner-configurable.
+#: Default = what the scheduled pipeline trains and scores: `pipeline.yml`
+#: stage 8 runs `train_models.py --apply` with no --label/--label-version
+#: (DEFAULT_LABEL "d5.abnormal_return", --label-version default "v1"), and
+#: stage 9 runs `predict.py` with no --label/--label-version (defaults
+#: "d5.abnormal_return" / "v1"). The opt-in 8b trains pit-session-v1 models,
+#: which are therefore NOT selected unless an owner changes this pair.
+#: There is no fallback to "any label version": a caller that finds no
+#: model of this definition fails closed and says so.
+SELECTION_LABEL_NAME = "d5.abnormal_return"
+SELECTION_LABEL_VERSION = "v1"
+
 
 class NoUsableModel(Exception):
     """
@@ -108,6 +123,50 @@ class NoUsableModel(Exception):
     import NoUsableModel` keeps working and keeps meaning the same
     thing.
     """
+
+
+#: M06 (A, owner decision O-M05-10c): the named reason a model is refused when
+#: its STORED feature list contains a protected predictor of the D20 study.
+#: Only models trained before `feature-policy-v2` can carry one.
+REASON_PROTECTED_PREDICTOR_MODEL = (
+    "refused: the model's stored feature list contains a protected predictor "
+    f"({', '.join(PROTECTED_PREDICTORS)}); models trained before feature-policy-v2 are never "
+    "scored or deployed")
+
+
+class ProtectedPredictorModel(NoUsableModel):
+    """
+    M06 (A): raised instead of scoring with a model whose stored feature list
+    contains a protected predictor. A subclass of `NoUsableModel`, so every
+    caller that already fails closed on "no usable model" fails closed here.
+    """
+
+
+def protected_predictors_in(feature_names) -> List[str]:
+    """The protected predictors in a feature list (sorted, unique)."""
+    return sorted({name for name in (feature_names or ()) if name in PROTECTED_PREDICTORS})
+
+
+def protected_predictor_models(conn: sqlite3.Connection) -> Dict[str, List[str]]:
+    """
+    M06 (A): `trained_model_id -> protected predictors` for every trained model
+    whose stored feature list contains one. Fail closed: a feature list that is
+    not a readable JSON list counts as protected (it cannot be checked).
+    Reads only the feature NAMES; no feature value is read.
+    """
+    refused: Dict[str, List[str]] = {}
+    for trained_model_id, feature_names_json in conn.execute(
+            "SELECT trained_model_id, feature_names_json FROM trained_models"):
+        try:
+            names = json.loads(feature_names_json) if feature_names_json else []
+            if not isinstance(names, list):
+                raise ValueError("not a list")
+            found = protected_predictors_in(str(name) for name in names)
+        except (TypeError, ValueError):
+            found = ["<unreadable feature list>"]
+        if found:
+            refused[trained_model_id] = found
+    return refused
 
 
 class NoValidatedModel(NoUsableModel):
@@ -338,19 +397,33 @@ def eligibility(conn: sqlite3.Connection,
 
 
 def candidates(conn: sqlite3.Connection,
-               label_name: Optional[str] = None) -> List[ModelEligibility]:
-    """Every trained model for a label, newest first, each judged."""
+               label_name: Optional[str] = None,
+               label_version: Optional[str] = None) -> List[ModelEligibility]:
+    """
+    Every trained model for a label, newest first, each judged.
+
+    M04 (QB-095): `label_version` narrows the pool to one label DEFINITION
+    (a NULL stored version reads as "v1"), so a newer point-in-time model can
+    never be picked to score the legacy label, or the reverse.
+    """
+    clauses, params = [], []
+    if label_name:
+        clauses.append("label_name = ?")
+        params.append(label_name)
+    if label_version:
+        clauses.append("COALESCE(label_version, 'v1') = ?")
+        params.append(label_version)
     sql = ("SELECT trained_model_id FROM trained_models"
-           + (" WHERE label_name = ?" if label_name else "")
+           + (" WHERE " + " AND ".join(clauses) if clauses else "")
            + " ORDER BY trained_at DESC")
-    params = (label_name,) if label_name else ()
     return [eligibility(conn, row[0]) for row in conn.execute(sql, params)]
 
 
 def select(conn: sqlite3.Connection,
            label_name: Optional[str] = None,
            policy: SelectionPolicy = SelectionPolicy.ACTIVE_ONLY,
-           trained_model_id: Optional[str] = None) -> ModelEligibility:
+           trained_model_id: Optional[str] = None,
+           label_version: Optional[str] = None) -> ModelEligibility:
     """
     Choose the model that may score observations.
 
@@ -373,7 +446,7 @@ def select(conn: sqlite3.Connection,
         # database by hand, which is worse.
         return pinned
 
-    pool = candidates(conn, label_name)
+    pool = candidates(conn, label_name, label_version)
     if not pool:
         raise NoValidatedModel(
             "No trained model exists"

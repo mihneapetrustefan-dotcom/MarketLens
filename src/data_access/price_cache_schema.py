@@ -98,7 +98,54 @@ def initialize_price_cache_schema(conn: sqlite3.Connection) -> None:
         )
     """)
 
+    # 2026-11-13. Bars fetched AFTER an adjustment-vintage break. They are
+    # on a different split basis from the stored series, so they are kept
+    # here, whole and untouched, instead of being inserted next to it. The
+    # main series therefore stays on ONE basis (and stops advancing for
+    # that instrument) until an owner re-bases it; nothing that computes a
+    # return reads this table. `vintage_id` is the `checked_at` of the
+    # break that opened the vintage.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS price_candle_vintages (
+            instrument_id   TEXT NOT NULL,
+            interval        TEXT NOT NULL,
+            timestamp       TEXT NOT NULL,
+            vintage_id      TEXT NOT NULL,
+            open            REAL,
+            high            REAL,
+            low             REAL,
+            close           REAL,
+            adjusted_close  REAL,
+            volume          REAL,
+            source          TEXT NOT NULL,
+            fetched_at      TEXT NOT NULL,
+            PRIMARY KEY (instrument_id, interval, timestamp, vintage_id)
+        )
+    """)
+
     conn.execute("CREATE INDEX IF NOT EXISTS idx_price_cache_lookup "
                  "ON price_candle_cache(instrument_id, interval, timestamp)")
+
+    # M03 (WP-3, QB-061/062/063): one row per fetch ATTEMPT with its outcome.
+    # Coverage (`price_cache_requests`) is recorded only for a successful
+    # fetch; a failed or forbidden one (e.g. the TD-25 SPY minute 403) is
+    # recorded here instead, so it stays visible and is retried.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS price_fetch_outcomes (
+            instrument_id TEXT NOT NULL,
+            interval      TEXT NOT NULL,
+            range_start   TEXT NOT NULL,
+            range_end     TEXT NOT NULL,
+            attempted_at  TEXT NOT NULL,
+            outcome       TEXT NOT NULL,   -- ok | ok_empty | forbidden | rate_limited | error |
+                                           -- unexpected_status | not_configured | basis_break |
+                                           -- refused_open_vintage
+            http_status   INTEGER,
+            row_count     INTEGER NOT NULL DEFAULT 0,
+            partial_bars_dropped INTEGER NOT NULL DEFAULT 0,
+            detail        TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (instrument_id, interval, range_start, range_end, attempted_at)
+        )
+    """)
 
     conn.commit()

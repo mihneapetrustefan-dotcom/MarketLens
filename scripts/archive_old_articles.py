@@ -28,6 +28,18 @@ SAFETY: if no recognizable timestamp column is found, the script
 reports the schema and STOPS without touching any data — the same
 "never guess, never silently corrupt" policy as reduce_database_size.py.
 
+HAND-OFF GUARANTEE (2026-11-12): a row is deleted from `articles` only
+after it is VERIFIED present in its month file. Each month file is
+rebuilt beside the real one (existing bytes verbatim + one new gzip
+member), fsynced, read back, and atomically moved into place; a crash
+leaves the previous file intact. Re-running is idempotent: rows already
+archived with identical content are not appended again. A month file
+that cannot be read to its end is never appended to and its rows stay
+live. Rows are deleted in bounded chunks inside one transaction.
+THE WORKFLOW MUST PUSH data/archives/ BEFORE PUBLISHING THE DATABASE:
+the database without these rows must never become current while the
+archive holding them exists only on the runner.
+
 USAGE:
     python scripts/archive_old_articles.py [path/to/marketlens.db] [--keep-days N]
 
@@ -46,6 +58,10 @@ from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from src.safety.protected_paths import allow_from_args, resolve_db  # noqa: E402  (M02, QB-194)
 
 #: Default only. The real directory is DERIVED FROM THE DATABASE PATH
 #: (see `archive_dir_for`), because this script deletes rows and the
@@ -105,6 +121,115 @@ def parse_timestamp(value):
 
 def month_key(moment: datetime) -> str:
     return moment.strftime("%Y-%m")
+
+
+#: Rows deleted per statement. One bind variable per id: SQLite refuses a
+#: statement above its variable limit (999 on older builds).
+DELETE_CHUNK = 500
+
+#: Marks this script's in-progress files; never matched by any archive reader
+#: (they glob `articles_*.jsonl.gz`).
+TEMPORARY_SUFFIX = ".tmp"
+
+_UNREADABLE = (OSError, EOFError, UnicodeDecodeError, ValueError)
+
+
+class ArchiveDamaged(Exception):
+    """An existing archive file cannot be read to its end."""
+
+
+def _canonical(record: dict) -> str:
+    return json.dumps(record, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _read_archive(path: str, id_column: str):
+    """
+    Every record of an archive file, read to the END.
+    Returns (line_count, {id: set of canonical records}), ids taken from
+    `id_column`.  Raises ArchiveDamaged if any part of the file cannot be
+    decompressed or parsed: a partial read must never be mistaken for the
+    whole file.
+    """
+    count, seen = 0, {}
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                count += 1
+                if isinstance(record, dict) and id_column in record:
+                    seen.setdefault(record[id_column], set()).add(_canonical(record))
+    except _UNREADABLE as exc:
+        raise ArchiveDamaged(f"cannot be read to its end ({type(exc).__name__}: {exc})") from exc
+    return count, seen
+
+
+def _remove_stale_temporaries(archive_dir: str) -> None:
+    """A previous run killed mid-write leaves only a temporary file; the real archive was never touched."""
+    for name in os.listdir(archive_dir):
+        if name.endswith(TEMPORARY_SUFFIX):
+            try:
+                os.remove(os.path.join(archive_dir, name))
+            except OSError:
+                pass
+
+
+def append_verified(archive_path: str, records, id_column: str):
+    """
+    Add `records` to one month's archive so that the archive is NEVER left
+    worse than it was, and report only what is provably on disk.
+
+      1. The existing file (if any) is read to its end. Unreadable ->
+         ArchiveDamaged; nothing is written.
+      2. IDEMPOTENT: a record already in the file with identical content is
+         not appended again (a run that failed after writing but before
+         deleting used to re-archive the same rows every time). A record
+         whose id exists with DIFFERENT content is appended too -- both
+         versions are kept, nothing is overwritten.
+      3. ATOMIC: the new file is built beside the real one -- the existing
+         bytes copied VERBATIM (history is not rewritten), then one new gzip
+         member -- flushed and fsynced, READ BACK and checked (line count,
+         every id present), and only then moved over the real file with
+         os.replace. A crash at any point leaves the previous file intact.
+
+    Returns (appended, already_present). After it returns, every id in
+    `records` is verified present in `archive_path`.
+    """
+    existing_count, existing = (0, {})
+    if os.path.exists(archive_path):
+        existing_count, existing = _read_archive(archive_path, id_column)
+    to_append, skipped = [], 0
+    for record in records:
+        if _canonical(record) in existing.get(record[id_column], ()):
+            skipped += 1
+        else:
+            to_append.append(record)
+    if not to_append:
+        return 0, skipped
+
+    temporary = archive_path + TEMPORARY_SUFFIX
+    try:
+        with open(temporary, "wb") as out:
+            if os.path.exists(archive_path):
+                with open(archive_path, "rb") as previous:
+                    for block in iter(lambda: previous.read(1 << 20), b""):
+                        out.write(block)
+            with gzip.GzipFile(fileobj=out, mode="wb") as member:
+                for record in to_append:
+                    member.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        count, seen = _read_archive(temporary, id_column)          # read back what was actually written
+        missing = [record[id_column] for record in records if record[id_column] not in seen]
+        if count != existing_count + len(to_append) or missing:
+            raise ArchiveDamaged(f"verification of the new archive failed (lines {count}, expected "
+                                 f"{existing_count + len(to_append)}; {len(missing)} ids missing)")
+        os.replace(temporary, archive_path)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+    return len(to_append), skipped
 
 
 def archive_old_articles(conn: sqlite3.Connection, keep_days: int,
@@ -173,34 +298,60 @@ def archive_old_articles(conn: sqlite3.Connection, keep_days: int,
         return 0
 
     os.makedirs(archive_dir, exist_ok=True)
+    _remove_stale_temporaries(archive_dir)
     total_archived = 0
+    already_archived = 0
+    verified_ids = []
+    damaged_months = []
     for month, records in sorted(by_month.items()):
         archive_path = os.path.join(archive_dir, f"articles_{month}.jsonl.gz")
-        # Append mode: if this month's archive already exists from a
-        # previous run, add to it rather than overwriting — repeated
-        # runs must never lose a prior archive.
-        with gzip.open(archive_path, "at", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        print(f"  arhivate {len(records)} articole din {month} -> {archive_path} "
-              f"({human_mb(os.path.getsize(archive_path))})")
-        total_archived += len(records)
+        try:
+            appended, skipped = append_verified(archive_path, records, id_column)
+        except ArchiveDamaged as exc:
+            # The month file cannot be read to its end. Appending to it would
+            # hide the new rows behind the damage (readers stop at the first
+            # error), and deleting would then lose them. Leave these rows
+            # LIVE and say so loudly; every other month proceeds.
+            damaged_months.append(month)
+            print(f"::warning title=Arhiva deteriorata::{archive_path}: {exc}. "
+                  f"{len(records)} articole din {month} raman in tabelul live; nimic sters pentru aceasta luna.")
+            continue
+        verified_ids.extend(record[id_column] for record in records)
+        total_archived += appended
+        already_archived += skipped
+        print(f"  arhivate {appended} articole din {month} -> {archive_path} "
+              f"({human_mb(os.path.getsize(archive_path))})"
+              + (f"; {skipped} erau deja in arhiva (neduplicate)" if skipped else ""))
 
+    # Delete ONLY rows verified present in their archive file, in bounded
+    # chunks (one statement with a bind variable per id fails above SQLite's
+    # variable limit -- after the archive was already written), all in ONE
+    # transaction.
     deleted = 0
-    if id_column and ids_to_delete:
-        placeholders = ",".join("?" * len(ids_to_delete))
-        conn.execute(f"DELETE FROM articles WHERE {id_column} IN ({placeholders})", ids_to_delete)
-        conn.commit()
-        deleted = len(ids_to_delete)
+    if id_column and verified_ids:
+        try:
+            for offset in range(0, len(verified_ids), DELETE_CHUNK):
+                chunk = verified_ids[offset:offset + DELETE_CHUNK]
+                placeholders = ",".join("?" * len(chunk))
+                conn.execute(f"DELETE FROM articles WHERE {id_column} IN ({placeholders})", chunk)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        deleted = len(verified_ids)
 
     # Raporteaza ce s-a intamplat REAL. Versiunea anterioara spunea
     # mereu "arhivate si sterse", chiar si cand nu se stergea nimic.
     print(f"\nTotal arhivate: {total_archived} articole "
           f"(pastrate ultimele {keep_days} zile)")
+    if already_archived:
+        print(f"Deja in arhiva, neduplicate: {already_archived}")
     print(f"Total sterse din tabelul live: {deleted}")
+    if damaged_months:
+        print(f"ATENTIE: arhive deteriorate pentru lunile {damaged_months} — randurile lor au ramas in "
+              f"tabelul live. Repara sau inlocuieste fisierele din arhiva.")
     if total_archived and not deleted:
-        print("ATENTIE: s-a arhivat fara sa se stearga nimic — la urmatoarea rulare "
-              "aceleasi articole vor fi re-arhivate. Verifica coloana de identificare.")
+        print("ATENTIE: s-a arhivat fara sa se stearga nimic — verifica coloana de identificare.")
     return total_archived
 
 
@@ -212,7 +363,11 @@ def vacuum(conn: sqlite3.Connection) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Archive old MarketLens articles to compressed files, shrinking the live database.")
-    parser.add_argument("db_path", nargs="?", default=os.path.join(REPO_ROOT, "data", "marketlens.db"))
+    # M02 (QB-194): the database is required (no default); the protected
+    # snapshot additionally needs the explicit --allow-protected-db.
+    parser.add_argument("db_path", help="database to modify (required, no default)")
+    parser.add_argument("--allow-protected-db", action="store_true",
+                        help="explicitly accept a protected database path (owner or CI only)")
     parser.add_argument("--archive-dir", default=None,
                         help="Where to write the .jsonl.gz archives. "
                              "Default: an 'archives' directory beside the "
@@ -229,7 +384,7 @@ def main() -> int:
     size_before = os.path.getsize(args.db_path)
     print(f"Dimensiune fisier INAINTE: {human_mb(size_before)}")
 
-    conn = sqlite3.connect(args.db_path)
+    conn = resolve_db(args.db_path, apply=True, allow_protected=allow_from_args(args))
     archive_dir = args.archive_dir or archive_dir_for(args.db_path)
     print(f"Arhive        : {archive_dir}")
     archived = archive_old_articles(conn, args.keep_days, archive_dir)

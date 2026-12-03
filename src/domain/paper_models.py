@@ -424,6 +424,11 @@ class PaperSessionConfig:
     constraint_set_version: str = "v1"
     sizing_strategy_id: str = "fixed_fraction"
     sizing_target_weight: float = 0.05
+    #: M02 (QB-142): the sizing version this run uses. v2 (signed SHORT weights)
+    #: for new runs; a stored configuration without the field is v1. In the
+    #: fingerprint only when it is not v1, so every v1 identity is unchanged
+    #: and a v2 run can never share an id with a v1 run.
+    sizing_version: str = "v2"
 
     #: Reused verbatim from Phase 12 — spec §21, §22.
     cost_model_version: str = "cost-v1"
@@ -469,6 +474,8 @@ class PaperSessionConfig:
             str(self.max_drawdown_pct), str(self.require_fresh_data),
             f"{self.tick_interval_seconds:.3f}", self.config_version,
         ]
+        if self.sizing_version != "v1":   # M02 (QB-142): v1 identities unchanged
+            parts.append(f"sizing:{self.sizing_version}")
         return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:20]
 
 
