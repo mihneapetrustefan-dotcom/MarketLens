@@ -43,3 +43,15 @@ yfinance==1.7.0
 # like an IBKR problem rather than a local one. Pinned to what resolved
 # today.
 requests==2.34.2
+
+# Added 2026-12-03 (M07b, CI parity). `yaml` is imported by the tests
+# that parse the workflow files (tests/scripts/test_archive_durability.py,
+# test_pipeline_fail_closed.py, test_td35_b4_b5_remediation.py,
+# test_td35_scope_b_publication.py, and test_publication_hardening.py
+# through the last one). PyYAML was installed in the development
+# environment but never listed here, so the CI runner -- which installs
+# exactly this file -- could not import those modules on the first
+# pull-request run. Pinned to the version the development environment
+# has. tests/safety/test_m07b_requirements_cover_imports.py now fails if
+# any third-party import is missing from this file.
+PyYAML==6.0.3

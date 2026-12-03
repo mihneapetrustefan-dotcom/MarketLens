@@ -52,3 +52,48 @@ line-ending churn); identity check (noreply).
 
 (appended after commit B and the push, in the working tree only: like M04–M06's records, this file cannot contain
 its own commit id)
+
+### Commit B (VERIFIED, 2026-12-02)
+
+| Field | Value |
+|---|---|
+| Identity check (§3.9) | noreply: yes |
+| Commit | **`0c120cdcbf68eeb6bc2ec3e02b01d4e6e55b0511`** |
+| Parent | `03ccc383a8b5f8db7a9e2b9453a4ec1082849772` (commit A, as expected) |
+| Files | 29 changed (+1,869 / −96: the deletions are the rewritten release plan's 80 lines and the replaced code/test lines listed in `CHANGE_MANIFEST.md`) |
+| Pre-commit checks | staged list = planned list (29 = 29), staged with `git --literal-pathspecs add -- <paths>` only; no protected, data, database, log, `.env`, `.venv` path and nothing from `_m07_realdata`, `_m07_verify` or `_m07_helpers` (the pattern check's two hits were the new `tests/safety/test_m07_*.py` modules, matched by the `_m07_` fragment); no binary entry; largest file 283,389 B; every documentation change +N/−0 except the rewritten release plan; numstat = manifest (the register row corrected to +35/−0 before the commit); no unstaged change left; static checks 39/39 on the staged state |
+| After it | `git status`: only the 3 `docs/QUANT_MODELS_V4_*` and 2 `docs/recovery/` files untracked (never staged); stash 0; every other branch unchanged |
+
+### Push preconditions (§11.6), checked immediately before the push
+
+| # | Precondition | Result |
+|---|---|---|
+| 1 | commits A and B hold; HEAD = B | HOLDS (`0c120cd` → parent `03ccc38` → parents `d14de76` + `cc5bbcf`) |
+| 2 | `git ls-remote origin refs/heads/quanonic-local-m01-m03` = `d14de76…`, an ancestor of HEAD | HOLDS (`git merge-base --is-ancestor`: fast-forward) |
+| 3 | no tag or extra refspec | HOLDS (`push.followTags`, `remote.origin.push`, `push.default` unset; the command names one branch; no tag created) |
+| 4 | scan of every commit not on any remote (`git log HEAD --not --remotes` = B, A) | HOLDS: author and committer noreply on both; B: 29 paths, 1,869 added lines, 0 secret / account / e-mail / real-data-line hits, no protected path; A: its 5 paths are byte-identical to `origin/main` (already public), nothing else |
+| 5 | workflows triggered by a push of this branch | **none**: the only `push` trigger is `tests.yml` with `branches: [main]` (re-checked on the merged tree); no `workflow_run`, `create`, `delete`, `release` or `pull_request_target` trigger |
+| 6 | hooks | no `core.hooksPath`, no non-sample hook; `--no-verify` not used |
+
+### Push (2026-12-02): PUSHED (VERIFIED)
+
+`git push origin quanonic-local-m01-m03` was run **once**, with no other argument (environment only:
+`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`; no configuration changed). Result: exit 0,
+`d14de76..0c120cd  quanonic-local-m01-m03 -> quanonic-local-m01-m03` (fast-forward; the stored credential from the
+owner's earlier sign-in was used; no prompt, nothing entered).
+
+| Check (read-only, after the push) | Result |
+|---|---|
+| `git ls-remote origin refs/heads/quanonic-local-m01-m03` | `0c120cdcbf68eeb6bc2ec3e02b01d4e6e55b0511` = local HEAD |
+| Upstream | none configured (no `-u`) |
+| Local branches | unchanged (`backup-before-redact` 7cd520f, `fix-historical-retention` f224abc, `fix-nullable-evaluation-verdict` 8c5ab63, `fix/daily-pipeline-collision` f05ce23, `ibkr-paper-validation-fixes` 3eb8436, `main` 3a664d7, `quanonic-local-m01-m03` 0c120cd) |
+| `git status` / stash | only this file modified (this record) and the 5 protected untracked files; stash 0 |
+| Workflows triggered by the push | expected **none** (precondition 5); GitHub itself was not queried |
+| Merged, dispatched, deployed | nothing |
+| `main` on `origin` after the push (`git ls-remote`) | **`c03f9562…`** — it moved again after the Phase 1 fetch (`cc5bbcf`). Not fetched (one fetch only); its new commits are presumably the usual bot commits (`docs/index.html`, `data/archives/`), which would keep the pull request conflict-free — **NOT VERIFIED** (release plan step 6 checks it) |
+
+### Cleanup after the push
+
+The stdlib helpers (their SHA-256 are in `CHECKPOINT.md`) and the session-scratchpad recovery script were deleted
+after the push; the regression logs were moved from `_m07_verify` into `_m07_realdata\20261202T125410Z\reports\
+regression_logs\` and `_m07_verify` was deleted; `_m07_realdata` holds only `reports\`.

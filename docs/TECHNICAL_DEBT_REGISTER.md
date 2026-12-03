@@ -5558,3 +5558,23 @@ only legacy models), O-M06-10 (strict v2 JSON parsing), O-M06-11 (user-path occu
 questions O-M07-1…4 (`missions/M07_pre_merge_finalisation_2026_12_02/OWNER_DECISIONS_TOUCHED.md`). One search slip
 recorded (I-1: one `grep -r` without the file exclusions; no excluded content printed). Nothing here is evidence of
 predictive or trading value.
+
+## 2026-12-03 — Mission M07b: CI parity for the open pull request (local commit, branch push only; not merged, not deployed)
+
+The first pull-request run of `tests.yml` on GitHub (`main` ← `quanonic-local-m01-m03` at `0c120cd`) failed:
+7,048 tests, `FAILED (failures=1, errors=5, skipped=203)`. **Cause (recorded as a process finding):** the local
+regression of M01–M07 was not CI-identical — it used the development `.venv`, which had PyYAML although
+`requirements.txt` never listed it (5 errors: `ModuleNotFoundError: No module named 'yaml'` in four `tests/scripts`
+modules, a fifth importing one of them; 15 more tests silently skipped on CI for the same reason), and it excluded the
+20 protected-touching modules, one of which ran `signal_horizon_status.py --scenario` without `--db` (exit 2 since
+M02).
+
+**Fixed (implemented locally, TESTED):** `requirements.txt` pins `PyYAML==6.0.3`; `signal_horizon_status.py` accepts a
+missing `--db` only with `--scenario` (fixtures only; proven to open no database, statically and with
+`sqlite3.connect` patched to fail), every other mode still exits 2 and a protected `--db` is still refused; new guard
+`tests/safety/test_m07b_requirements_cover_imports.py` (fails on the old `requirements.txt`, proven). A CI-parity run
+(fresh Python 3.12 venv from `requirements.txt`, data-free copy with a disposable git repository, the exact
+`tests.yml` command) left no failure that would also fail on GitHub; the CI-parity run is now a required step before
+any push to a pull request (`docs/quanonic/TESTING_AND_QUALITY_ASSURANCE.md` §14). Open: whether to pin `numpy`
+explicitly (today provided by `pandas`; owner question O-M07b-1). Nothing here is evidence of predictive or trading
+value.

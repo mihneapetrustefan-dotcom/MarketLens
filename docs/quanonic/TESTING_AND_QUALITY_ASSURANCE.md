@@ -233,3 +233,39 @@ in `REAL_DATA_DIAGNOSTICS.md` and `SHADOW_COMPARISON.md`, and they prove nothing
 * Runs: Phase 0 and the merged tree 230 modules / 6,261 tests; final 232 modules / **6,295 tests**, 2 skips, only
   environmental failures (the 23 git sub-tests without `.git`, the Windows launcher case).
 * Counts, procedure and triage: [`missions/M07_pre_merge_finalisation_2026_12_02/REGRESSION_REPORT.md`](missions/M07_pre_merge_finalisation_2026_12_02/REGRESSION_REPORT.md).
+
+## 14. M07b: CI parity before any push to a pull request (2026-12-03)
+
+**What went wrong.** The first pull-request run of `tests.yml` on GitHub failed (7,048 tests:
+`FAILED (failures=1, errors=5, skipped=203)`) although every local regression of M01–M07 was clean. Two reasons:
+the local runs used the development `.venv` (which had PyYAML, never listed in `requirements.txt`), and they excluded
+the 20 protected-touching modules, one of which still ran `signal_horizon_status.py --scenario` without `--db`.
+
+**Fixes.** `requirements.txt` pins `PyYAML==6.0.3`; `signal_horizon_status.py --scenario` (fixtures only, opens no
+database) runs without `--db`, every other mode still requires it; `tests/safety/test_m07b_requirements_cover_imports.py`
+fails whenever a third-party import (static `ast` scan of `src/`, `scripts/`, `tests/`, root `*.py`) is not installed
+by `requirements.txt` (directly or as a documented hard dependency of a listed package; documented optional,
+always-guarded imports excepted).
+
+**Required step from now on — the CI-parity run.** Before any push to a branch that has an open pull request (and
+before asking the owner to open one), run the suite exactly as `tests.yml` does, in addition to the hermetic
+regression:
+
+1. a disposable folder outside the repository holding a DATA-FREE copy: `src/`, `scripts/`, `tests/` (all of it,
+   `tests/adaptive/` included), `.github/`, `config/`, `deploy/`, root `*.py`, `README.md`, `requirements.txt`,
+   `docs/quanonic/`, `docs/PHASE_25_9B_PREREGISTRATION.md`; never `data/`, `research/`, `docs/recovery/`, the V4 files,
+   the 5 pinned T7/T8 files, `.git/`, `.venv/`, any database, `*.jsonl` or `*.ledger`; pre-run checks (top level, no
+   database/ledger/JSONL, absolute-path scan) abort on a finding;
+2. a disposable `git init` + one commit in the copy (no remote) so the `git show HEAD:` sub-tests run as on CI;
+3. a FRESH virtual environment with the CI Python minor version (3.12), `python -m pip install -r requirements.txt`
+   and nothing else (never the development `.venv`);
+4. from the copy root, the exact `tests.yml` commands with `MARKETLENS_TEST_HERMETIC=1`, `PYTHONPATH=src`, every
+   secret/token/`IBKR_*`/`GITHUB_*`/`GH_*`/`QUANT_*` variable unset and the network black-holed:
+   `python -m unittest discover -s tests -t . -v`, then `python src/check_registry_collisions.py`;
+5. compare test by test with the last GitHub log when one exists, and classify every non-ok item: a failure that
+   would also fail on GitHub blocks the push.
+
+**Expected local-only differences (M07b run, Windows, Python 3.12.10):** the Windows launcher case
+(`test_second_supervisor_is_refused`, passes on Linux), and the tests that read research files under `docs/` other
+than the two copied (`docs/PHASE_25_9I_F6B_HANDOFF.json` and similar: 3 non-ok, about 60 more skipped) — they pass on
+GitHub, whose checkout has the whole `docs/`. Record: [`missions/M07b_ci_parity_fix_2026_12_03/CI_PARITY_RUN.md`](missions/M07b_ci_parity_fix_2026_12_03/CI_PARITY_RUN.md).
