@@ -26,16 +26,23 @@ import unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
 
-#: owner/action -> (commit SHA, tag in the comment, exact release with that SHA on 2026-12-01)
+#: owner/action -> (commit SHA, tag in the comment, exact release with that SHA).
+#: M08 (A6, owner decision D-M08-10): upgraded from the Node-20 releases of M05
+#: (checkout v4.4.0 11d5960a…, setup-python v5.6.0 a26af69b…, upload-artifact
+#: v4.6.2 ea165f8d…) to the latest Node-24 releases, resolved on 2026-12-04 the
+#: same way (lightweight tags; each SHA confirmed a commit object). Manifest:
+#: docs/quanonic/ci/ACTIONS_PINS.md (tests/safety/test_m08_actions_manifest.py).
 PINNED_ACTIONS = {
-    "actions/checkout": ("11d5960a326750d5838078e36cf38b85af677262", "v4", "v4.4.0"),
-    "actions/setup-python": ("a26af69be951a213d495a4c3e4e4022e16d87065", "v5", "v5.6.0"),
-    "actions/upload-artifact": ("ea165f8d65b6e75b540449e92b4886f43607fa02", "v4", "v4.6.2"),
+    "actions/checkout": ("3d3c42e5aac5ba805825da76410c181273ba90b1", "v7", "v7.0.1"),
+    "actions/setup-python": ("6d4fd22b20465ccc0f7354476588e8df7c9ca0e0", "v7", "v7.1.0"),
+    "actions/upload-artifact": ("cf430e030ddbb5b0abf93d22962f4752f3646cd9", "v7", "v7.0.2"),
 }
 #: References left on a tag because the SHA could not be established (none in M05).
 DEFERRED_ACTIONS = {}
 
 FROZEN_TRIGGERS = {
+    # M08 (A7): new manual workflow; its `on:` / `concurrency:` text is frozen as created.
+    "alert-selftest.yml": "942e70e6fb22cf76",
     "archive_articles.yml": "8f33e124f35407fb",
     "backfill_article_entities.yml": "a5db54df570e373e",
     "bootstrap_db_publication.yml": "6f158ae0f629620e",
@@ -120,7 +127,7 @@ class TestActionPinning(unittest.TestCase):
                 self.assertRegex(version, r"^[0-9a-f]{40}$", (name, line))
                 self.assertEqual(version, sha, (name, line))
                 self.assertEqual(rest.strip(), f"# {tag}", (name, line))
-        self.assertEqual(seen, 56)
+        self.assertEqual(seen, 58)   # M08: + alert-selftest.yml (checkout, setup-python)
 
     def test_no_sha_is_malformed_or_duplicated_per_action(self):
         for action, (sha, tag, release) in PINNED_ACTIONS.items():

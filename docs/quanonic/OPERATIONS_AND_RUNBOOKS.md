@@ -272,3 +272,15 @@ The reports exclude the protected D20 study in their SQL (`src/safety/protected_
 * **Stage 9** may print "REFUSED - PROTECTED PREDICTOR" (exit 1) when only pre-`feature-policy-v2` models exist or a
   legacy model has status `active`.
   Record: [`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).
+
+## R18. Post-launch hardening (M08, 2026-12-04; implemented locally, not deployed)
+
+* **Report and format versions** after M08 (additive; the M06 list above stays as history): `data-health-v3`,
+  **`version-comparison-v4`** (v3 + the `model_identity` section, O-M07-4), `model-monitoring-v2`,
+  `duplicate-comparisons-v2` (all under `protected-content-exclusion-v2`); trading-loop gate **`elig-v2`** (O-M07-3);
+  dashboard payload **`terminal-data-v2`**; public-exposure rule **`public-exposure-v1`**.
+* **Public-exposure audit** (counts and locations only, never values):
+  `python scripts/public_exposure_audit.py` (the allowlisted generated files under `docs/`; exit 1 on any NEVER-class
+  hit). `docs/recovery/` and `docs/QUANT_MODELS_V4_*` are refused even if named.
+* Record: [`missions/M08_post_launch_hardening_2026_12_04/`](missions/M08_post_launch_hardening_2026_12_04/)
+  (`VERSIONING_DECISIONS.md`).

@@ -1,0 +1,250 @@
+{
+ "attribution": {
+  "available": false
+ },
+ "backtests": {
+  "available": false,
+  "reason": "Phase 12 tables are not present in this database"
+ },
+ "broker_detail": {
+  "available": false
+ },
+ "challengers": {
+  "available": false
+ },
+ "constraints": {
+  "available": false
+ },
+ "current_recs": {},
+ "events": {
+  "available": false
+ },
+ "execution": {
+  "available": false,
+  "live_execution": false,
+  "reason": "Phase 14 tables are not present in this database"
+ },
+ "experiments": {
+  "available": false
+ },
+ "flow": [
+  {
+   "count": null,
+   "label": "Ingestie",
+   "unit": "articole"
+  },
+  {
+   "count": null,
+   "label": "Entitati",
+   "unit": "legaturi"
+  },
+  {
+   "count": null,
+   "label": "Evenimente",
+   "unit": "rapoarte"
+  },
+  {
+   "count": null,
+   "label": "Fuziune",
+   "unit": "evenimente"
+  },
+  {
+   "count": null,
+   "label": "Impact",
+   "unit": "studii"
+  },
+  {
+   "count": null,
+   "label": "Cercetare",
+   "unit": "observatii"
+  },
+  {
+   "count": null,
+   "label": "Caracteristici",
+   "unit": "valori"
+  },
+  {
+   "count": null,
+   "label": "Modele",
+   "unit": "modele"
+  },
+  {
+   "count": null,
+   "label": "Semnale",
+   "unit": "semnale"
+  }
+ ],
+ "health": {
+  "entity_coverage": null,
+  "latest_article": null,
+  "legacy_articles": 0,
+  "linked_articles": 0,
+  "news_table": "articles",
+  "oldest_article": null,
+  "size_bytes": null,
+  "sources": 0,
+  "total_articles": 0
+ },
+ "impact": {
+  "available": false
+ },
+ "legacy": {
+  "available": false
+ },
+ "lexicon": {
+  "DIVIDEND": {
+   "fired": false,
+   "phrases": [
+    "declares dividend",
+    "dividend increase",
+    "dividend cut",
+    "quarterly dividend",
+    "special dividend",
+    "raises its dividend"
+   ]
+  },
+  "EARNINGS": {
+   "fired": false,
+   "phrases": [
+    "quarterly earnings",
+    "quarterly results",
+    "quarterly revenue",
+    "earnings report",
+    "earnings call",
+    "beat estimates",
+    "missed estimates",
+    "fiscal quarter",
+    "q1 earnings",
+    "q2 earnings",
+    "q3 earnings",
+    "q4 earnings"
+   ]
+  },
+  "STOCK_SPLIT": {
+   "fired": false,
+   "phrases": [
+    "stock split",
+    "share split",
+    "2-for-1 split",
+    "3-for-1 split"
+   ]
+  }
+ },
+ "macro": {
+  "fomc": null,
+  "indicators": null,
+  "snapshots": null
+ },
+ "market_data": null,
+ "memory": {
+  "available": false
+ },
+ "meta": {
+  "daily_summary": null,
+  "db_size_mb": null,
+  "format_version": "terminal-data-v2",
+  "generated_at": "2026-12-04 12:00 UTC",
+  "generated_by": "fixture",
+  "protection": {
+   "exposure_rule": "public-exposure-v1",
+   "rule": "protected-content-exclusion-v2",
+   "withheld_items": 0
+  },
+  "runs": {
+   "generated_by": "fixture",
+   "last_confirmed_at": null,
+   "last_confirmed_by_stage": []
+  },
+  "total_companies": 389,
+  "total_sectors": 12,
+  "watchlist_count": 0
+ },
+ "models": {
+  "available": false
+ },
+ "operations": {
+  "available": false
+ },
+ "outcomes": {
+  "available": false
+ },
+ "paper": {
+  "available": false,
+  "is_paper": true,
+  "reason": "Phase 13 tables are not present in this database"
+ },
+ "portfolio": {
+  "available": false,
+  "reason": "Phase 11 tables are not present in this database"
+ },
+ "portfolio_result": null,
+ "price_history": null,
+ "rec_index": {},
+ "research": {
+  "available": false
+ },
+ "researchlab": {
+  "available": false
+ },
+ "risk_data": null,
+ "sector_summary": [
+  {
+   "company_count": 19,
+   "keyword_count": 4,
+   "name": "Automotive"
+  },
+  {
+   "company_count": 41,
+   "keyword_count": 4,
+   "name": "Cryptocurrency"
+  },
+  {
+   "company_count": 23,
+   "keyword_count": 7,
+   "name": "Energy"
+  }
+ ],
+ "signals": {
+  "available": false
+ },
+ "source_summary": null,
+ "tradingloop": {
+  "available": false,
+  "is_paper": true,
+  "kill_switch": false,
+  "mode": "off",
+  "reason": "Faza 25 nu a rulat inca pe aceasta baza de date"
+ },
+ "universe": [
+  {
+   "a": [
+    "Banca Transilvania",
+    "BT"
+   ],
+   "c": "bvb",
+   "n": "Banca Transilvania",
+   "s": "Financial Services",
+   "t": "TLV"
+  },
+  {
+   "a": [
+    "Hidroelectrica"
+   ],
+   "c": "bvb",
+   "n": "Hidroelectrica",
+   "s": "Energy",
+   "t": "H2O"
+  },
+  {
+   "a": [
+    "OMV Petrom",
+    "Petrom"
+   ],
+   "c": "bvb",
+   "n": "OMV Petrom",
+   "s": "Energy",
+   "t": "SNP"
+  }
+ ],
+ "unmapped": []
+}

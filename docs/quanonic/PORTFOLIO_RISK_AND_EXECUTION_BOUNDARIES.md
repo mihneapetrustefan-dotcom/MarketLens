@@ -282,3 +282,13 @@ signals stayed eligible.
   order is placed; a clean model's signal still trades experimentally); every existing eligibility test passes
   unchanged (`tests/trading/test_loop_lifecycle.py`). Record:
   [`missions/M07_pre_merge_finalisation_2026_12_02/`](missions/M07_pre_merge_finalisation_2026_12_02/).
+
+### M08 — the gate is versioned `elig-v2` (O-M07-3; implemented locally, not deployed)
+
+The M07 semantics above are now named **`elig-v2`** (`ELIGIBILITY_GATE_VERSION`, `src/domain/trading_loop_models.py`);
+`elig-v1` stays defined for provenance only (the pre-M07 gate). `EligibilityPolicy.version` defaults to `elig-v2`.
+Every new `signal_eligibility` row records the gate semantics that produced it in a new nullable column
+`gate_version` (additive migration; rows written before M08 keep `NULL`, never back-filled). **No behaviour change:**
+a protected-predictor model's signal is still refused in every session type, also under a policy object still labelled
+`elig-v1`, and the gate still fails closed (`tests/safety/test_m08_versions.py`). Record:
+[`missions/M08_post_launch_hardening_2026_12_04/`](missions/M08_post_launch_hardening_2026_12_04/).

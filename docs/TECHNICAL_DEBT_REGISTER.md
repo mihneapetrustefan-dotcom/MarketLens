@@ -5578,3 +5578,69 @@ missing `--db` only with `--scenario` (fixtures only; proven to open no database
 any push to a pull request (`docs/quanonic/TESTING_AND_QUALITY_ASSURANCE.md` §14). Open: whether to pin `numpy`
 explicitly (today provided by `pandas`; owner question O-M07b-1). Nothing here is evidence of predictive or trading
 value.
+
+## 2026-12-05 — Mission M08 Part A: post-launch hardening (one local commit on `quanonic-m08-hardening`; not pushed, not merged, not deployed)
+
+Branch `quanonic-m08-hardening` from `origin/main` `a7a5cc7`. Part A is engineering only and stops at owner gate G1
+(the `pipeline.yml` run of 2026-12-06, reviewed by the owner and the architect). Records:
+`docs/quanonic/missions/M08_post_launch_hardening_2026_12_04/` (`PART_A_REPORT.md`, `CHANGE_MANIFEST.md`,
+`OWNER_QUESTIONS.md` O-M08-1…11, `CHECKPOINT.md`).
+
+**Owner decisions recorded (M08 brief):** D-M08-1…6 and D-M08-8…12 APPROVED; **D-M08-7 REJECTED** — no second alert
+channel was built (a test checks it); D-M08-13: the community Code Review plugin is not used. **O-M07b-1: pin
+`numpy` explicitly — APPROVED in the M08 brief; this supersedes the owner's 2026-12-03 answer "keep it transitive"**
+(given in chat after M07b, never written into the repository). `requirements.txt` now pins `numpy==2.5.5`, the version
+a fresh install and the GitHub runner resolved (the latter REPORTED from the owner's saved CI log; `gh` unavailable).
+
+**Findings (new):**
+
+1. **HIGH — protected D20 content on the public dashboard (O-M08-1).** The A9.3 audit (counts and locations only) of
+   the published `docs/index.html` at `a7a5cc7` found 4 NEVER-class hits in three classes: protected experiment rows,
+   a protected-window impact row, the protected predictor's coverage row. They were first published 2026-08-31 and
+   2026-09-20 (git metadata). Cause: protection rule v2 was applied in the M04–M06 report scripts, never in the
+   dashboard generator. A second pass (A9.4.1) found 14 more collectors reading rule-constrained tables without the
+   rule (signals, outcomes, attribution, memory, research lab, challengers, execution, paper, trading loop and
+   others). Rows merely *linked* to the protected study carry no marker, so their presence on the live page is NOT
+   VERIFIED. Fixed in the generator (TESTED on synthetic data, not deployed); the live page and git history are owner
+   decisions (no published file was edited, no history rewritten).
+2. **MEDIUM — no "denylist harness" module exists (O-M08-10).** M05/M06 enforced it through the path guard, `mode=ro`
+   and rule v2 per query. M08 composes these into `src/safety/denylist_reader.py` (plus an SQLite authorizer); whether
+   it counts as the harness required by the brief for Part B is an owner decision. Until then Part B does not open
+   `_m08_realdata`.
+3. **MEDIUM — Security Guidance plugin (O-M08-2):** its commit/push/Stop reviewers could read protected files and send
+   them to the API if a credential or gateway CLI appears; inactive today (VERIFIED from its log and code).
+4. **MEDIUM — the two M04 report steps append their full Markdown to the public run summary (O-M08-6)**, including
+   sample identifiers and a runner path; not changed (workflow scope of the brief).
+5. **LOW — per-run counts exist only in step logs (O-M08-5); the publish step overwrites the parent pointer in its
+   state file**, so the A8 summary shows them as `n/a` with the reason.
+6. **LOW — page weight:** `docs/index.html` 800,412 bytes (gzip 134,071); the ≤350 KB target needs separate data
+   files, which `pipeline.yml` / `rebuild_dashboard.yml` would not commit (they add only `docs/index.html`): O-M08-8.
+   Compact JSON applied (−6.5 % of the data).
+7. **LOW — pooled aggregates** (e.g. the overall 5-day outcome aggregate) follow rule v2 unchanged and may pool rows of
+   protected-model signals (O-M08-9).
+8. **LOW — the owner view and the §52 leakage guards (O-M08-11).** The first A10 full run failed the outcome,
+   attribution and memory leakage guards: the new owner view named those tables in its row counts. The guards were
+   not changed; the owner view no longer counts those tables. Allowing it past the guards is an owner decision.
+9. **Pre-existing, unchanged:** actionlint `pipeline.yml:75:19 string should not be empty` (workflow edits outside
+   §2.6 not allowed); `run_daily.py` parses `SMTP_PORT` with `int()` outside `_safe_stage`, so a malformed port
+   secret stops the daily run before the stage loop (runbook note); blocker **B-1: `gh` is not installed** — the
+   numpy version of the last green `tests.yml` run and the post-merge checks need it.
+
+**Implemented locally (TESTED unless noted; nothing deployed):** A2 Pages build-risk guard; A3 `elig-v2` (trading-loop
+gate version recorded per decision; `elig-v1` kept for provenance) and `version-comparison-v4` (O-M07-3/4); A4 numpy
+pin and `DEPENDENCY_AUDIT.md`; A5 unique-index `--check` and guarded all-or-nothing `--apply`/`--rollback`
+(`RUNBOOK_UNIQUE_INDEXES.md`; not run on real data); A6 every `uses:` moved to the Node-24 releases (56 lines; no
+trigger, schedule, concurrency or permission change; proof only on GitHub after the merge, `POST_MERGE_WATCH.md`);
+A7 TLS-correct, redacted e-mail alerts, `alert-selftest.yml` (manual) and `RUNBOOK_ALERTS_GMAIL.md`; A8 a public-safe
+run health summary step in `daily.yml` and `pipeline.yml` (report-only, never fails the run); A9 the exposure
+manifest, scanner, sanitiser (including JSON-encoded strings), rule-v2 predicate in every constrained collector query
+with a structural guard, verdict labels, staleness indicator, compatibility with both data formats, and the local
+owner view (`scripts/build_owner_dashboard.py`, synthetic fixtures only; real build is B6).
+
+**Tests:** CI-parity run (fresh Python 3.12 venv from `requirements.txt`, data-free copy, the `tests.yml` command):
+7,162 tests, `FAILED (failures=1, skipped=155)`; the one failure is the pre-existing Windows capture-lock environment failure
+`tests.capture.test_supervisor_25_9g.TestLaunchGuards.test_second_supervisor_is_refused` (it passes on GitHub's Linux runner, REPORTED in M07b);
+registry-collision check exit 0. Against the A0 baseline (7,013 tests; `FAILED (failures=1, skipped=155)`): +149 tests, all in the 10 new `tests/safety/test_m08_*` modules; no existing module changed its count; the
+skipped set (155) and the failing test are identical.
+The first A10 full run also failed the three §52 leakage guards on the new owner view (finding 8);
+they were fixed without changing the guards, and the full run was repeated. Nothing here is evidence of predictive or trading value.

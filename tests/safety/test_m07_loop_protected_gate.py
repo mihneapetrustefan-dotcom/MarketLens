@@ -331,7 +331,8 @@ class TestStaticShape(unittest.TestCase):
 
     def test_the_policy_object_is_unchanged(self):
         policy = EligibilityPolicy()
-        self.assertEqual(policy.version, "elig-v1")
+        # M08 (A3, O-M07-3): the gate is versioned elig-v2; the fields are unchanged.
+        self.assertEqual(policy.version, "elig-v2")
         self.assertFalse(policy.allow_experimental_models)
         self.assertEqual(sorted(policy.as_dict()), sorted([
             "version", "min_confidence", "min_strength", "max_signal_age_hours", "max_price_age_days",

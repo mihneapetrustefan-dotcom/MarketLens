@@ -67,6 +67,26 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 #: silently replacing the other -- the convention since Phase 19.
 LOOP_METHOD_VERSION = "phase25-v1"
 
+#: M08 (A3, owner decision O-M07-3): the version of the eligibility GATE's
+#: semantics, recorded on every eligibility verdict (`SignalEligibility.
+#: gate_version`, the `signal_eligibility.gate_version` column, the audit
+#: detail) and as the default `EligibilityPolicy.version`.
+#:   elig-v1  the gate before M07: no protected-predictor test. Recorded for
+#:            provenance only; no code here evaluates it any more.
+#:   elig-v2  M07 4A (O-M06-12): a signal ANY of whose models has a stored
+#:            feature list containing a protected predictor is refused in
+#:            every session type, experimental included; refused for every
+#:            model-carrying signal when that check cannot be read.
+#: Rows written before M08 carry no gate version (NULL column): their
+#: semantics are told apart by their date, never reinterpreted.
+ELIGIBILITY_GATE_VERSION_V1 = "elig-v1"
+ELIGIBILITY_GATE_VERSION = "elig-v2"
+ELIGIBILITY_GATE_VERSIONS = {
+    ELIGIBILITY_GATE_VERSION_V1: "pre-M07 semantics (no protected-predictor test); provenance only",
+    ELIGIBILITY_GATE_VERSION: "M07 4A semantics: protected-predictor models refused in every session "
+                              "type; fail closed when the check cannot be read",
+}
+
 #: Quantum of the decision clock. Every cycle anchors to a boundary of
 #: this size, and that is what makes a re-run idempotent: Phase 11
 #: derives `decision_id` from `as_of`, so a wall-clock anchor would
@@ -347,6 +367,8 @@ class SignalEligibility:
     model_status: Optional[str] = None
     strategy_id: Optional[str] = None
     experimental: bool = False
+    #: M08 (A3, O-M07-3): the gate semantics that produced this verdict.
+    gate_version: str = ELIGIBILITY_GATE_VERSION
 
     def __post_init__(self):
         require_utc(self.evaluated_at, "evaluated_at")
@@ -360,7 +382,8 @@ class SignalEligibility:
                 "instrument_id": self.instrument_id, "code": self.code.value,
                 "detail": self.detail, "checks_performed": self.checks_performed,
                 "experimental": self.experimental,
-                "model_status": self.model_status}
+                "model_status": self.model_status,
+                "gate_version": self.gate_version}
 
 
 # ======================================================================

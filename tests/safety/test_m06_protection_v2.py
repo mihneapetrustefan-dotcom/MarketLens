@@ -227,7 +227,7 @@ class TestExcludeDerived(Fixture):
 class TestReportsUseV2(Fixture):
     def test_versions_are_bumped_and_record_the_rule(self):
         self.assertEqual(dhr.REPORT_VERSION, "data-health-v3")
-        self.assertEqual(vcr.REPORT_VERSION, "version-comparison-v3")
+        self.assertEqual(vcr.REPORT_VERSION, "version-comparison-v4")   # M08 (O-M07-4): v3 + model_identity
         self.assertEqual(mmr.REPORT_VERSION, "model-monitoring-v2")
         self.assertEqual(adc.REPORT_VERSION, "duplicate-comparisons-v2")
 

@@ -58,7 +58,10 @@ from src.safety.protected_content import PROTECTED_CONTENT_VERSION, exclusion_pr
 #: evaluations of d20/d60 models), applied in the SQL of every section.
 #: M06 (B, O-M05-11b): v3 = v2 under protection rule v2 (`excluded.rule` =
 #: protected-content-exclusion-v2). Derived rows stay ordinary (O-M05-10a).
-REPORT_VERSION = "version-comparison-v3"
+#: M08 (A3, owner decision O-M07-4): v4 = v3 plus the M07 `model_identity` section
+#: (trained models by model and feature-set version, pre-policy vs feature-policy-v2).
+#: No v3 field changed meaning; the bump marks the added section.
+REPORT_VERSION = "version-comparison-v4"
 #: Never read (D20 study, protected): windows/horizons and the predictor.
 EXCLUDED_WINDOWS = ("d20", "20d", "60d", "d60")
 EXCLUDED_FEATURES = ("market.return_60d",)

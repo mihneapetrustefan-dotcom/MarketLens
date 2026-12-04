@@ -25,3 +25,29 @@ No branch created or switched; no merge, rebase, reset, restore, stash, clean, t
 ## Result
 
 (appended after the commit and the push, in the working tree only)
+
+### Commit C (VERIFIED, 2026-12-03)
+
+| Field | Value |
+|---|---|
+| Identity check | noreply: yes |
+| Commit | **`b29bf209842855000409870045add150044fe20c`** |
+| Parent | `0c120cdcbf68eeb6bc2ec3e02b01d4e6e55b0511` (as expected) |
+| Files | 11 (+651 / −3: the 3 deletions are the replaced `add_db_arguments` / `guard_path` lines of `signal_horizon_status.py`) |
+| Pre-commit checks | staged = planned (11 = 11, `git --literal-pathspecs add` only); no protected, data, database, log or `_m07b_*` path; no binary; no unstaged change left; static checks 16/16 |
+
+### Push preconditions (checked immediately before the push)
+
+| # | Precondition | Result |
+|---|---|---|
+| 1 | `git ls-remote origin refs/heads/quanonic-local-m01-m03` = `0c120cd…`, an ancestor of HEAD | HOLDS (fast-forward) |
+| 2 | no tag or extra refspec | HOLDS (`push.followTags`, `remote.origin.push` unset; no hook) |
+| 3 | scan of the commits not on any remote (`b29bf20` only) | HOLDS: author and committer noreply; 651 added lines, 0 secret / account / e-mail / real-data-line hits; no protected path |
+| 4 | triggered workflows | `tests.yml` only (`pull_request` synchronize on the open PR; `contents: read`, no secret); no other workflow reacts to push or pull requests |
+
+### Push (2026-12-03): PUSHED (VERIFIED)
+
+`git push origin quanonic-local-m01-m03`, once, no other argument (environment only: `GIT_TERMINAL_PROMPT=0`,
+`GCM_INTERACTIVE=never`): exit 0, `0c120cd..b29bf20`. Afterwards (read-only): remote SHA = local HEAD `b29bf20…`; no
+upstream; every other branch unchanged; stash 0. The pull request's `tests.yml` re-runs on GitHub automatically; its
+result was not observed here.

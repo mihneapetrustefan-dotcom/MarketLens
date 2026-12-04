@@ -1,0 +1,264 @@
+"""
+tests/safety/test_m08_owner_view.py
+------------------------------------
+M08 (A9.5): the local owner view (`scripts/build_owner_dashboard.py`) and its
+database reader (`src/safety/denylist_reader.py`).
+
+  * the output guard refuses the repository working tree, any other git working
+    tree and protected paths -- before any input is read -- and accepts an
+    ordinary folder;
+  * the reader refuses protected paths, is read-only, and its authorizer denies
+    protected tables and columns, writes, ATTACH and pragmas;
+  * rows linked to the protected study (planted synthetic rows) never reach the
+    page; ordinary rows do; every model carries its verdict label;
+  * the publication ledger is validated and shown as asset names, hash prefixes
+    and parents; a tampered ledger is shown as INVALID;
+  * NEVER-class content makes the build refuse to write (exit 3);
+  * saved run summaries give status and staleness;
+  * the research-progress file parses into the five stages M09-M13.
+
+Synthetic files in temporary folders only; no real data is read.
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, ROOT)
+
+from src.pipeline import db_publication as pub  # noqa: E402
+from src.safety.denylist_reader import DenylistReader  # noqa: E402
+from src.safety.protected_paths import ProtectedPathError  # noqa: E402
+from tests.safety.test_m08_dashboard_exposure import HID, VIS, a_database_with_protected_links  # noqa: E402
+
+SCRIPT = os.path.join(ROOT, "scripts", "build_owner_dashboard.py")
+NOW = "2026-12-06T04:00:00+00:00"
+DIGEST_A, DIGEST_B = "a1" * 32, "b2" * 32
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("m08_build_owner_dashboard", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def a_ledger_text():
+    ledger = pub.Ledger()
+    first = pub.Identity(workflow="bootstrap_db_publication.yml", workflow_run="1001")
+    second = pub.Identity(workflow="pipeline.yml", workflow_run="1002")
+    pub.new_entry(ledger, "publication", first, recorded_at="2026-12-01T02:10:00.000000+00:00",
+                  parent_sha256=None, new_sha256=DIGEST_A, asset=f"marketlens-{DIGEST_A}.db",
+                  release_tag=pub.RELEASE_TAG, size_bytes=1000, bootstrap=True)
+    pub.new_entry(ledger, "publication", second, recorded_at="2026-12-06T03:30:00.000000+00:00",
+                  parent_sha256=DIGEST_A, new_sha256=DIGEST_B, asset=f"marketlens-{DIGEST_B}.db",
+                  release_tag=pub.RELEASE_TAG, size_bytes=1100, bootstrap=False)
+    return ledger.text()
+
+
+def a_summary(workflow, end, status="success", stages=(("Download database", "success"),)):
+    lines = ["## Run health summary (run-health-summary-v1)", "", "| Run | |", "|---|---|",
+             f"| Workflow | `{workflow}` |", "| Run type | scheduled run |",
+             f"| UTC end (this summary) | {end} |", f"| Job status so far | {status} |", "",
+             "| Stage | Outcome |", "|---|---|"] + [f"| {a} | {b} |" for a, b in stages] + [""]
+    return "\n".join(lines)
+
+
+class _Folder(unittest.TestCase):
+    def setUp(self):
+        self.mod = _module()
+        self.tmp = tempfile.mkdtemp(prefix="m08_owner_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.out = os.path.join(self.tmp, "_owner_view")
+
+    def write(self, rel, text, mode="w"):
+        path = os.path.join(self.tmp, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, mode, **({"encoding": "utf-8", "newline": "\n"} if mode == "w" else {})) as handle:
+            handle.write(text)
+        return path
+
+    def a_db_file(self):
+        path = os.path.join(self.tmp, "copy", "marketlens.db")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        source, target = a_database_with_protected_links(), sqlite3.connect(path)
+        source.backup(target)
+        target.execute("CREATE TABLE d20_labels (observation_id TEXT, value REAL)")
+        target.execute("CREATE TABLE notes (note_id TEXT, protected_flag INTEGER)")
+        target.commit()
+        target.close()
+        source.close()
+        return path
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.mod.main(["--now", NOW, *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def page(self):
+        with open(os.path.join(self.out, self.mod.OUTPUT_NAME), encoding="utf-8") as handle:
+            return handle.read()
+
+
+class TestTheOutputGuard(_Folder):
+    def test_the_repository_and_its_subfolders_are_refused(self):
+        for target in (ROOT, os.path.join(ROOT, "docs"), os.path.join(ROOT, "docs", "owner_view_new")):
+            with self.assertRaises(self.mod.OutputRefused, msg=target):
+                self.mod.check_output_dir(target)
+
+    def test_any_git_working_tree_is_refused(self):
+        os.makedirs(os.path.join(self.tmp, "other_repo", ".git"))
+        with self.assertRaises(self.mod.OutputRefused):
+            self.mod.check_output_dir(os.path.join(self.tmp, "other_repo", "sub", "view"))
+
+    def test_a_protected_path_is_refused(self):
+        with self.assertRaises(self.mod.OutputRefused):
+            self.mod.check_output_dir(os.path.join(self.tmp, "docs", "recovery"))
+
+    def test_an_ordinary_folder_is_accepted(self):
+        self.assertEqual(self.mod.check_output_dir(self.out), os.path.realpath(self.out))
+
+    def test_refusal_comes_before_any_input_is_read(self):
+        code, text = self.run_main("--out", os.path.join(ROOT, "docs"),
+                                   "--db", os.path.join(self.tmp, "missing.db"))
+        self.assertEqual(code, self.mod.EXIT_REFUSED)
+        self.assertIn("inside this repository", text)
+        self.assertNotIn("missing.db", text)
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "docs", self.mod.OUTPUT_NAME)))
+
+    def test_the_default_is_outside_the_repository(self):
+        self.assertEqual(os.path.basename(self.mod.DEFAULT_OUT), "_owner_view")
+        self.assertFalse(os.path.normcase(os.path.realpath(self.mod.DEFAULT_OUT)).startswith(
+            os.path.normcase(os.path.realpath(ROOT)) + os.sep))
+
+
+class TestTheDenylistReader(_Folder):
+    def setUp(self):
+        super().setUp()
+        self.reader = DenylistReader(self.a_db_file())
+        self.addCleanup(self.reader.close)
+
+    def test_protected_paths_are_refused_before_opening(self):
+        for path in (os.path.join(self.tmp, "data", "marketlens.db"),
+                     os.path.join(self.tmp, "research", "protected_tests", "x.db")):
+            with self.assertRaises(ProtectedPathError):
+                DenylistReader(path)
+
+    def test_a_protected_table_or_column_cannot_be_read(self):
+        for sql in ("SELECT * FROM d20_labels", "SELECT COUNT(*) FROM d20_labels",
+                    "SELECT protected_flag FROM notes", "SELECT * FROM notes"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=sql):
+                self.reader.rows(sql)
+        self.assertGreaterEqual(self.reader.denied, 4)
+        self.assertEqual(self.reader.rows("SELECT note_id FROM notes"), [])
+
+    def test_writes_attach_and_pragmas_are_denied(self):
+        for sql in ("INSERT INTO notes (note_id) VALUES ('x')", "DELETE FROM signals",
+                    "CREATE TABLE t (a)", "DROP TABLE notes", "ATTACH DATABASE ':memory:' AS other",
+                    "PRAGMA journal_mode", "PRAGMA query_only = OFF", "PRAGMA table_info(d20_labels)"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=sql):
+                self.reader.rows(sql)
+
+    def test_rule_v2_is_available_for_every_query(self):
+        self.assertEqual(self.reader.keep("d20_labels"), "1=0")
+        visible = self.reader.rows(f"SELECT signal_id FROM signals WHERE {self.reader.keep('signals')}")
+        self.assertEqual(visible, [(f"sig-{VIS}",)])
+
+
+class TestTheBuild(_Folder):
+    def setUp(self):
+        super().setUp()
+        self.db = self.a_db_file()
+        self.ledger = self.write("inputs/db-publications.jsonl", a_ledger_text())
+        self.write("summaries/pipeline_20261206.md",
+                   a_summary("octo/example/.github/workflows/pipeline.yml@refs/heads/main", "2026-12-06 03:40:00 UTC",
+                             stages=(("Download database", "success"), ("Train models", "failure"))))
+        self.write("summaries/daily_20261204.md", a_summary("daily.yml", "2026-12-04 21:20:00 UTC"))
+        self.write("summaries/data-health/data_health_20261206T030000Z.json",
+                   json.dumps({"sections": {"review_cases": {"open": 3}}, "errors": []}))
+
+    def build(self, *extra):
+        return self.run_main("--out", self.out, "--db", self.db, "--ledger", self.ledger,
+                             "--summaries", os.path.join(self.tmp, "summaries"), *extra)
+
+    def test_the_page_is_written_without_protected_links(self):
+        code, text = self.build()
+        self.assertEqual(code, 0, text)
+        page = self.page()
+        self.assertNotIn(HID, page)
+        self.assertIn(f"sig-{VIS}", page)
+        self.assertIn(f"pr-{VIS}", page)
+        self.assertIn("denied operations: 0", page)
+
+    def test_every_model_carries_its_verdict(self):
+        self.build()
+        page = self.page()
+        self.assertIn("EXPERIMENTAL", page)
+        self.assertIn("r_squared=-0.1", page)                              # the stored baseline comparison
+
+    def test_the_ledger_chain_shows_names_prefixes_and_parents(self):
+        self.build()
+        page = self.page()
+        self.assertIn("valid chain: 2 entries", page)
+        self.assertIn(f"marketlens-{DIGEST_B}.db", page)
+        self.assertIn(DIGEST_A[:12], page)
+        self.assertIn("bootstrap", page)
+
+    def test_a_tampered_ledger_is_shown_invalid(self):
+        text = a_ledger_text().replace('"size_bytes":1100', '"size_bytes":1101')
+        self.assertNotEqual(text, a_ledger_text())
+        self.ledger = self.write("inputs/db-publications.jsonl", text)
+        code, _ = self.build()
+        self.assertEqual(code, 0)
+        self.assertIn("INVALID (ledger_corrupt)", self.page())
+        self.assertNotIn(DIGEST_B[:12], self.page())
+
+    def test_status_and_staleness_come_from_the_saved_summaries(self):
+        self.build()
+        page = self.page()
+        self.assertIn("STALE: daily.yml", page)                            # 30.7 h > 24 h
+        self.assertIn("Train models: failure", page)
+        self.assertIn("pipeline.yml", page)
+        self.assertIn("Open fusion review cases", page)
+
+    def test_never_class_content_makes_the_build_refuse(self):
+        page = "<html><body>" + "exp-d20-reversal-anchor-v2-protected" + "</body></html>"
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.mod.write_view(page, self.out)
+        self.assertEqual(code, self.mod.EXIT_NEVER)
+        self.assertFalse(os.path.exists(os.path.join(self.out, self.mod.OUTPUT_NAME)))
+        self.assertNotIn("anchor-v2", err.getvalue())                      # pattern names only
+
+    def test_never_class_rows_in_inputs_are_withheld(self):
+        self.write("summaries/leak.md", a_summary("daily.yml", "2026-12-05 21:20:00 UTC", status="failure",
+                                                  stages=(("contact owner.inbox@example.org", "failure"),)))
+        code, text = self.build()
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("example.org", self.page())
+        self.assertIn("items withheld by the exposure rule: 1", self.page())
+
+    def test_without_inputs_every_section_says_not_provided(self):
+        code, _ = self.run_main("--out", self.out, "--progress", os.path.join(self.tmp, "none.md"))
+        self.assertEqual(code, 0)
+        self.assertIn(self.mod.NA, self.page())
+
+
+class TestResearchProgress(unittest.TestCase):
+    def test_the_progress_file_has_the_five_stages(self):
+        mod = _module()
+        progress = mod.research_progress(mod.DEFAULT_PROGRESS)
+        self.assertEqual([row[0] for row in progress["rows"]], ["M09", "M10", "M11", "M12", "M13"])
+        self.assertEqual(progress["columns"][:3], ["Stage", "Title", "Status"])
+
+
+if __name__ == "__main__":
+    unittest.main()

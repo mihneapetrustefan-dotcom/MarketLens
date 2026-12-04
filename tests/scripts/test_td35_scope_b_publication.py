@@ -714,6 +714,9 @@ INVENTORY = {
     "verify_phases.yml": "reader",
     "migrate_db_to_release.yml": "retired", "bootstrap_db_publication.yml": "bootstrap",
     "tests.yml": "none", "test_email.yml": "none",
+    # M08 (A7): a manual, data-free alert self-test e-mail; it reads no database and
+    # publishes nothing. New at M08, so it has no HEAD version to compare.
+    "alert-selftest.yml": "none",
     # M04 (P1): a manual, read-only report. It downloads the published database
     # and never publishes; new at M04, so it has no HEAD version to compare.
     "version_comparison.yml": "report",

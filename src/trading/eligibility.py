@@ -44,7 +44,8 @@ from typing import Any, Dict, List, Optional, Sequence, Set
 
 from src.domain.signal_models import Signal, SignalDirection, SignalStatus
 from src.domain.trading_loop_models import (
-    LOOP_METHOD_VERSION, EligibilityCode, SignalEligibility, require_utc,
+    ELIGIBILITY_GATE_VERSION, LOOP_METHOD_VERSION, EligibilityCode, SignalEligibility,
+    require_utc,
 )
 
 #: A signal whose information cutoff is older than this is stale for
@@ -115,8 +116,13 @@ class EligibilityPolicy:
     Versioned because §29 requires a session's configuration to be
     pinned: a policy that changed mid-session would make the session's
     conversion rate uninterpretable.
+
+    M08 (A3, owner decision O-M07-3): the default is `elig-v2`, the gate
+    semantics since M07 4A (protected-predictor refusal); `elig-v1` names
+    the pre-M07 gate and is recorded for provenance only
+    (`src.domain.trading_loop_models.ELIGIBILITY_GATE_VERSIONS`).
     """
-    version: str = "elig-v1"
+    version: str = ELIGIBILITY_GATE_VERSION
     min_confidence: float = 0.0
     min_strength: float = 0.0
     max_signal_age_hours: float = DEFAULT_MAX_SIGNAL_AGE_HOURS
@@ -225,7 +231,10 @@ class EligibilityGate:
                 method_version=self.method_version,
                 trained_model_id=model_id, model_status=status or None,
                 strategy_id=strategy_of(signal),
-                experimental=experimental)
+                experimental=experimental,
+                # M08 (A3): the semantics of THIS code, whatever label the
+                # policy object carries.
+                gate_version=ELIGIBILITY_GATE_VERSION)
 
         # ---- lifecycle -------------------------------------------
         checks += 1
