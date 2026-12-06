@@ -261,7 +261,17 @@ class TestBothDataFormatsRender(unittest.TestCase):
             published = _data_of(fh.read())
         version = published.get("meta", {}).get("format_version")
         self.assertIn(version, (None, dash.DASHBOARD_FORMAT_VERSION))
-        required = self.old if version is None else self.new
+        if version is None:                                   # a page published before M08
+            required = self.old
+        else:
+            # M08 Part B (P6, P8, P10, P11): a page in the current format is the public
+            # projection. Its owner-only sections are absent by design, so they are not
+            # required; they must be absent, and the page must carry the public-view marker.
+            # An unprojected page therefore fails here.
+            public_view = (published.get("meta") or {}).get("public_view") or {}
+            self.assertEqual(public_view.get("version"), dash.PUBLIC_VIEW_VERSION)
+            self.assertEqual(sorted(set(dash.OWNER_ONLY_SECTIONS) & set(published)), [])
+            required, _removed = dash.public_projection(self.new)
         self.assertEqual(sorted(set(required) - set(published)), [])
         DashboardGenerator().render_page(published)          # the current template accepts it
 

@@ -5813,3 +5813,60 @@ check, data-free copy).
      `build_payload`, projects. Every path that writes `docs/index.html` goes through `generate_report` (VERIFIED by
      the reviewer). A fail-closed check in `render_page` would need the fixture tests changed. Deferred to M09.
 
+## 2026-12-06 (fourth entry today) — M08 post-merge check: the live `docs/signals.html` was still the pre-M08 page (replacement in the working tree; not committed, not pushed, not deployed)
+
+PR 5 was merged (`fb5a081`) and *Rebuild Dashboard (All Phases)* pushed `f205f06`. A read-only check then ran
+`scripts/public_exposure_audit.py` on copies of the two public pages from `origin/main`, outside the repository:
+
+- **`docs/index.html`:** 0 NEVER-class hits; 1 INFO hit, the protection rule's version name in
+  `meta.protection.rule`. All 23 owner-only paths (P6 7, P8 3, P10 10, P11 3) are absent and listed as unpublished.
+  The "not investment advice" notice is visible. 423,557 bytes: the 350 KB target is still not met (P13). TESTED.
+- **P9 not exercised:** the four lists that can hold a person's name are empty or absent on this page. NOT VERIFIED
+  on live data.
+- **Daily summary not on this page:** the B9 F1 filter was not exercised. Check the first page `daily.yml` writes.
+- **Finding: `docs/signals.html` was still the page written on 2026-09-04 (`32971a2`).** It carried the per-signal
+  table (5 rows: instrument, direction, status, strength, confidence, expected return and more), which P6 makes
+  owner-only, and it lacked the M08 notice. It had 0 NEVER-class hits. TESTED.
+  - Cause: the M08 change to `scripts/evaluate_signals.py` takes effect only when `evaluate_signals.yml` runs. That
+    workflow is manual-dispatch only, and O-M08-14 recommends not dispatching it while it scores on the d20 label.
+  - The post-merge rebuild writes `docs/index.html` only.
+  - Whether the old page's cohort figures meet protection rule v2 is NOT VERIFIED: the page predates rule v2 there.
+
+**Owner decision (b), 2026-12-06:** replace the live page with a static one that has no per-signal table and runs no
+scoring.
+
+- The replacement keeps the page's title and look, shows the notice, says the page is withdrawn, and shows no
+  figures.
+- The old cohort and suppression tables are dropped too: they came from the same scoring that O-M08-14 questions
+  (fail closed).
+- Audit: 0 NEVER-class hits, no table, no external request, 1,968 bytes. TESTED.
+- Not committed, not pushed, not deployed.
+
+**Open:** a later `evaluate_signals.yml` run would overwrite this page with the M08 version (aggregates only, rule
+v2), which still scores on the d20 label until O-M08-14 is settled.
+
+## 2026-12-06 (fifth entry today) — M08 post-merge: `main` fails one test since the rebuild; the test now knows the public view (second commit on PR 6; not merged, not deployed)
+
+PR 6's `Tests` run 47687784557 failed: 7,380 tests, 1 failure, 187 skipped. The failing test is
+`tests.safety.test_m08_dashboard_exposure.TestBothDataFormatsRender.test_the_published_page_if_present_has_a_known_format`.
+
+- **Cause:** the test reads the committed `docs/index.html`. For a page in the current format it required every
+  top-level section of the full-format fixture. The rebuilt page on `main` (`f205f06`) is the public projection
+  (`public-view-v1`), which leaves out the 14 owner-only sections by design. Part A wrote the test; Part B changed the
+  public format and did not update it. The failure reproduces on a data-free copy of `main` alone. TESTED.
+- **Why no earlier run saw it:**
+  - Every run before PR 6 had the pre-rebuild page: the local runs, PR 5's CI, and `main`'s run for the merge
+    `fb5a081` (success).
+  - `f205f06` was pushed by the workflow, and no `Tests` run exists for it: a commit pushed by a workflow does not
+    start other workflows.
+  - For `8dff2c3` no unit tests ran before the push, only the exposure audit, a structural check, the pre-push scan
+    and a trial merge. A run on the branch alone would have passed, because the branch was behind `main`.
+- **Fix (owner approval):** a current-format page must now carry the `public-view-v1` marker and none of the
+  owner-only sections, and it must have every section of the projected fixture.
+  - Dropped requirement: the 14 owner-only sections are no longer required; they must be absent instead.
+  - Unchanged: the pre-M08 branch and the render check.
+  - Stricter: an unprojected full page, which the old test accepted, now fails.
+  - Mutation checks: 4 good pages pass and 4 bad pages fail. TESTED.
+- **Open, candidate for M09:** commits pushed by workflows (`daily.yml`, `pipeline.yml`, the rebuild) never run
+  `Tests`, so the published-page test only runs when a person pushes or opens a pull request.
+
