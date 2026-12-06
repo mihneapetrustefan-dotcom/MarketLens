@@ -65,7 +65,7 @@ unauthenticated reads), and Part B (B1 run list and logs, B1.4 release download,
 |---|---|---|
 | Branch before | `quanonic-local-m01-m03` | yes (brief §0) |
 | Uncommitted before | ` M` M07b `COMMIT_RECORD.md` (+26 lines, an append); `??` the 3 `docs/QUANT_MODELS_V4_*` and `docs/recovery/` (never read; untracked since before M07) | yes (only the expected append) |
-| Snapshot | `C:\Users\mihne\Documents\marketlens\_snapshots\M08_preflight_20261204T172014Z\docs\quanonic\missions\M07b_ci_parity_fix_2026_12_03\COMMIT_RECORD.md`, SHA-256 `837faab345b07128a218249219a5497330b5e6708b5bcd041167ee46bf2788ea`, copy = source | yes |
+| Snapshot | `C:\Users\<user>\Documents\marketlens\_snapshots\M08_preflight_20261204T172014Z\docs\quanonic\missions\M07b_ci_parity_fix_2026_12_03\COMMIT_RECORD.md`, SHA-256 `837faab345b07128a218249219a5497330b5e6708b5bcd041167ee46bf2788ea`, copy = source | yes |
 | `git fetch origin` | `origin/main` = `a7a5cc75bdcb68909c1ccb563af3fd35efad1c2a` ("Actualizare automata 2026-12-04 10:41 UTC"), after the PR #4 merge `353222a` and the production dashboard commits | yes |
 | Branch | `git switch -c quanonic-m08-hardening origin/main`: git carried the append (no stash needed). Note: creating a branch from a remote-tracking branch sets its upstream to `origin/main` automatically (git's default `branch.autoSetupMerge`); nothing is pushed, and B10's `git push -u origin quanonic-m08-hardening` sets the upstream to the M08 branch | yes |
 | Carried append | working-tree SHA-256 `837faab3…88ea` = snapshot | yes |
@@ -75,7 +75,7 @@ unauthenticated reads), and Part B (B1 run list and logs, B1.4 release download,
 
 ### A0.8 — M08 test baseline (CI parity, brief §2.9)
 
-Workspace `C:\Users\mihne\Documents\marketlens\_m08_ci_parity\baseline_20261204T172448Z\` (outside the repository):
+Workspace `C:\Users\<user>\Documents\marketlens\_m08_ci_parity\baseline_20261204T172448Z\` (outside the repository):
 data-free copy of HEAD `a7a5cc7` + the carried append (1,043 files; 55 filtered out by path), disposable `git init`
 (no remote), fresh venv from `requirements.txt` with Python 3.12, `PYTHONPATH=src`, `MARKETLENS_TEST_HERMETIC=1`,
 network black-holed (dead proxies), `python -m unittest discover -s tests -t . -v`, then

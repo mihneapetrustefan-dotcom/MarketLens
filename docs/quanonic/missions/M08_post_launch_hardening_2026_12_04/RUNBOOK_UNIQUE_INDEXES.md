@@ -34,7 +34,7 @@ typed in **PowerShell**. Expected duration: 20–30 minutes.
 3. Get the merged code:
 
    ```powershell
-   cd "C:\Users\mihne\Documents\marketlens\claude code"
+   cd "$env:USERPROFILE\Documents\marketlens\claude code"
    git fetch origin
    git status
    ```
@@ -53,7 +53,7 @@ typed in **PowerShell**. Expected duration: 20–30 minutes.
 $repo = "<owner>/MarketLens"
 $w = "$env:USERPROFILE\Documents\marketlens\_index_migration\$(Get-Date -Format yyyyMMddTHHmmss)"
 New-Item -ItemType Directory -Force $w | Out-Null
-$py = "C:\Users\mihne\Documents\marketlens\claude code\.venv\Scripts\python.exe"
+$py = "$env:USERPROFILE\Documents\marketlens\claude code\.venv\Scripts\python.exe"
 ```
 
 (The tool refuses any database inside the repository folder, and every protected path.)
