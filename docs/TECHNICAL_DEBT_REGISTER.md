@@ -5813,3 +5813,35 @@ check, data-free copy).
      `build_payload`, projects. Every path that writes `docs/index.html` goes through `generate_report` (VERIFIED by
      the reviewer). A fail-closed check in `render_page` would need the fixture tests changed. Deferred to M09.
 
+## 2026-12-06 (fourth entry today) — M08 post-merge check: the live `docs/signals.html` was still the pre-M08 page (replacement in the working tree; not committed, not pushed, not deployed)
+
+PR 5 was merged (`fb5a081`) and *Rebuild Dashboard (All Phases)* pushed `f205f06`. A read-only check then ran
+`scripts/public_exposure_audit.py` on copies of the two public pages from `origin/main`, outside the repository:
+
+- **`docs/index.html`:** 0 NEVER-class hits; 1 INFO hit, the protection rule's version name in
+  `meta.protection.rule`. All 23 owner-only paths (P6 7, P8 3, P10 10, P11 3) are absent and listed as unpublished.
+  The "not investment advice" notice is visible. 423,557 bytes: the 350 KB target is still not met (P13). TESTED.
+- **P9 not exercised:** the four lists that can hold a person's name are empty or absent on this page. NOT VERIFIED
+  on live data.
+- **Daily summary not on this page:** the B9 F1 filter was not exercised. Check the first page `daily.yml` writes.
+- **Finding: `docs/signals.html` was still the page written on 2026-09-04 (`32971a2`).** It carried the per-signal
+  table (5 rows: instrument, direction, status, strength, confidence, expected return and more), which P6 makes
+  owner-only, and it lacked the M08 notice. It had 0 NEVER-class hits. TESTED.
+  - Cause: the M08 change to `scripts/evaluate_signals.py` takes effect only when `evaluate_signals.yml` runs. That
+    workflow is manual-dispatch only, and O-M08-14 recommends not dispatching it while it scores on the d20 label.
+  - The post-merge rebuild writes `docs/index.html` only.
+  - Whether the old page's cohort figures meet protection rule v2 is NOT VERIFIED: the page predates rule v2 there.
+
+**Owner decision (b), 2026-12-06:** replace the live page with a static one that has no per-signal table and runs no
+scoring.
+
+- The replacement keeps the page's title and look, shows the notice, says the page is withdrawn, and shows no
+  figures.
+- The old cohort and suppression tables are dropped too: they came from the same scoring that O-M08-14 questions
+  (fail closed).
+- Audit: 0 NEVER-class hits, no table, no external request, 1,968 bytes. TESTED.
+- Not committed, not pushed, not deployed.
+
+**Open:** a later `evaluate_signals.yml` run would overwrite this page with the M08 version (aggregates only, rule
+v2), which still scores on the d20 label until O-M08-14 is settled.
+
