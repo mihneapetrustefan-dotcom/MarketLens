@@ -5845,3 +5845,28 @@ scoring.
 **Open:** a later `evaluate_signals.yml` run would overwrite this page with the M08 version (aggregates only, rule
 v2), which still scores on the d20 label until O-M08-14 is settled.
 
+## 2026-12-06 (fifth entry today) — M08 post-merge: `main` fails one test since the rebuild; the test now knows the public view (second commit on PR 6; not merged, not deployed)
+
+PR 6's `Tests` run 47687784557 failed: 7,380 tests, 1 failure, 187 skipped. The failing test is
+`tests.safety.test_m08_dashboard_exposure.TestBothDataFormatsRender.test_the_published_page_if_present_has_a_known_format`.
+
+- **Cause:** the test reads the committed `docs/index.html`. For a page in the current format it required every
+  top-level section of the full-format fixture. The rebuilt page on `main` (`f205f06`) is the public projection
+  (`public-view-v1`), which leaves out the 14 owner-only sections by design. Part A wrote the test; Part B changed the
+  public format and did not update it. The failure reproduces on a data-free copy of `main` alone. TESTED.
+- **Why no earlier run saw it:**
+  - Every run before PR 6 had the pre-rebuild page: the local runs, PR 5's CI, and `main`'s run for the merge
+    `fb5a081` (success).
+  - `f205f06` was pushed by the workflow, and no `Tests` run exists for it: a commit pushed by a workflow does not
+    start other workflows.
+  - For `8dff2c3` no unit tests ran before the push, only the exposure audit, a structural check, the pre-push scan
+    and a trial merge. A run on the branch alone would have passed, because the branch was behind `main`.
+- **Fix (owner approval):** a current-format page must now carry the `public-view-v1` marker and none of the
+  owner-only sections, and it must have every section of the projected fixture.
+  - Dropped requirement: the 14 owner-only sections are no longer required; they must be absent instead.
+  - Unchanged: the pre-M08 branch and the render check.
+  - Stricter: an unprojected full page, which the old test accepted, now fails.
+  - Mutation checks: 4 good pages pass and 4 bad pages fail. TESTED.
+- **Open, candidate for M09:** commits pushed by workflows (`daily.yml`, `pipeline.yml`, the rebuild) never run
+  `Tests`, so the published-page test only runs when a person pushes or opens a pull request.
+
