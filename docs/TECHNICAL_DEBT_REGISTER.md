@@ -5644,3 +5644,105 @@ registry-collision check exit 0. Against the A0 baseline (7,013 tests; `FAILED (
 skipped set (155) and the failing test are identical.
 The first A10 full run also failed the three §52 leakage guards on the new owner view (finding 8);
 they were fixed without changing the guards, and the full run was repeated. Nothing here is evidence of predictive or trading value.
+
+## 2026-12-06 — Mission M08 Part B: owner decisions P1–P21 applied in local code (not committed, not pushed, not merged, not deployed)
+
+Owner addendum after gate G1 (run 47634219165). Records: `docs/quanonic/missions/M08_post_launch_hardening_2026_12_04/`
+(`CHECKPOINT.md`, `OWNER_QUESTIONS.md` Part B table and O-M08-12 to O-M08-14, `evidence/`). Nothing below is evidence
+of predictive or trading value.
+
+**Findings:**
+
+1. **HIGH — the protected D20 study is treated as potentially seen since 2026-08-31 (P4).** The public page carried
+   protected rows from that date: 2 experiment rows, 1 event-impact row at a protected window, and 1 coverage row of
+   the protected predictor. No confirmatory claim may rest on the study, and a future confirmatory test needs a new
+   sealed holdout (M10). The protections stay and history is not rewritten (P3).
+   Record: `docs/quanonic/methodology/D20_BLINDNESS_STATUS.md`. VERIFIED (counts and git metadata only).
+2. **HIGH, closed in local code — `denylist-reader-v1` missed identifier-form protected column names.** Examples:
+   `…_60d`, `market_return_60d`. The §2.1.3 acceptance test found the gap on the real copy, which holds **0** such
+   columns, so nothing protected was read. The diagnostics stopped as required. `denylist-reader-v2` only adds
+   denials: excluded windows as name tokens and the predictor's identifier spellings. It passes every applicable
+   check (TESTED). Whether the diagnostics may resume is owner question **O-M08-12**. Until then the B2–B4 database
+   counts, the P20 coverage counts, B6 and B8 have not run. Record: `evidence/HARNESS_ACCEPTANCE.md`.
+3. **MEDIUM — the protected predictor's coverage line is in the public stage 7 logs of past `pipeline.yml` runs.** It
+   is one percentage line per run, not a value (seen in run 47634219165 and earlier). **P21:** stage scripts now run
+   under `src/safety/stage_output.py` (`stage-output-filter-v1`). It replaces protected lines in printed
+   output only. Stored data, computations and exit codes are unchanged; the test proves byte-identical databases.
+   Past logs are not touched (GitHub retention; no history action, P3). TESTED.
+4. **MEDIUM — `scripts/evaluate_signals.py` scores signals on the protected d20 label** (`HORIZONS`). It stores and
+   prints those evaluations. The workflow is manual dispatch only; the last run was 2026-09-04. The public
+   `docs/signals.html` now shows aggregates only:
+   - no per-signal table (P6);
+   - no evaluation at a protected window;
+   - printed output filtered (P21).
+
+   Scoring is unchanged. Owner question **O-M08-14**; recommendation: a new evaluation version in M09; do not
+   dispatch the workflow until then. TESTED (display); VERIFIED (code reading).
+5. **MEDIUM — TD-25 (Polygon `SPY` 403): probable root cause found.** Display-only "now" anchors made the benchmark
+   ask for current-day minute bars. The plan does not serve the current day before it ends (REPORTED, vendor
+   documentation). **P20:** `SPY` minute requests now follow event anchors only.
+
+   The stage 4 line "of which skipped (not covered by Polygon)" was not a subset of the line above it. It now reads
+   as a separate count.
+
+   TESTED (synthetic; no API call). The effect on a real run and the database coverage are NOT VERIFIED.
+   Owner question **O-M08-13**. Record: `evidence/POLYGON_DIAGNOSIS.md`.
+6. **LOW — B2 (signals):** run 47634219165 created 3 signals and skipped 629 as duplicates. From the code
+   (`src/signals/engine.py`), a duplicate is the same strategy, versions, instrument and information state. It is
+   counted and not written, so regeneration over unchanged information is idempotent by design. VERIFIED (code and
+   log). Whether any of the 3 links to a protected model needs the database: NOT VERIFIED (O-M08-12).
+7. **LOW — B3 (feature revisions):** stage 7 recorded 32,665 revisions on the first new-code run and 237 on run
+   47634219165; stage 6 recorded about 190 on both.
+
+   A revision is written when the digest of `value_json, as_of, source, feature_version, calculation` changes
+   (`src/research/revisions.py`). The first run's count fits a one-time change of a digested column for almost every
+   row. Which column, and whether about 200 per run is legitimate steady state or churn, needs the database.
+   NOT VERIFIED (O-M08-12).
+8. **LOW — a stale comment in `pipeline.yml`.** The comment above the data-health step (around line 400) still says
+   the report's JSON and Markdown go to the run summary. P12 removed the Markdown append. The comment was not changed:
+   P12 allowed only the two-line deletion. Fix it in the next workflow change.
+
+**Implemented locally (TESTED unless noted; nothing deployed):**
+
+- **P6, P8, P9, P10, P11:** the public payload is `public_projection(build_full_payload())` (`public-view-v1`):
+  - the OWNER-ONLY sections and fields are absent and listed in `meta.public_view.unpublished`;
+  - person names become roles;
+  - a visible not-advice notice is shown;
+  - the frontend renders the pre-M08, `terminal-data-v2` and `public-view-v1` formats, with "not published" notes
+    and the trading views intercepted.
+
+  The owner view shows the moved sections (section 7), behind the reader.
+- **P7:** the owner view is on the three §52 guards' read-only lists under a structural criterion
+  (`tests/_owner_view_criterion.py`). Planted violating scripts and a reader-bypass mutation fail all three guards.
+- **P12:** the two `cat … >> $GITHUB_STEP_SUMMARY` lines are deleted.
+- **P18:** the roadmap is filled.
+- **P19:** the ledger-push failure mode is documented (`POST_MERGE_WATCH.md` §5).
+- **P20, P21:** as above.
+- Manifest: `docs/quanonic/dashboard/EXPOSURE_MANIFEST.md`, Part B section.
+
+## 2026-12-06 (second entry today) — Mission M08 Part B: database diagnostics after owner decision O-M08-12 (a)
+
+Through `denylist-reader-v2` on the read-only copy (`evidence/DIAGNOSTICS_B2_B4_P20_B6_B8.md`). Counts only; the
+copy's SHA-256 was unchanged and 0 operations were denied. No stage was run. This entry adds to the Part B entry
+above.
+
+1. **MEDIUM — stages 6 and 7 flip the `source` of one `event.*` feature on every run (B3).** About 189
+   observations are affected. Stage 7 restores what stage 6 changed, and the next stage 6 changes it again: 189 of
+   189 rows, by digest. Values are unchanged, and about 380 append-only revision rows are added per run. So the
+   "about 200 revisions per run" in stages 6 and 7 are mostly churn. The rest is 45 price-derived value changes,
+   which fit new candles (NOT VERIFIED row by row). The first new-code run's 32,665 revisions include 18,646 that
+   changed only the calculation text, a one-time re-stamp. Not fixed: stage changes are limited to P20 and P21.
+   Owner question **O-M08-15**. VERIFIED.
+2. **TD-25 root cause confirmed (P20).** The only forbidden `SPY` minute fetch covers the run's start time ± the
+   margin, on the current day. No US trading day lacks `SPY` minute bars: the 9 gaps are weekends and Labor Day.
+   After the P20 fix the 403 is expected to stop; confirm on the first full run. VERIFIED (database); the effect of
+   the fix is NOT VERIFIED.
+3. **B2 closed.** Duplicates are idempotent regeneration by design. The first new-code run created 0 because its
+   629 candidates were 628 duplicates and 1 abstention (suppressed). 0 of the run day's signals are excluded by
+   rule v2. VERIFIED.
+4. **B4 closed.** Stage 3 of run 47634219165 deleted 0 reports: the manifest shows 133 produced, 100 retained and 0
+   deleted, and `events` holds 233. VERIFIED.
+5. **LOW — the denylist reader denies `PRAGMA page_count`,** so the generator cannot show the database size when run
+   behind the reader. This is expected; for the B8 local build the helper treated the size as unavailable, with no
+   reader change. **P13:** the public page built locally from the real copy is 423,313 bytes (was 800,412), with 0
+   NEVER hits and no OWNER-ONLY field. The 350 KB target is not met; the data-file split stays deferred. TESTED.

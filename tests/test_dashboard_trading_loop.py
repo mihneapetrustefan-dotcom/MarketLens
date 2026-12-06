@@ -101,13 +101,21 @@ class TestThePayload(unittest.TestCase):
         self.assertIsNotNone(navigation)
         referenced = set(re.findall(r"D\.([A-Za-z_][A-Za-z0-9_]*)",
                                     navigation.group(1)))
-        missing = sorted(name for name in referenced if name not in data)
+        # M08 P10: a section moved to the owner view is absent from the public
+        # payload; it is safe only if listed as unpublished AND normalised by the page.
+        from tests._public_view_helpers import absent_but_normalised
+        missing = sorted(name for name in referenced if name not in data
+                         and not absent_but_normalised(html, data, name))
         self.assertEqual(missing, [], "sidebar dereferences %s" % missing)
 
     def test_the_trading_loop_key_is_present(self):
+        # M08 P10: the trading loop is owner-only. The full payload (owner view)
+        # carries it; the public page lists it as unpublished instead.
+        self.assertIn("tradingloop", DashboardGenerator().build_full_payload(conn=a_database()))
         html = DashboardGenerator().generate_report(conn=a_database())
         data = json.loads(re.search(r"var D = (\{.*?\});\n", html, re.S).group(1))
-        self.assertIn("tradingloop", data)
+        self.assertNotIn("tradingloop", data)
+        self.assertIn("tradingloop", data["meta"]["public_view"]["unpublished"])
 
 
 class TestTheCollector(unittest.TestCase):

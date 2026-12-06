@@ -99,3 +99,34 @@ One local commit on `quanonic-m08-hardening`, parent `a7a5cc7` (`origin/main`): 
 - `docs/recovery/TD29_TD30_BUILD_REPORT_2026_11_10.json`
 
 **Not committed in Part A:** `COMMIT_RECORD.md` of this mission is written after the commit (it records the commit) and is carried into Part B, as M07b's record was carried into M08.
+
+---
+
+# Part B — working-tree changes (2026-12-06; not committed)
+
+Uncommitted on `quanonic-m08-hardening` above `aba1fa4`. Line endings are kept as found: the CRLF working copies
+were edited byte-wise. Counts are `git diff --numstat HEAD` at the time of writing. The paths are listed for the
+commit step that needs owner instruction. The protected and excluded untracked files listed above stay unstaged
+and unopened.
+
+| # | Path | +/− | Decision | Change |
+|---|---|---|---|---|
+| B-1 | `.github/workflows/pipeline.yml` | +0/−2 | P12 | the two `cat … >> "$GITHUB_STEP_SUMMARY"` lines only |
+| B-2 | `src/dashboard.py` | +232/−16 | P6, P8–P11 | `public_projection` (`public-view-v1`); `build_full_payload`, with `build_payload` now its projection; template: notice, normalisation shim, "not published" notes, trading-view intercept |
+| B-3 | `src/safety/denylist_reader.py` | +26/−2 | P1 | `denylist-reader-v2` (tightening only) |
+| B-4 | `src/safety/stage_output.py` | new | P21 | printed-output filter |
+| B-5 | 19 stage scripts (`scripts/{backfill_article_entities, populate_events, fuse_events, build_event_studies, build_research_observations, compute_features, train_models, predict, generate_signals, measure_outcomes, attribute_errors, build_memory, run_experiment, run_research, build_dashboard, build_pit_labels, data_health_report, model_monitoring_report}.py` and `cache_price_candles.py`) | +3/−1 each | P21 | `main()` runs under `public_stage_output()` |
+| B-6 | `scripts/cache_price_candles.py` | +20/−5 in all | P20 | benchmark minute anchors = event anchors; the skip-count message; P21 wrapper |
+| B-7 | `scripts/evaluate_signals.py` | +22/−35 | P6, P5, P21 | public page: aggregates only, no protected-window evaluation; notice; P21 wrapper. Scoring unchanged (O-M08-14) |
+| B-8 | `scripts/build_owner_dashboard.py` | +106/−5 | P6–P8, P10, P11 | section 7, the moved sections, through the reader; counts of the outcome, attribution and memory tables |
+| B-9 | `tests/outcomes/test_leakage.py`, `tests/attribution/test_engine_and_leakage.py`, `tests/memory/test_patterns_and_leakage.py` | +27/−17, +19/−12, +25/−16 | P7 | each guard moved into a function over a scripts folder; the owner view is allowed under `tests/_owner_view_criterion.py` |
+| B-10 | `tests/test_dashboard.py`, `tests/test_dashboard_{challengers, experiments, research, trading_loop}.py`, `tests/safety/test_m08_dashboard_exposure.py` | small | P6, P8, P10 | read moved fields from `build_full_payload`; assert their absence from the public page; sidebar guard accepts listed and normalised keys only |
+| B-11 | `tests/safety/test_m08_owner_view.py` | +71 | P1, P6–P11 | reader v2 tests; section 7; a stopped read or write withholds only its own section |
+| B-12 | `tests/safety/test_m08_part_b.py`, `tests/safety/test_m08_public_view.py`, `tests/_owner_view_criterion.py`, `tests/_public_view_helpers.py`, `tests/safety/fixtures/m08_dashboard_payload_public_view_v1.json` | new | P6–P12, P20, P21 | new tests and fixture (synthetic) |
+| B-13 | `docs/quanonic/methodology/D20_BLINDNESS_STATUS.md` | new | P4 | blindness status |
+| B-14 | `docs/quanonic/RESEARCH_PROGRESS.md` | +6/−8 | P18 | roadmap M09–M13 |
+| B-15 | `docs/quanonic/dashboard/EXPOSURE_MANIFEST.md` | +72 (append) | P6–P11 | Part B section |
+| B-16 | `docs/TECHNICAL_DEBT_REGISTER.md` | +75 (append) | — | Part B entry |
+| B-17 | this mission's `CHECKPOINT.md`, `OWNER_QUESTIONS.md` (decision table, O-M08-12 to O-M08-14), `POST_MERGE_WATCH.md` (row 6, §5, P19), `CHANGE_MANIFEST.md`, `evidence/HARNESS_ACCEPTANCE.md`, `evidence/POLYGON_DIAGNOSIS.md` | — | — | mission records |
+| B-18 | `scripts/build_owner_dashboard.py` (again), `tests/safety/test_m08_owner_view.py` (again) | small | B6 | records (a dict per company) render as one table; one test |
+| B-19 | `evidence/DIAGNOSTICS_B2_B4_P20_B6_B8.md`; appends to `OWNER_QUESTIONS.md` (O-M08-12 decided, O-M08-13 update, O-M08-15), `evidence/HARNESS_ACCEPTANCE.md`, `evidence/POLYGON_DIAGNOSIS.md`, the register | — | after O-M08-12 (a) | diagnostic records |

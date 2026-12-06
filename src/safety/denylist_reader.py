@@ -35,17 +35,41 @@ from typing import Iterable, List, Sequence, Tuple
 from src.safety import protected_content as pc
 from src.safety.protected_paths import connect_read_only, resolve_db_path
 
-READER_VERSION = "denylist-reader-v1"
+#: v2 (M08 Part B, harness acceptance test 2026-12-06): `protected_name` also
+#: denies identifier-form names -- every excluded window as a token (`20d`,
+#: `60d` as well as `d20`, `d60`) and the protected predictors spelled as SQL
+#: identifiers (`market_return_60d`, `marketreturn60d`). v1 denied only the
+#: table markers and the dotted predictor name, which a column cannot carry
+#: unquoted. Only tightens: everything v1 denied, v2 denies.
+READER_VERSION = "denylist-reader-v2"
 
 _SCHEMA_TABLES = frozenset({"sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_temp_schema"})
 #: Table names after FROM / JOIN (quoted or bare), for the pre-check in `rows()`.
 _NAMED_TABLE = re.compile(r"\b(?:FROM|JOIN)\s+[\"`\[]?([A-Za-z_][A-Za-z0-9_]*)", re.I)
+#: An excluded window as a token of an identifier (`abnormal_return_60d`, `d20_x`;
+#: not `120d` or `d200`): letters and digits around it end the match.
+_WINDOW_TOKEN = re.compile(r"(?<![a-z0-9])(?:%s)(?![a-z0-9])" % "|".join(
+    re.escape(w.lower()) for w in pc.EXCLUDED_WINDOWS))
+
+
+def _predictor_spellings() -> tuple:
+    out = []
+    for predictor in pc.PROTECTED_PREDICTORS:
+        p = predictor.lower()
+        out += [p.replace(".", "_"), re.sub(r"[^a-z0-9]", "", p)]
+    return tuple(out)
+
+
+_PREDICTOR_SPELLINGS = _predictor_spellings()
 
 
 def protected_name(name: str) -> bool:
     """A table or column name that belongs to the protected study."""
     from src.safety import public_exposure as pe
-    return pc.protected_table(name or "") or bool(pe.never_hits(name or ""))
+    text = name or ""
+    lowered = text.lower()
+    return (pc.protected_table(text) or bool(pe.never_hits(text)) or bool(_WINDOW_TOKEN.search(lowered))
+            or any(s in lowered or s in re.sub(r"[^a-z0-9]", "", lowered) for s in _PREDICTOR_SPELLINGS))
 
 
 class DenylistReader:

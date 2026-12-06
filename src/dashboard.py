@@ -50,6 +50,7 @@ stray headline can never break out of its <script> block.
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -217,6 +218,148 @@ def _not_protected_challenger(conn: sqlite3.Connection, column: str) -> str:
         return "1=1"
     return (f"COALESCE({column}, '') NOT IN (SELECT xc.challenger_id FROM challengers xc "
             f"WHERE NOT ({_keep(conn, 'challengers', 'xc')}))")
+
+
+# --------------------------------------------------------------------------
+# M08 Part B (owner decisions P6, P8, P9, P10, P11; EXPOSURE_MANIFEST.md):
+# the PUBLIC page carries counts, aggregates and evaluation cohorts only.
+# The sections below are OWNER-ONLY: `public_projection` removes them from
+# the public payload, and the local owner view
+# (scripts/build_owner_dashboard.py) shows them. Person names become roles.
+# --------------------------------------------------------------------------
+
+PUBLIC_VIEW_VERSION = "public-view-v1"
+
+#: top-level section -> owner decision
+OWNER_ONLY_SECTIONS: Dict[str, str] = {
+    "current_recs": "P8", "rec_index": "P8",
+    "portfolio": "P10", "constraints": "P10", "backtests": "P10", "paper": "P10",
+    "execution": "P10", "broker_detail": "P10", "tradingloop": "P10", "operations": "P10",
+    "portfolio_result": "P10",
+    "market_data": "P11", "price_history": "P11", "risk_data": "P11",
+}
+
+#: (section, field) -> owner decision
+OWNER_ONLY_FIELDS: Dict[Tuple[str, str], str] = {
+    ("signals", "recent"): "P6",
+    ("outcomes", "recent"): "P6", ("outcomes", "by_instrument"): "P6",
+    ("attribution", "recent"): "P6", ("attribution", "review"): "P6",
+    ("memory", "recent"): "P6", ("memory", "instrument_memory"): "P6",
+    ("legacy", "recent"): "P8", ("legacy", "portfolio_history"): "P10",
+}
+
+#: The visible line on the public page (P addendum 2.3.6), in the page's language.
+PUBLIC_NOTICE = ("Continut de cercetare generat de modele experimentale care nu bat baseline-urile "
+                 "simple. Nu este o recomandare de investitii.")
+
+ROLE_OWNER, ROLE_ARCHITECT, ROLE_AGENT = "owner", "architect", "agent"
+_ROLES = (ROLE_OWNER, ROLE_ARCHITECT, ROLE_AGENT)
+#: An actor value that names automation, not a person (documented in EXPOSURE_MANIFEST.md).
+_AUTOMATION_ACTOR = re.compile(
+    r"(?:^|[^a-z])(?:bot|agent|pipeline|workflow|github|actions?|scheduler|scheduled|schedule|cron|"
+    r"system|auto|automatic|autoresearch|claude|script|stage|ci|runner)(?:$|[^a-z])", re.I)
+
+#: P9: (section, list field, actor column, reason column or None, role for a person)
+PERSON_FIELDS: Tuple[Tuple[str, str, int, Optional[int], str], ...] = (
+    ("models", "promotions", 4, 5, ROLE_OWNER),          # approved_by, reason
+    ("challengers", "reviews", 3, 4, ROLE_OWNER),        # reviewer, reason
+    ("researchlab", "cycles", 2, None, ROLE_OWNER),      # actor
+    ("researchlab", "by_actor", 0, None, ROLE_OWNER),    # actor (aggregated again by role)
+)
+
+
+def public_role(value: Any, person_role: str) -> Any:
+    """The role shown publicly for an actor value (P9). Empty stays empty."""
+    if value is None or str(value).strip() == "":
+        return value
+    text = str(value).strip()
+    if text.lower() in _ROLES:
+        return text.lower()
+    if _AUTOMATION_ACTOR.search(text):
+        return ROLE_AGENT
+    return person_role
+
+
+def _instrument_named_pattern(row: Any) -> bool:
+    """A memory pattern conditioned on one instrument (P6: per-subject)."""
+    if not isinstance(row, (list, tuple)) or not row:
+        return False
+    if "instrument" in str(row[0] or "").lower():
+        return True
+    conditions = row[1] if len(row) > 1 else None
+    try:
+        decoded = json.loads(conditions) if isinstance(conditions, str) else conditions
+    except (TypeError, ValueError):
+        decoded = None
+    return isinstance(decoded, dict) and any("instrument" in str(k).lower() for k in decoded)
+
+
+def _replace_names(text: Any, names: Dict[str, str]) -> Any:
+    if not isinstance(text, str) or not names:
+        return text
+    for name in sorted(names, key=len, reverse=True):
+        text = re.sub(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), names[name], text, flags=re.I)
+    return text
+
+
+def public_projection(full: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    The public payload from the full one: OWNER-ONLY sections and fields
+    removed (absent, not emptied), instrument-named memory patterns removed,
+    person names replaced by roles. Returns (payload, removed paths).
+    Never mutates `full`.
+    """
+    data = json.loads(strict_json(full))
+    removed: List[str] = []
+    for key in OWNER_ONLY_SECTIONS:
+        if key in data:
+            del data[key]
+            removed.append(key)
+    for (section, field) in OWNER_ONLY_FIELDS:
+        block = data.get(section)
+        if isinstance(block, dict) and field in block:
+            del block[field]
+            removed.append(f"{section}.{field}")
+    memory = data.get("memory")
+    if isinstance(memory, dict) and isinstance(memory.get("top_patterns"), list):
+        kept = [row for row in memory["top_patterns"] if not _instrument_named_pattern(row)]
+        if len(kept) != len(memory["top_patterns"]):
+            removed.append("memory.top_patterns[instrument-named]")
+        memory["top_patterns"] = kept
+
+    # P9: every person name becomes a role; the same names inside the reasons too.
+    names: Dict[str, str] = {}
+    for section, field, actor, _reason, person_role in PERSON_FIELDS:
+        rows = (data.get(section) or {}).get(field) if isinstance(data.get(section), dict) else None
+        for row in rows or []:
+            if isinstance(row, list) and len(row) > actor and row[actor] not in (None, ""):
+                role = public_role(row[actor], person_role)
+                if str(row[actor]).strip().lower() not in _ROLES:
+                    names[str(row[actor]).strip()] = role
+    for section, field, actor, reason, person_role in PERSON_FIELDS:
+        block = data.get(section)
+        if not isinstance(block, dict) or not isinstance(block.get(field), list):
+            continue
+        rows = []
+        for row in block[field]:
+            if isinstance(row, list) and len(row) > actor:
+                row = list(row)
+                row[actor] = public_role(row[actor], person_role)
+                if reason is not None and len(row) > reason:
+                    row[reason] = _replace_names(row[reason], names)
+            rows.append(row)
+        if field == "by_actor":                       # merge counts that now share a role
+            merged: Dict[Any, Any] = {}
+            for row in rows:
+                if isinstance(row, list) and len(row) >= 2 and isinstance(row[1], (int, float)):
+                    merged[row[0]] = merged.get(row[0], 0) + row[1]
+            rows = [[k, v] for k, v in merged.items()]
+        block[field] = rows
+
+    meta = data.setdefault("meta", {})
+    meta["public_view"] = {"version": PUBLIC_VIEW_VERSION, "unpublished": removed,
+                           "notice": PUBLIC_NOTICE, "roles": "names replaced by roles (P9)"}
+    return data, removed
 
 
 class DashboardGenerator:
@@ -2751,7 +2894,16 @@ class DashboardGenerator:
         out["last_confirmed_at"] = rows[0][1] if rows else None
         return out
 
-    def build_payload(
+    def build_payload(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        """
+        The PUBLIC page's data (M08 Part B): `build_full_payload` passed through
+        `public_projection` -- OWNER-ONLY sections and fields are absent,
+        person names are roles. Same arguments as `build_full_payload`.
+        """
+        payload, _removed = public_projection(self.build_full_payload(*args, **kwargs))
+        return payload
+
+    def build_full_payload(
         self,
         conn: Optional[sqlite3.Connection] = None,
         recommendations: Optional[List[Dict[str, Any]]] = None,
@@ -2779,9 +2931,10 @@ class DashboardGenerator:
         source_summary: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
-        Build the page's DATA (a dict, public-safe; M08: rows of the protected
-        D20 study are removed by the collectors' SQL and, as defence in depth,
-        by `sanitize_public_payload`).
+        Build the FULL data (a dict; M08: rows of the protected D20 study are
+        removed by the collectors' SQL and, as defence in depth, by
+        `sanitize_public_payload`). M08 Part B: this full payload is for the
+        local owner view; the public page uses `build_payload`, its projection.
 
         `conn` is an optional SQLite connection used to read every
         durable phase of the pipeline (health, events, impact,
@@ -3090,6 +3243,9 @@ table.data tr.sel { background:var(--accent-bg); }
 .headbar .papertag { font-size:10px; font-weight:800; letter-spacing:0.1em; text-transform:uppercase;
   background:var(--accent); color:#fff; padding:3px 8px; margin-right:12px; }
 .headbar .papertag.hidden { display:none; }
+/* M08 Part B (addendum 2.3.6): the public notice, visible near the top of every view. */
+.pubnotice { font-size:12px; line-height:1.4; padding:7px 16px; border-bottom:1px solid var(--line-strong); background:#fff4e0; color:#5a3d00; }
+.pubnotice b { font-weight:800; }
 
 /* --- Phase 14: the execution boundary -----------------------------
    The banner states what the phase cannot do, in the same place every
@@ -3129,6 +3285,7 @@ table.data tr.sel { background:var(--accent-bg); }
     <div class="lastrun" id="ml-lastrun"></div>
   </div>
 </div>
+<div id="ml-public-notice" class="pubnotice"><b>Cercetare experimentala.</b> Continut de cercetare generat de modele experimentale care nu bat baseline-urile simple. <b>Nu este o recomandare de investitii.</b></div>
 <div id="shell">
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -3138,6 +3295,36 @@ table.data tr.sel { background:var(--accent-bg); }
 (function () {
   "use strict";
   var D = __DATA_JSON__;
+
+  // ---------------------------------------------------------------
+  // M08 Part B (owner decisions P6, P8, P10, P11): sections moved to the
+  // owner view are ABSENT from the public payload (listed in
+  // D.meta.public_view.unpublished). They are normalised to empty values
+  // here, so every view renders; where moved data would have been, a view
+  // shows UNPUB instead of a panel. Older payloads carry every section and
+  // no list, and render as before.
+  // ---------------------------------------------------------------
+  var UNPUBLISHED = (D.meta && D.meta.public_view && D.meta.public_view.unpublished) || [];
+  function unpublished(path) { return UNPUBLISHED.indexOf(path) !== -1; }
+  var UNPUB_TEXT = "Nepublicat pe pagina publica: aceste detalii sunt doar in vizualizarea locala a proprietarului.";
+  var UNPUB = '<div class="empty">' + UNPUB_TEXT + '</div>';
+  function emptyRow(cols, path, fallback) {
+    return '<tr><td colspan="' + cols + '" class="empty">' + (unpublished(path) ? UNPUB_TEXT : fallback) + '</td></tr>';
+  }
+  (function normaliseAbsentSections() {
+    ["current_recs", "rec_index"].forEach(function (k) { if (!D[k] || typeof D[k] !== "object") D[k] = {}; });
+    ["portfolio", "constraints", "backtests", "paper", "execution", "broker_detail", "operations"].forEach(function (k) {
+      if (!D[k] || typeof D[k] !== "object") D[k] = { available: false, unpublished: true };
+    });
+    if (!D.tradingloop || typeof D.tradingloop !== "object") {
+      D.tradingloop = { available: false, unpublished: true, reason: UNPUB_TEXT };
+    }
+    [["signals", "recent"], ["outcomes", "recent"], ["outcomes", "by_instrument"], ["attribution", "recent"],
+     ["attribution", "review"], ["memory", "recent"], ["memory", "instrument_memory"], ["memory", "top_patterns"],
+     ["legacy", "recent"], ["legacy", "portfolio_history"]].forEach(function (p) {
+      if (D[p[0]] && typeof D[p[0]] === "object" && !Array.isArray(D[p[0]][p[1]])) D[p[0]][p[1]] = [];
+    });
+  })();
 
   // ---------------------------------------------------------------
   // small helpers
@@ -4050,7 +4237,8 @@ table.data tr.sel { background:var(--accent-bg); }
        '<div class="cell"><div class="n">' + fmtPct(D.health.entity_coverage) + '</div><div class="l">acoperire entitati</div></div>',
        '<div class="cell"><div class="n">' + fmtNum(D.health.sources) + '</div><div class="l">surse active</div></div>',
        '<div class="cell"><div class="n">' + fmtNum(D.meta.total_companies) + '</div><div class="l">companii in registru</div></div>'].join("") + '</div>';
-    var marketRight = D.market_data
+    var marketRight = unpublished("market_data") ? UNPUB
+      : D.market_data
       ? '<p class="copy">Preturi live disponibile pentru ' + Object.keys(D.market_data).length + ' instrumente urmarite in aceasta rulare.</p>' +
         Object.keys(D.market_data).slice(0, 6).map(function (t) {
           var s = D.market_data[t]; if (!s || s.error) return "";
@@ -4102,7 +4290,7 @@ table.data tr.sel { background:var(--accent-bg); }
       var activeCount = 0; D.signals.by_status.forEach(function (p) { if (p[0] === "active") activeCount = p[1]; });
       html += '<section class="blk"><div class="grid32">' +
         '<div><div class="blk-head"><h2>Semnale recente</h2><span class="blk-note warn">' + activeCount + ' / ' + D.signals.total + ' active</span></div>' +
-        '<table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (sigRows || '<tr><td colspan="5" class="empty">Niciun semnal</td></tr>') + '</tbody></table></div>' +
+        '<table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (sigRows || emptyRow(5, "signals.recent", "Niciun semnal")) + '</tbody></table></div>' +
         '<div><div class="blk-head"><h2>Suprimari</h2></div><div class="blk-body">' + barRows(D.signals.suppression) + '</div></div>' +
       '</div></section>';
     } else {
@@ -4175,6 +4363,9 @@ table.data tr.sel { background:var(--accent-bg); }
         '</tr>';
     }).join("");
 
+    if (unpublished("market_data") || unpublished("current_recs")) {
+      html += '<p class="copy" style="padding:8px 24px;font-size:11px;color:var(--muted);">Coloanele Apel si Pret: ' + UNPUB_TEXT + '</p>';
+    }
     html += '<table class="data"><thead><tr><th>Instrument</th><th>Companie</th><th>Clasa</th><th>Sector</th><th>Apel</th><th class="r">Pret</th></tr></thead>' +
       '<tbody>' + (trs || '<tr><td colspan="6" class="empty">Niciun rezultat pentru filtrele curente.</td></tr>') + '</tbody></table>';
 
@@ -4212,6 +4403,8 @@ table.data tr.sel { background:var(--accent-bg); }
             (mkt.points ? ' · ' + fmtNum(mkt.points) + ' lumanari zilnice' : '') +
             '. Nu e un pret live.</p>'
           : "");
+    } else if (unpublished("market_data") || unpublished("price_history")) {
+      priceHtml = UNPUB;
     } else {
       priceHtml = '<div class="hatched" style="text-align:center;"><span class="mono" style="font-size:11px;color:var(--muted);">price_candle_cache — indisponibil</span></div>' +
         '<p class="copy" style="margin-top:12px;">Nu exista lumanari zilnice stocate pentru acest instrument. ' +
@@ -4220,6 +4413,7 @@ table.data tr.sel { background:var(--accent-bg); }
     var callHtml = rec
       ? '<div style="display:flex;align-items:baseline;gap:12px;margin-bottom:12px;"><span class="pill solid" style="font-size:11px;padding:3px 7px;">' + esc(rec.recommendation) + '</span><span style="font-size:22px;font-weight:800;">' + fmtPct(rec.confidence_score, 0) + '</span><span style="font-size:11px;color:var(--muted);">incredere</span></div>' +
         '<p class="copy">Orizont: ' + esc(rec.time_horizon || "—") + ' · emisa ' + fmtDate(rec.generated_at) + '.</p>'
+      : (unpublished("current_recs") || unpublished("rec_index")) ? UNPUB
       : '<p class="copy">Nicio recomandare emisa inca pentru aceasta companie.</p>';
 
     html += '<section class="blk"><div class="grid2">' +
@@ -4241,7 +4435,8 @@ table.data tr.sel { background:var(--accent-bg); }
     var sigHtml = sigs.length ? sigs.map(function (s) {
       return '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:10px 24px;border-bottom:1px solid var(--line);">' +
         '<span class="pill outline-up">' + esc(s[2]) + '</span><span>forta <b>' + fmtNum(s[4], 2) + '</b></span><span>r. asteptat <b>' + fmtSignedPct(s[6]) + '</b></span></div>';
-    }).join("") : '<div class="blk-body"><p class="copy">Niciun semnal pentru acest instrument inca.</p></div>';
+    }).join("") : unpublished("signals.recent") ? '<div class="blk-body">' + UNPUB + '</div>'
+      : '<div class="blk-body"><p class="copy">Niciun semnal pentru acest instrument inca.</p></div>';
 
     var path = sel.s ? "source = company" : "source = keyword";
     var pathBody = sel.s
@@ -4434,7 +4629,7 @@ table.data tr.sel { background:var(--accent-bg); }
     }
 
     html += '<section class="blk"><div class="grid32">' +
-      '<div><table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (rows || '<tr><td colspan="5" class="empty">Niciun semnal</td></tr>') + '</tbody></table></div>' +
+      '<div><table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (rows || emptyRow(5, "signals.recent", "Niciun semnal")) + '</tbody></table></div>' +
       '<div><div class="blk-head"><h2>Detaliu semnal</h2></div><div class="blk-body">' + detail + '</div></div>' +
       '</div></section>';
 
@@ -4500,7 +4695,7 @@ table.data tr.sel { background:var(--accent-bg); }
       var verify = r[6] === 1 ? '<span class="pill" style="border:1px solid #00795a;color:#00795a;">corect</span>' : (r[6] === 0 ? '<span class="pill" style="border:1px solid #ae1800;color:#ae1800;">gresit</span>' : '<span style="color:var(--faint);font-size:11px;">neverificat</span>');
       return '<tr><td>' + esc(r[0]) + '</td><td style="font-weight:700;">' + esc(r[1] || "") + '</td><td><span class="pill solid">' + esc(r[2]) + '</span></td><td class="r" style="font-weight:700;">' + fmtPct(r[3]) + '</td><td class="r">' + verify + '</td></tr>';
     }).join("");
-    html += blk("Recomandari recente", null, '<table class="data"><thead><tr><th>Companie</th><th>Ticker</th><th>Apel</th><th class="r">Incredere</th><th class="r">Verificare</th></tr></thead><tbody>' + (recRows || '<tr><td colspan="5" class="empty">Fara recomandari</td></tr>') + '</tbody></table>');
+    html += blk("Recomandari recente", null, '<table class="data"><thead><tr><th>Companie</th><th>Ticker</th><th>Apel</th><th class="r">Incredere</th><th class="r">Verificare</th></tr></thead><tbody>' + (recRows || emptyRow(5, "legacy.recent", "Fara recomandari")) + '</tbody></table>');
 
     return html;
   }
@@ -4593,7 +4788,8 @@ table.data tr.sel { background:var(--accent-bg); }
     html += cohortTable("Dupa regim de piata", "orizont 5d", O.by_regime);
     html += cohortTable("Dupa scor de incredere", "scorul e aproape constant (0,30) — vezi pagina Semnale", O.by_confidence);
     html += cohortTable("Dupa forta semnalului", "forta NU e acelasi lucru cu increderea", O.by_strength);
-    html += cohortTable("Dupa instrument", "primele 25 dupa marimea esantionului", O.by_instrument);
+    html += unpublished("outcomes.by_instrument") ? blk("Dupa instrument", null, UNPUB)
+      : cohortTable("Dupa instrument", "primele 25 dupa marimea esantionului", O.by_instrument);
 
     // Section 41 — the multiplicity caveat, on the page with the numbers.
     html += '<section class="blk"><div class="blk-body" style="border-left:3px solid #ae6c00;font-size:11px;line-height:1.6;">' +
@@ -4620,7 +4816,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td class="r" style="color:var(--muted);">' + (r[14] || 0) + '</td></tr>';
     }).join("");
     html += blk("Masuratori recente", "un rand per semnal si orizont",
-      '<table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th>Verdict</th><th class="r">Randament</th><th class="r">MFE</th><th class="r">MAE</th><th class="r">Bare</th></tr></thead><tbody>' + recentRows + '</tbody></table>');
+      '<table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th>Verdict</th><th class="r">Randament</th><th class="r">MFE</th><th class="r">MAE</th><th class="r">Bare</th></tr></thead><tbody>' + (recentRows || emptyRow(8, "outcomes.recent", "Nicio masuratoare")) + '</tbody></table>');
 
     return html;
   }
@@ -4743,8 +4939,9 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td style="font-size:10px;color:var(--muted);">' + esc(r[7]) + '</td></tr>';
     }).join("");
     html += blk("Cazuri individuale", "cele mai severe intai — asteptat, realizat, si cate dovezi sustin concluzia",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Cauza principala</th><th>Incredere</th><th>Severitate</th><th class="r">Asteptat</th><th class="r">Realizat</th><th class="r">Dovezi</th><th>Rezumat</th></tr></thead><tbody>' + caseRows + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Cauza principala</th><th>Incredere</th><th>Severitate</th><th class="r">Asteptat</th><th class="r">Realizat</th><th class="r">Dovezi</th><th>Rezumat</th></tr></thead><tbody>' + (caseRows || emptyRow(10, "attribution.recent", "Niciun caz")) + '</tbody></table></div>');
 
+    if (unpublished("attribution.review")) html += blk("Coada de revizuire umana", null, UNPUB);
     if (A.review.length) {
       var reviewRows = A.review.map(function (r) {
         return '<tr><td class="mono" style="font-size:10px;">' + esc(r[1]) + '</td>' +
@@ -4865,7 +5062,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td class="r" style="color:var(--accent-dark);">' + fmtNum(r[9]) + '</td></tr>';
     }).join("");
     html += blk("Cele mai sustinute tipare", "sub 30 de experiente nu se afiseaza nicio rata",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Conditii</th><th>Familie</th><th class="r">N</th><th class="r">Rata succes</th><th class="r">Randament mediu</th><th>Calitate</th><th>Stabilitate</th><th class="r">Din model nepromovat</th></tr></thead><tbody>' + patRows + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Conditii</th><th>Familie</th><th class="r">N</th><th class="r">Rata succes</th><th class="r">Randament mediu</th><th>Calitate</th><th>Stabilitate</th><th class="r">Din model nepromovat</th></tr></thead><tbody>' + (patRows || emptyRow(9, "memory.top_patterns[instrument-named]", "Niciun tipar")) + '</tbody></table></div>');
 
     var famTable = function (title, note, rows) {
       var body = rows.map(function (r) {
@@ -4880,7 +5077,8 @@ table.data tr.sel { background:var(--accent-bg); }
     };
     html += famTable("Memoria modelelor", "un istoric, nu un verdict — promovarea ramane o decizie umana", M.model_memory);
     html += famTable("Memoria evenimentelor", "co-aparitie; nimic de aici nu stabileste ca evenimentul a cauzat miscarea", M.event_memory);
-    html += famTable("Memoria instrumentelor", "un singur instrument e cel mai usor loc de supra-ajustare", M.instrument_memory);
+    html += unpublished("memory.instrument_memory") ? blk("Memoria instrumentelor", null, UNPUB)
+      : famTable("Memoria instrumentelor", "un singur instrument e cel mai usor loc de supra-ajustare", M.instrument_memory);
     html += famTable("Memoria regimurilor", "goala prin date, nu prin proiectare: market_regime nu e populat nicaieri", M.regime_memory);
 
     var timelineRows = M.timeline.map(function (r) {
@@ -4914,7 +5112,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td class="mono" style="font-size:10px;color:var(--muted);">' + esc(String(r[13] || "").slice(0, 10)) + '</td></tr>';
     }).join("");
     html += blk("Experiente recente", "cele mai recent devenite cunoscute",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th class="r">Asteptat</th><th class="r">Realizat</th><th>Clasa</th><th>Cauza principala</th><th class="r">Dovezi</th><th>Cunoscuta din</th></tr></thead><tbody>' + recentRows + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th class="r">Asteptat</th><th class="r">Realizat</th><th>Clasa</th><th>Cauza principala</th><th class="r">Dovezi</th><th>Cunoscuta din</th></tr></thead><tbody>' + (recentRows || emptyRow(10, "memory.recent", "Nicio experienta")) + '</tbody></table></div>');
 
     html += '<section class="blk"><div class="blk-body" style="border-left:3px solid #ae6c00;font-size:11px;line-height:1.6;">' +
       '<strong>Ce nu spune aceasta pagina.</strong> Un tipar este o observatie despre co-aparitie: nu stabileste o cauza si nu prezice. ' +
@@ -6867,6 +7065,23 @@ table.data tr.sel { background:var(--accent-bg); }
     return html;
   }
 
+  // M08 P10: the trading and capital views read sections that are absent
+  // from the public payload. Each such view shows one plain note instead.
+  var TRADING_VIEW_KEYS = {
+    portfolio: ["portfolio", "portfolio_result"], risk: ["constraints", "risk_data"],
+    backtests: ["backtests"], paper: ["paper"],
+    execution: ["execution", "operations", "broker_detail"], tradingloop: ["tradingloop"]
+  };
+  var TRADING_VIEW_TITLES = { portfolio: "Portofoliu", risk: "Risc", backtests: "Backtesturi",
+    paper: "Paper trading", execution: "Executie", tradingloop: "Bucla de tranzactionare" };
+  function tradingUnpublished(v) {
+    return !!TRADING_VIEW_KEYS[v] && TRADING_VIEW_KEYS[v].some(unpublished);
+  }
+  function viewUnpublished(v) {
+    return pageHead("Tranzactionare si capital", TRADING_VIEW_TITLES[v] || v, null) +
+      blk("Nepublicat", null, UNPUB);
+  }
+
   function render() {
     renderNav();
     document.getElementById("ml-lastrun").innerHTML = "<b>Ultima actualizare</b><br>" + esc(D.meta.generated_at) + m08Freshness();
@@ -6878,7 +7093,8 @@ table.data tr.sel { background:var(--accent-bg); }
     var main = document.getElementById("main");
     var v = state.view;
     if (v === "markets-sector") { state.view = "markets"; v = "markets"; state.mktSector = state.param || ""; }
-    if (v === "overview") main.innerHTML = viewOverview();
+    if (tradingUnpublished(v)) main.innerHTML = viewUnpublished(v);
+    else if (v === "overview") main.innerHTML = viewOverview();
     else if (v === "markets") main.innerHTML = viewMarkets();
     else if (v === "company") main.innerHTML = viewCompany(state.param);
     else if (v === "sectors") main.innerHTML = viewSectors();

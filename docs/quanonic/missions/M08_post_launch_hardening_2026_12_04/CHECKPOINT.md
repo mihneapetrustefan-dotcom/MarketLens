@@ -15,10 +15,10 @@ commit; never push without the owner's typed `APPROVE M08 PUSH` (Part B, B10).
 
 | Item | Value |
 |---|---|
-| Part | **A complete**; Part B not started (it starts only on the owner's exact phrase, after G1) |
-| Last completed step | **A10 — Part A complete.** One local commit `M08 Part A: post-launch hardening (engineering)` (hash in `COMMIT_RECORD.md`, written after the commit). Not pushed |
-| Next step | Part A complete. Waiting for owner gate G1 (pipeline.yml run of 2026-12-06 reviewed by the owner and the architect). |
-| Open blockers | **B-1 `gh` missing** (see below); owner question **O-M08-10** (is `denylist-reader-v1` the harness?) blocks Part B's diagnostics on `_m08_realdata` |
+| Part | **B in progress** (G1 passed; owner addendum of 2026-12-06, decisions P1–P21) |
+| Last completed step | B7: `origin/main` merged (commit A `60f1009`, 0 conflicts; Part B work still uncommitted) |
+| Next step | Commit the Part B work (commit B; **needs the owner's instruction**). Then B9 independent review, B11 mission report, B10 PR (push only after `APPROVE M08 PUSH`; never merge) |
+| Open blockers | None for the diagnostics: **O-M08-12 decided (a)** on 2026-12-06 (`denylist-reader-v2` accepted). B7 needs the owner's instruction; the push needs `APPROVE M08 PUSH` |
 
 ## Blockers
 
@@ -108,3 +108,33 @@ Evidence: TESTED (this run).
 | A9.1–A9.4 | DONE | Manifest; scanner; sanitiser (now also decodes JSON-encoded strings); verdicts; staleness; compact JSON (size: O-M08-8). **A9.4.1 part 2:** 14 more collectors read rule-v2-constrained tables without the predicate. Fixed: 57 exact replacements in `src/dashboard.py` (`_keep`, `_keep_pattern`, `_not_protected_challenger`). Tests: planted-link tests, a structural guard and JSON-string tests. A mutation of the predicates fails them. Dashboard and exposure set: 357 tests OK. The published-page audit still shows the same 4 NEVER hits; linked rows are NOT VERIFIED there (O-M08-1 addendum, O-M08-9). |
 | A9.5 | DONE | `scripts/build_owner_dashboard.py` (output guard, sections 1–6, sanitise + final NEVER scan, exit 0/2/3); `src/safety/denylist_reader.py` (path guard, `mode=ro`, `query_only`, authorizer, protected-table pre-check, rule v2); `docs/quanonic/RESEARCH_PROGRESS.md` (M09–M13 not defined; for the architect). Tests: `tests/safety/test_m08_owner_view.py`, 19 tests, synthetic only; owner-view + exposure modules 52 OK; mutations of the reader predicate and the output guard fail 7 tests. O-M08-10 asks whether the reader is the §2.1 harness. |
 | A10 | DONE | First full CI-parity run (`_m08_ci_parity/a10`, fresh venv, 918 s): 7,162 tests, `FAILED (failures=4, skipped=155)`: the known capture-lock environment failure, plus three §52 leakage guards (outcomes, attribution, memory) flagging `scripts/build_owner_dashboard.py`, which named those tables in its row counts. Fix: the owner view no longer names them; guards unchanged; O-M08-11. Targeted re-run of the 4 modules: 143 OK. **Second full run (761 s): 7,162 tests, `FAILED (failures=1, skipped=155)`**, the only failure being the pre-existing environment failure; skipped set identical to A0 by name; registry-collision exit 0. Delta: +149 tests, all in the 10 new `test_m08_*` modules. Register entry appended (old file a byte-identical prefix). Pre-commit hygiene scan of the 83 paths: no secret, no personal data; one docstring example address on a real mail domain in `src/email_notifier.py` replaced by `alerts@example.com` (§2.4); the alert, notifier, run-summary and import-guard modules re-run: 60 OK. `CHANGE_MANIFEST.md`, `POSTFLIGHT_HASHES.md` (interim), `PART_A_REPORT.md`, `00_MISSION_REPORT.md` written; noreply check; one local commit (explicit paths). Not pushed. |
+
+## Part B (started 2026-12-06, owner addendum: G1 passed, decisions P1–P21)
+
+Note: this session had the addendum, the mission files and `CLAUDE.md`, but not the original brief's Part B text.
+Where the addendum says "as written", the step follows what the mission files record about it (`PART_A_REPORT.md`,
+`OWNER_QUESTIONS.md`, this file) and the M06/M07 real-data practice. Where anything was unclear, the stricter reading
+was applied.
+
+| Step | Status | Evidence / notes |
+|---|---|---|
+| B0 | DONE | HEAD `aba1fa4` (Part A commit), branch `quanonic-m08-hardening`; stash 0, staged 0; untracked set as at A10 (+ `COMMIT_RECORD.md`); the 9 protected paths' existence, size and mtime are identical to `BASELINE_HASHES.md` §2 (VERIFIED, metadata only); `gh auth status`: authenticated (metadata only; no token printed) |
+| B1 | DONE (evidence collected) | `gh run list --created >=2026-12-03`: 36 runs, including run **47634219165** (scheduled `pipeline.yml`, 2026-12-06) and the first new-code `pipeline.yml` run 47183532210 (dispatch, 2026-12-03). Logs of 47183532210, 47634219165, 47597484572 (daily) and 47182155435 (bootstrap) saved under `_m08_realdata/20261206T*/reports/B1/` (outside the repository). Ledger head `ba30f052…` (GET) → asset `marketlens-18535b42….db` downloaded with `gh release download`, SHA-256 = pointer (VERIFIED), set read-only |
+| §2.1.3 harness | **FAILED on v1, then PASSED on v2; diagnostics STOPPED** | `evidence/HARNESS_ACCEPTANCE.md`. v1 did not deny identifier-form protected column names (`…_60d`, `market_return_60d`); 0 such columns exist in the copy. `denylist-reader-v2` (tightening only) + 2 tests; 61 tests OK in the dev copy. Owner question O-M08-12 |
+| B2 | DONE | Duplicates by design; first-run 0 = 628 duplicates + 1 abstention; 0 run-day signals excluded by rule v2 (VERIFIED, `evidence/DIAGNOSTICS_B2_B4_P20_B6_B8.md`). Informational: signals come from a model whose verdict is FAILED |
+| B3 | DONE (finding) | Churn: stages 6 and 7 flip one `event.*` feature's `source` every run (189 of 189 rows). The rest is about 45 price-derived value changes. First run: 18,646 calculation-only re-stamps. Not fixed (stage changes limited to P20/P21): O-M08-15 |
+| B4 | DONE | 0 deletions: manifest produced 133, retained 100, deleted 0; `events` 233 (VERIFIED) |
+| P4 | DONE | `docs/quanonic/methodology/D20_BLINDNESS_STATUS.md`; register entry |
+| P6, P8, P9, P10, P11 | DONE (local) | `public-view-v1`. `tests/safety/test_m08_public_view.py` 21 OK; 279→321 dashboard-related tests OK (dev copy) |
+| P7 | DONE (local) | `tests/_owner_view_criterion.py`. The three guards are functions; planted violations fail them. 174 tests OK across the guards, the owner view and Part B (dev copy) |
+| P12 | DONE (local) | two lines deleted; stale comment recorded (finding 8) |
+| P13 | MEASURED (report only) | Local public page from the real copy: 423,313 bytes (gzip 85,758), was 800,412; target 350 KB not met |
+| P18, P19 | DONE | `RESEARCH_PROGRESS.md`; `POST_MERGE_WATCH.md` §5 |
+| P20 | DONE | Root cause confirmed in the database (the only 403 is the current-day 'now' request); no trading day lacks `SPY` minute bars; O-M08-13 expected to need no action |
+| P21 | DONE (local) | `src/safety/stage_output.py`, 19 stage scripts plus `evaluate_signals.py` |
+| New finding | RECORDED | `evaluate_signals.py` scores on d20 (O-M08-14); public page now aggregates only |
+| Browser check (P6–P11 frontend) | DONE (TESTED, synthetic) | Built-in browser, pages served from `127.0.0.1` outside the repository. 18 views per page: `pre_m08`, `terminal_data_v2`, `public_view_v1` fixtures, and full and public pages built by the real collectors from the synthetic exposure database. **0 JavaScript errors** on all five. The public pages show the notice and the "not published" notes; the trading views are intercepted. A hand-planted payload (sections `available` without their aggregates) threw errors with and without the projection, so the errors come from that payload, not from Part B |
+| CI-parity full suite (Part B code) | DONE (TESTED) | Data-free copy, the `tests.yml` command, 2026-12-06: **7,214 tests, `OK (skipped=155)`**, 1,502 s; registry-collision check exit 0. Against Part A's A10 run (7,162; `FAILED (failures=1, skipped=155)`): +52 tests, from the new and extended M08 modules; same skip count. The Windows capture-lock test that failed in A10 passed in this run (environment-dependent; REPORTED in M07b as passing on Linux) |
+| B6 | DONE (TESTED, real copy) | Owner view built from the real copy outside every git tree: 0 NEVER hits, 0 withheld, 0 denied reads, all 15 moved sections shown |
+| B8 | DONE (TESTED, real copy) | Public page built locally with the new generator, outside the repository: 0 NEVER hits (audit script too), no OWNER-ONLY section or field |
+| B7 | DONE | Merge commit A `60f1009` (tree = prediction `fb58dc5`; only `main`'s 3 paths; 0 conflicts). Merged-tree suite: 7,215 tests, 1 environmental failure (A10 baseline), 155 skipped. `COMMIT_RECORD.md` |

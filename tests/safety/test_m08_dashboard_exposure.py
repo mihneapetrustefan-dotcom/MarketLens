@@ -496,9 +496,14 @@ class TestProtectedLinksAreNeverSelected(unittest.TestCase):
 
     def test_the_whole_payload_and_page(self):
         gen = DashboardGenerator()
+        full = gen.build_full_payload(conn=self.conn)
+        self.assertNoHidden(full)
+        # M08 P6: the visible signal row is in the full payload (owner view) ...
+        self.assertIn(f"sig-{VIS}", json.dumps(full, default=str))
         payload = gen.build_payload(conn=self.conn)
         self.assertNoHidden(payload)
-        self.assertIn(f"sig-{VIS}", json.dumps(payload, default=str))
+        # ... and not in the public one.
+        self.assertNotIn("recent", payload["signals"])
         html = gen.render_page(payload)
         self.assertNotIn(HID, html)
         never = {k: n for k, n in pe.scan_text(html).items() if k[2] == "NEVER"}

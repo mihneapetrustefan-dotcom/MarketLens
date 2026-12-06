@@ -9,6 +9,8 @@
 - **PUBLIC-SAFE:** may stay on the public page.
 - **OWNER-ONLY:** should be visible to the owner only. Where such an element is public today it is **not removed in
   M08** (brief A9.4.2). It is listed in `OWNER_QUESTIONS.md` (O-M08-7) with a recommendation.
+  **Superseded by M08 Part B** (owner decisions P6, P8, P9, P10, P11, 2026-12-06): the OWNER-ONLY elements are now
+  removed from the public page. See *M08 Part B: OWNER-ONLY removed from the public page* at the end of this file.
 - **NEVER:** derived from the protected D20 study (its predictor, d20/d60 windows and labels, anchor-v2 labels,
   protected experiments, the protected-windows table), or a secret, account identifier, e-mail address or absolute user
   path. NEVER content is removed from all output. Every collector query on a table that protection rule v2 constrains
@@ -164,3 +166,73 @@ Largest data keys (compact bytes):
   (O-M08-9).
 - **OWNER-ONLY:** not enforced in M08. It is a decision (O-M08-7). The local owner view (`scripts/build_owner_dashboard.py`, A9.5) is where these details belong.
 - **New fields:** a new collector key must be added to this manifest with its class. The A10 review checks the diff of `build_payload` against this file.
+
+---
+
+## M08 Part B: OWNER-ONLY removed from the public page
+
+Recorded 2026-12-06. Owner decisions P6, P8, P9, P10 and P11 (`OWNER_QUESTIONS.md`, Part B decision table). This
+section supersedes the *not enforced in M08* lines above; the rows above stay as the Part A record.
+
+**Mechanism.** `DashboardGenerator.build_full_payload()` builds the full payload (protection rule v2 in the collectors'
+SQL, then `sanitize_public_payload`). `build_payload()` returns `public_projection(full)`, version **`public-view-v1`**
+(`src/dashboard.py`). The projection deletes every OWNER-ONLY section and field: they are **absent**, not emptied. It
+lists them in `meta.public_view.unpublished`, adds the public notice, and replaces person names with roles. The full
+payload goes only to the local owner view (`scripts/build_owner_dashboard.py`, section 7), which is never committed or
+published.
+
+| Element | Decision | Public page now | Owner view |
+|---|---|---|---|
+| `signals.recent` (the per-signal table) | P6 | removed; the table shows a "not published" note | section 7 |
+| `outcomes.recent`, `outcomes.by_instrument` | P6 | removed; note in place of the tables | section 7 |
+| `attribution.recent`, `attribution.review` | P6 | removed; note in place of the tables | section 7 |
+| `memory.recent`, `memory.instrument_memory` | P6 | removed; note in place of the tables | section 7 |
+| `memory.top_patterns` rows conditioned on an instrument | P6 | those rows removed; others kept | section 7 (all patterns) |
+| `current_recs`, `rec_index`, `legacy.recent` (BUY/HOLD/SELL ratings) | P8 | removed; company pages and the recommendations view show the note | section 7 |
+| `portfolio`, `constraints`, `backtests`, `paper`, `execution`, `broker_detail`, `tradingloop`, `operations`, `portfolio_result`, `legacy.portfolio_history` | P10 | removed; each trading view shows one "not published" page | section 7 |
+| `market_data`, `price_history`, `risk_data` (vendor market data) | P11 | removed; price panels show the note | section 7 (cached prices; point counts for price history) |
+| `models.promotions[*]` approver and reason, `challengers.reviews[*]` reviewer and reason, `researchlab.cycles[*].actor`, `researchlab.by_actor` | P9 | names replaced by roles (below) | original names |
+| `docs/signals.html` per-signal table | P6 | removed; aggregates only; evaluations at a protected window not shown (rule v2, P5) | the per-signal table is in section 7 |
+
+The aggregates next to every removed element (counts, statuses, cohorts, accuracy, error types, pattern statistics)
+stay public, unchanged.
+
+**Role mapping (P9).** Roles are `owner`, `architect` and `agent`:
+
+- an actor value that names automation (bot, agent, pipeline, workflow, GitHub Actions, scheduler, cron, system,
+  autoresearch, claude, script, stage, CI, runner) becomes `agent`;
+- a value that is already a role keeps it;
+- any other recorded value is a person, and becomes `owner`;
+- `architect` is never assigned automatically. It appears only where the stored value already says `architect`;
+- each replaced name is also replaced inside the reason texts of the same payload;
+- `researchlab.by_actor` counts are merged by role.
+
+The owner view shows the original names.
+
+**Frontend.** The page renders three formats: pre-M08, `terminal-data-v2` and `public-view-v1` (sections absent). A
+normalisation shim gives every absent section and field an empty value before any view or the sidebar reads it. Each
+table or panel whose data moved shows *Nepublicat pe pagina publica...* instead of an empty-state message. The trading
+views (`portfolio`, `risk`, `backtests`, `paper`, `execution`, `tradingloop`) are intercepted in `render()`. A visible
+notice under the header reads: *Continut de cercetare generat de modele experimentale care nu bat baseline-urile
+simple. Nu este o recomandare de investitii.*
+
+**Tests.**
+
+- `tests/safety/test_m08_public_view.py`:
+  - a planted row in every moved place, absent from the public payload and the page;
+  - aggregates kept, and the full payload not mutated;
+  - roles;
+  - the three formats, including a new fixture with the sections absent
+    (`tests/safety/fixtures/m08_dashboard_payload_public_view_v1.json`);
+  - static checks of the shim, the notes and the intercept;
+  - two mutation checks: forgetting one moved field or section leaks its planted row, and the test catches it.
+- `tests/safety/test_m08_part_b.py`: `docs/signals.html`.
+- `tests/safety/test_m08_owner_view.py`: section 7 of the owner view, behind the reader.
+
+**Owner view on the §52 lists (P7).** `scripts/build_owner_dashboard.py` is on the read-only lists of the three
+leakage guards. The structural criterion is in `tests/_owner_view_criterion.py`: the database only through
+`DenylistReader`, no other opener, never the apply mode, no SQL write, no import of a stage write path. Planted
+violating scripts fail all three guards.
+
+**Not yet measured.** Page size after Part B (P13, report only) is measured in B8 on the local build. That build is
+waiting on owner question O-M08-12.

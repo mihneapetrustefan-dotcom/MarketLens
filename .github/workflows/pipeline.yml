@@ -405,7 +405,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/data-health"
           python scripts/data_health_report.py --db "$ML_DB" --out "$RUNNER_TEMP/data-health"
-          cat "$RUNNER_TEMP"/data-health/data_health_*.md >> "$GITHUB_STEP_SUMMARY"
 
       # M04 (QB-097): calibration and feature drift of the models that score,
       # measured after their training window. READ-ONLY, report-only.
@@ -415,7 +414,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/model-monitoring"
           python scripts/model_monitoring_report.py --db "$ML_DB" --out "$RUNNER_TEMP/model-monitoring"
-          cat "$RUNNER_TEMP"/model-monitoring/model_monitoring_*.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the read-only reports
         if: always() && (steps.data_health.outcome == 'success' || steps.monitoring.outcome == 'success')

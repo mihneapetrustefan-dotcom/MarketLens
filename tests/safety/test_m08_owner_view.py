@@ -160,6 +160,36 @@ class TestTheDenylistReader(_Folder):
         self.assertGreaterEqual(self.reader.denied, 4)
         self.assertEqual(self.reader.rows("SELECT note_id FROM notes"), [])
 
+    def test_identifier_form_protected_columns_are_denied(self):
+        # M08 Part B (harness acceptance test): v1 let these through.
+        path = os.path.join(self.tmp, "copy2", "marketlens.db")
+        os.makedirs(os.path.dirname(path))
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE plain (id TEXT, abnormal_return_60d REAL, ret_20d REAL, "
+                    "market_return_60d REAL, MarketReturn60d REAL, period_120d REAL)")
+        con.commit()
+        con.close()
+        reader = DenylistReader(path)
+        self.addCleanup(reader.close)
+        for column in ("abnormal_return_60d", "ret_20d", "market_return_60d", "MarketReturn60d"):
+            with self.assertRaises(sqlite3.DatabaseError, msg=column):
+                reader.rows(f"SELECT {column} FROM plain")
+        self.assertEqual(reader.rows("SELECT id, period_120d FROM plain"), [])   # 120d is not a window token
+
+    def test_reader_v2_denies_everything_v1_denied(self):
+        from src.safety import denylist_reader as drm
+        from src.safety import protected_content as pc
+        from src.safety import public_exposure as pe
+
+        def v1(name):
+            return pc.protected_table(name or "") or bool(pe.never_hits(name or ""))
+        samples = ("d20_labels", "x_d60", "protected_flag", "market.return_60d", "notes", "id",
+                   "abnormal_return_60d", "exp-d20-1", "period_120d")
+        for name in samples:
+            if v1(name):
+                self.assertTrue(drm.protected_name(name), name)
+        self.assertEqual(drm.READER_VERSION, "denylist-reader-v2")
+
     def test_writes_attach_and_pragmas_are_denied(self):
         for sql in ("INSERT INTO notes (note_id) VALUES ('x')", "DELETE FROM signals",
                     "CREATE TABLE t (a)", "DROP TABLE notes", "ATTACH DATABASE ':memory:' AS other",
@@ -245,6 +275,58 @@ class TestTheBuild(_Folder):
         self.assertEqual(code, 0, text)
         self.assertNotIn("example.org", self.page())
         self.assertIn("items withheld by the exposure rule: 1", self.page())
+
+    # ---- M08 Part B (P6, P8, P10, P11): the sections moved from the public page
+    def test_the_moved_sections_are_shown_here(self):
+        code, text = self.build()
+        self.assertEqual(code, 0, text)
+        page = self.page()
+        self.assertIn("7. Moved from the public page", page)
+        for title, _method, _fields in self.mod.OWNER_ONLY_COLLECTORS:
+            self.assertIn(title.replace("&", "&amp;"), page)
+        self.assertIn(f"xp-{VIS}", page)                                   # memory: recent experiences (P6)
+        self.assertNotIn(HID, page)
+        self.assertNotIn("withheld: the database reader stopped a read", page)
+
+    def test_a_stopped_read_withholds_only_its_own_section(self):
+        # The collectors run on the reader's connection, so the authorizer stands behind
+        # them: a collector that tries a protected table is stopped, and only it is withheld.
+        def reads_a_protected_table(_self, conn):
+            return conn.execute("SELECT * FROM d20_labels").fetchall()
+        from unittest import mock
+        with mock.patch.object(self.mod.DashboardGenerator, "_collect_portfolio", reads_a_protected_table):
+            code, text = self.build()
+        self.assertEqual(code, 0, text)
+        page = self.page()
+        self.assertIn("withheld: the database reader stopped a read (DatabaseError)", page)
+        self.assertEqual(page.count("withheld: the database reader stopped a read"), 1)
+        self.assertIn(f"xp-{VIS}", page)
+
+    def test_records_render_as_one_table(self):
+        # B6: ratings arrive as {company: {fields}}; they are one table, one row per company.
+        ratings = {"Alpha Co": {"recommendation": "BUY", "confidence": 0.6},
+                   "Beta Co": {"recommendation": "HOLD", "confidence": 0.5}}
+        self.assertTrue(self.mod._is_records(ratings))
+        html = self.mod._value_table(ratings, "empty")
+        self.assertEqual(html.count("<table>"), 1)
+        self.assertIn("<th>Key</th><th>confidence</th><th>recommendation</th>", html)
+        nested = {"cached_prices": {"AAA": {"current_price": 1.0}}, "price_history_points": {"Alpha Co": 3}}
+        self.assertFalse(self.mod._is_records(nested))                    # a section of sub-tables stays as is
+
+    def test_a_write_from_a_collector_is_stopped(self):
+        def writes(_self, conn):
+            conn.execute("DELETE FROM signals")
+            return {}
+        from unittest import mock
+        with mock.patch.object(self.mod.DashboardGenerator, "_collect_paper", writes):
+            code, text = self.build()
+        self.assertEqual(code, 0, text)
+        self.assertIn("withheld: the database reader stopped a read", self.page())
+        check = sqlite3.connect(self.db)
+        try:
+            self.assertGreater(check.execute("SELECT COUNT(*) FROM signals").fetchone()[0], 0)
+        finally:
+            check.close()
 
     def test_without_inputs_every_section_says_not_provided(self):
         code, _ = self.run_main("--out", self.out, "--progress", os.path.join(self.tmp, "none.md"))

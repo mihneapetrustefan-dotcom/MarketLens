@@ -57,7 +57,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from src.dashboard import model_verdict  # noqa: E402  (one verdict definition: A9.4.3)
+from src.dashboard import DashboardGenerator, model_verdict  # noqa: E402  (one verdict definition: A9.4.3)
 from src.pipeline import db_publication as pub  # noqa: E402
 from src.safety import protected_content as pc  # noqa: E402
 from src.safety import public_exposure as pe  # noqa: E402
@@ -79,11 +79,37 @@ CADENCE_HOURS = {"daily.yml": 24, "pipeline.yml": 108}
 DEFAULT_CADENCE_HOURS = 7 * 24
 
 #: Data health from the database: rows the owner view may count (rule v2 applied).
-#: The outcome, error-attribution and memory tables are deliberately absent: the §52 leakage guards
-#: (tests/outcomes, tests/attribution, tests/memory) allow no script outside their own stage to name them,
-#: except the read-only reports they list. Adding this view to those lists is owner question O-M08-11.
+#: M08 Part B (owner decision P7): this view is on the read-only lists of the three §52 leakage guards
+#: (tests/outcomes, tests/attribution, tests/memory), so it may name the outcome, error-attribution and memory
+#: tables, but only while it meets the structural criterion in tests/_owner_view_criterion.py: the database
+#: only through DenylistReader, no other opener, never the apply mode, no SQL write, no import of a stage write path.
 CORE_TABLES = ("news_articles", "canonical_events", "event_studies", "research_observations", "research_features",
-               "price_candle_cache", "trained_models", "model_evaluations", "predictions", "signals", "experiments")
+               "price_candle_cache", "trained_models", "model_evaluations", "predictions", "signals", "experiments",
+               "outcome_measurements", "error_attributions", "trading_experiences", "memory_patterns")
+
+#: M08 Part B (owner decisions P6, P8, P10, P11): the sections the public page no longer carries, read here
+#: with the public page's own collectors (src/dashboard.py, protection rule v2 in their SQL) on the reader's
+#: connection, so the authorizer still stands behind every read. (title, collector, fields or None for all)
+OWNER_ONLY_COLLECTORS: Tuple[Tuple[str, str, Optional[Tuple[str, ...]]], ...] = (
+    ("Signals: the per-signal table (P6)", "_collect_signals", ("recent",)),
+    ("Outcomes: per instrument and recent measurements (P6)", "_collect_outcomes", ("by_instrument", "recent")),
+    ("Error attribution: individual cases and the review queue (P6)", "_collect_attribution", ("recent", "review")),
+    ("Memory: recent experiences, instrument memory, every pattern (P6)", "_collect_memory",
+     ("recent", "instrument_memory", "top_patterns")),
+    ("Ratings: BUY / HOLD / SELL per company (P8)", "_collect_rec_index", None),
+    ("Sentiment recommendations and their portfolio history (P8, P10)", "_collect_legacy",
+     ("recent", "portfolio_history")),
+    ("Portfolio (P10)", "_collect_portfolio", None),
+    ("Risk constraints (P10)", "_collect_constraints", None),
+    ("Backtests (P10)", "_collect_backtests", None),
+    ("Paper trading (P10)", "_collect_paper", None),
+    ("Execution (P10)", "_collect_execution", None),
+    ("Trading loop (P10)", "_collect_trading_loop", None),
+    ("Broker detail (P10)", "_collect_broker_detail", None),
+    ("Operations (P10)", "_collect_operations", None),
+    ("Vendor market data: cached prices (P11)", "_collect_price_history", None),
+)
+MAX_OWNER_ROWS = 50
 FRESHNESS = (("news_articles", ("published_at", "fetched_at", "created_at")),
              ("price_candle_cache", ("fetched_at", "created_at")),
              ("research_observations", ("information_cutoff", "created_at")),
@@ -334,6 +360,33 @@ def db_predictions(reader: DenylistReader) -> Dict[str, Any]:
                    ("predicted_at", "information_cutoff"))
 
 
+def _owner_value(method: str, value: Any, fields: Optional[Tuple[str, ...]]) -> Any:
+    if method == "_collect_price_history":                       # (history by name, prices by ticker)
+        history, prices = value
+        return {"cached_prices": {t: {k: v for k, v in (p or {}).items() if k in
+                                      ("current_price", "daily_change_pct", "as_of", "points", "from_cache")}
+                                  for t, p in (prices or {}).items()},
+                "price_history_points": {n: len(h or []) for n, h in (history or {}).items()}}
+    if fields is not None and isinstance(value, dict):
+        return {k: value[k] for k in fields if k in value}
+    return value
+
+
+def owner_only_sections(reader: DenylistReader) -> List[Dict[str, Any]]:
+    """The moved sections, one collector at a time; a read the reader stops withholds that section only."""
+    generator = DashboardGenerator()
+    sections = []
+    for title, method, fields in OWNER_ONLY_COLLECTORS:
+        collector = getattr(generator, method)
+        try:
+            value = collector(reader.conn, None) if method == "_collect_legacy" else collector(reader.conn)
+            sections.append({"title": title, "value": _owner_value(method, value, fields), "note": ""})
+        except sqlite3.DatabaseError as exc:
+            sections.append({"title": title, "value": {},
+                             "note": f"withheld: the database reader stopped a read ({type(exc).__name__})"})
+    return sections
+
+
 def db_health(reader: DenylistReader) -> Dict[str, Any]:
     counts = []
     for table in CORE_TABLES:
@@ -367,12 +420,14 @@ def collect(db: Optional[str], ledger: Optional[str], summaries: Optional[str], 
             data["models"] = db_models(reader)
             data["signals"] = db_signals(reader)
             data["predictions"] = db_predictions(reader)
+            data["owner_only"] = owner_only_sections(reader)
             data["reader"] = {"version": READER_VERSION, "denied": reader.denied}
         finally:
             reader.close()
     else:
         for key in ("health_db", "models", "signals", "predictions"):
             data[key] = {"rows": [], "note": NA}
+        data["owner_only"] = []
         data["reader"] = {"version": READER_VERSION, "denied": 0}
     return data
 
@@ -387,6 +442,60 @@ def _table(columns: Sequence[str], rows: Sequence[Sequence[Any]], empty: str) ->
     head = "".join(f"<th>{_cell(c)}</th>" for c in columns)
     body = "".join("<tr>" + "".join(f"<td>{_cell(v)}</td>" for v in row) + "</tr>" for row in rows)
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def _short(value: Any, limit: int = 240) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _is_records(value: Any) -> bool:
+    """A dict of flat dicts (e.g. ratings by company): shown as one table, one row per entry."""
+    return (isinstance(value, dict) and bool(value) and all(isinstance(v, dict) for v in value.values())
+            and not any(isinstance(x, dict) for v in value.values() for x in v.values()))
+
+
+def _value_table(value: Any, empty: str) -> str:
+    if isinstance(value, list):
+        rows = [list(r) if isinstance(r, (list, tuple)) else [r] for r in value[:MAX_OWNER_ROWS]]
+        width = max((len(r) for r in rows), default=0)
+        rows = [[_short(v) if isinstance(v, (list, dict)) else v for v in r] for r in rows]
+        more = f" (first {MAX_OWNER_ROWS} of {len(value)})" if len(value) > MAX_OWNER_ROWS else ""
+        return _table([f"col {i + 1}" for i in range(width)], rows, empty) + (
+            f"<p class=muted>{_cell(more)}</p>" if more else "")
+    if _is_records(value):
+        keys = sorted({k for v in value.values() for k in v})[:8]       # one row per entry, e.g. ratings
+        rows = [[name] + [_short(entry.get(k)) if isinstance(entry.get(k), (list, dict)) else entry.get(k)
+                          for k in keys] for name, entry in list(value.items())[:MAX_OWNER_ROWS]]
+        more = f" (first {MAX_OWNER_ROWS} of {len(value)})" if len(value) > MAX_OWNER_ROWS else ""
+        return _table(["Key"] + keys, rows, empty) + (f"<p class=muted>{_cell(more)}</p>" if more else "")
+    if isinstance(value, dict):
+        items = list(value.items())
+        return _table(["Key", "Value"], [[k, _short(v)] for k, v in items[:MAX_OWNER_ROWS]], empty)
+    return _table(["Value"], [[_short(value)]], empty)
+
+
+def render_owner_only(sections: List[Dict[str, Any]]) -> str:
+    if not sections:
+        return f"<p class=muted>{_cell(NA)}</p>"
+    parts = []
+    for section in sections:
+        parts.append(f"<h3>{_cell(section['title'])}</h3>")
+        if section.get("note"):
+            parts.append(f"<p class=muted>{_cell(section['note'])}</p>")
+            continue
+        value = section.get("value")
+        if not isinstance(value, dict) or _is_records(value):
+            parts.append(_value_table(value, "empty"))
+            continue
+        scalars = [[k, v] for k, v in value.items() if not isinstance(v, (list, dict))]
+        if scalars:
+            parts.append(_table(["Field", "Value"], scalars, ""))
+        for key, sub in value.items():
+            if isinstance(sub, (list, dict)):
+                parts.append(f"<p class=muted>{_cell(key)}</p>")
+                parts.append(_value_table(sub, "empty"))
+    return "".join(parts)
 
 
 def render(data: Dict[str, Any], withheld: Dict[str, int], now: datetime) -> str:
@@ -436,6 +545,10 @@ def render(data: Dict[str, Any], withheld: Dict[str, int], now: datetime) -> str
         "<h2>6. Research progress (M09&ndash;M13)</h2>",
         "<p class=muted>From docs/quanonic/RESEARCH_PROGRESS.md.</p>",
         _table(progress.get("columns", ["Stage"]), progress["rows"], progress.get("note") or "no stages"),
+        "<h2>7. Moved from the public page (owner-only: P6, P8, P10, P11)</h2>",
+        "<p class=muted>The public dashboard carries counts, aggregates and evaluation cohorts only. These "
+        "sections are shown here instead, with the original names (P9 applies to the public page only).</p>",
+        render_owner_only(data.get("owner_only", [])),
         "</body></html>\n",
     ]
     return "".join(parts)

@@ -335,3 +335,165 @@ The full run was repeated (`PART_A_REPORT.md` §3).
 **Recommendation: (b), but only together with O-M08-7.** If the owner moves the per-instrument outcomes and the
 per-subject diagnostics (O-M08-7 rows 2 and 3) to the owner view, (b) is needed anyway; decide both together in the
 mission that implements O-M08-7. Until then, (a).
+
+---
+
+# Part B: owner decisions (gate G1 passed)
+
+Recorded from the owner addendum to the M08 brief. Date **2026-12-06**; decided by **owner + architect**. Each row
+gives the question, the decision and what Part B does with it.
+
+| # | Question | Decision | Part B action |
+|---|---|---|---|
+| P1 | O-M08-10: is `denylist-reader-v1` the denylist harness? | **ACCEPT**, on condition of the harness acceptance test (addendum §2.1) | Test run; v1 failed one check; see **O-M08-12** |
+| P2 | O-M08-1.1: how to clean the live page | The owner runs *Rebuild Dashboard (All Phases)* right after the merge | PR body and post-merge checklist, item 1 |
+| P3 | O-M08-1.2: rewrite git history? | **No** | Nothing rewritten |
+| P4 | O-M08-1.3: is the D20 study still blind? | Treated as **potentially seen since 2026-08-31** | `docs/quanonic/methodology/D20_BLINDNESS_STATUS.md`; register entry |
+| P5 | O-M08-9: pooled aggregates | Keep protection rule v2 as it is for public aggregates | No change to rule v2 |
+| P6 | O-M08-7 rows 1–3 | Move per-signal tables, per-instrument outcomes and per-subject diagnostics to the owner view; counts, aggregates and evaluation cohorts stay public under rule v2 | Generator, templates, owner view |
+| P7 | O-M08-11(b): owner view past the §52 leakage guards | **Yes**, with a criterion at least as strong as M03's | The three guards' read-only allowlists |
+| P8 | O-M08-7 row 4: per-company BUY/HOLD/SELL ratings | Move to the owner view | Generator, templates, owner view |
+| P9 | O-M08-7 row 5: person names | Replace them with roles (`owner`, `architect`, `agent`) on the public page | Generator; mapping in `EXPOSURE_MANIFEST.md` |
+| P10 | O-M08-7 row 6: trading and capital sections | Exclude them from the public payload now | Generator, owner view |
+| P11 | O-M08-7 row 7: vendor market data | Move it to the owner view, as a precaution about redistribution terms | Generator, owner view |
+| P12 | O-M08-6: M04 report Markdown in the public run summary | (b): delete the two `cat … >> "$GITHUB_STEP_SUMMARY"` lines; (c) is deferred | `pipeline.yml`, these two lines only |
+| P13 | O-M08-8: separate data files | **DEFERRED**; re-measure after P6–P11 and report | Measurement in B6 |
+| P14 | O-M08-3: `constraints.txt` | **DEFERRED to M09**, applied to every workflow install step | None in M08 |
+| P15 | O-M08-5: per-stage counts as JSON | **DEFERRED to M09** | None in M08 |
+| P16 | O-M08-2: Security Guidance LLM reviews | (b): done by the owner (`ENABLE_CODE_SECURITY_REVIEW=0` in the user settings) | None (owner setting) |
+| P17 | O-M08-4: when to run the unique-index migration | After the merge **and** two green `pipeline.yml` runs on the merged code, following the runbook | Post-merge checklist, item 4 |
+| P18 | Research roadmap M09–M13 | Fill `RESEARCH_PROGRESS.md` with the architect's roadmap | Done |
+| P19 | Ledger push after the checkout v7 credential change | Document the failure mode and the recovery | `POST_MERGE_WATCH.md` |
+| P20 | Polygon 403 on SPY minute data; contradictory skip counts | Diagnose; no vendor, key, plan or secret change | `POLYGON_DIAGNOSIS.md`; O-M08-13 |
+| P21 | Protected-predictor line in the public stage 7 log | Filter protected lines from printed stage output only | Stage output filter + tests |
+
+The gate G1 review (run 47634219165, 2026-12-06) also resolved blocker **B-1**: `gh` is installed and authenticated
+on the owner's machine.
+
+---
+
+## O-M08-12 — HIGH (blocks the Part B diagnostics, B6 and B8): may the diagnostics resume with `denylist-reader-v2`?
+
+**What happened (TESTED; `evidence/HARNESS_ACCEPTANCE.md`).** The harness acceptance test ran on the real copy
+(`marketlens-18535b42….db`, SHA-256 equal to the ledger pointer). Every write, `ATTACH`, pragma, protected-table,
+`query_only` and `mode=ro` check passed.
+
+One check failed. `denylist-reader-v1` did not deny a column whose name is a protected identifier in column form,
+for example `abnormal_return_60d` or `market_return_60d`. Its name check covered only `d20`, `d60`, `protected` and
+the dotted predictor name. **No such column exists in the real copy** (count 0), so nothing protected was read.
+The addendum says: "If any check fails, STOP the diagnostics and report." The diagnostics stopped there. **No
+diagnostic query has run.**
+
+**What M08 did.** It tightened the reader to `denylist-reader-v2`. The new version also denies every excluded window
+as a name token (`20d`, `60d`, `d20`, `d60`) and the predictor's identifier spellings. It still denies everything v1
+denied (a test checks this). Results:
+
+- the unit tests pass: 61 tests OK in the data-free copy;
+- the acceptance test passes every applicable check on the real copy. The one "0 columns to try" row is not
+  applicable there; a planted-designation check covers it through SQLite.
+
+**Decision needed:** P1 accepted v1. Is v2 accepted as the harness, so the stopped diagnostics can run? Those are the
+B2–B4 database counts, the P20 SPY coverage counts, B6 (owner view on real data) and B8 (the locally built page).
+
+- (a) Accept `denylist-reader-v2`; Part B resumes the diagnostics.
+- (b) Do not accept it; Part B finishes without database diagnostics. B2–B4 and P20 are then answered from code and
+  logs only and marked NOT VERIFIED. B6 and B8 are built without `--db`.
+
+**Recommendation: (a).** v2 only adds denials, and it passed the full acceptance test on the real copy.
+
+---
+
+## O-M08-13 — MEDIUM (not blocking): what if `SPY` minute bars stay missing after the P20 fix?
+
+**Context (`evidence/POLYGON_DIAGNOSIS.md`).** The probable cause of TD-25's single 403 per full run has two parts:
+
+- *display-only* "now" anchors made the benchmark ask for `SPY` minute bars of the current day (VERIFIED, code);
+- the vendor's Basic plan does not serve the current day before it ends (REPORTED, vendor documentation).
+
+P20 now limits `SPY` minute requests to event anchors (TESTED, synthetic). Whether the 403 disappears is NOT VERIFIED
+until the next full run. The database coverage check is waiting on O-M08-12.
+
+**Decision needed, only if event-day bars are still missing:**
+
+- (a) Accept the plan's limits. Mark the intraday benchmark coverage as insufficient and exclude those labels with
+  a named reason (never impute). No cost.
+- (b) Evaluate a free alternative source for `SPY` minute bars. No money; a vendor and terms review.
+- (c) A paid plan: Starter $29, Developer $79 or Advanced $199 per month (REPORTED; vendor's published plans, read
+  2026-12-06).
+
+**Recommendation:** decide after the first full run on the merged code (`POST_MERGE_WATCH.md`). If bars are still
+missing, choose (a) now and (b) as M09 work. M08 changes no vendor, plan, key or secret.
+
+---
+
+## O-M08-14 — MEDIUM (not blocking): `evaluate_signals.py` scores signals on the protected d20 label
+
+**Found in Part B (VERIFIED, code reading).** `scripts/evaluate_signals.py` has
+a `HORIZONS` table whose `"d20"` entry names the protected d20 label (name not repeated here):
+
+- it scores signals against the d20 label;
+- it stores those evaluations in `signal_evaluations`;
+- it prints them.
+
+Its workflow (`evaluate_signals.yml`) runs on manual dispatch only; the last run was 2026-09-04 (REPORTED, `gh run
+list`). The published `docs/signals.html` at `a7a5cc7` has 0 rows at a protected window (Part A audit).
+
+**What M08 Part B changed (display only; TESTED, synthetic):**
+
+- the public `docs/signals.html` no longer shows evaluations at a protected window, and says how many it withheld;
+- it no longer carries the per-signal table (P6);
+- the script's printed output runs under the P21 filter.
+
+Scoring, stored rows and `HORIZONS` are unchanged: a change of meaning needs a new version and an owner decision.
+
+**Decision needed:**
+
+- (a) In M09, stop scoring protected horizons in a new evaluation version beside the old one. Stored rows stay;
+  nothing is rewritten.
+- (b) Keep scoring d20 as exploratory (P4: the study is potentially seen), never published.
+- (c) Retire `evaluate_signals.py`.
+
+**Recommendation: (a), in M09.** The script reads a protected label outside the protected-study workflow; P4 does not
+make that reading confirmatory, and a new version keeps the history intact. Until then, do not dispatch
+`evaluate_signals.yml`.
+
+---
+
+### O-M08-12 — DECIDED 2026-12-06: (a)
+
+Owner, in the session: "Yes, accept v2". `denylist-reader-v2` is the harness. Part B resumes the stopped
+diagnostics (B2–B4 database counts, P20 coverage counts, B6, B8) through it, on the read-only copy only.
+
+### O-M08-13 — update after the database check (2026-12-06)
+
+`evidence/DIAGNOSTICS_B2_B4_P20_B6_B8.md`:
+
+- the only 403 in the database is the current-day request centred on the run's start time, which P20 removes;
+- no US trading day lacks `SPY` minute bars. The 9 days without them are weekends and US Labor Day.
+
+The question stays open only as a check after the first full run on the merged code. **Expected answer: no action.**
+
+---
+
+## O-M08-15 — MEDIUM (not blocking): stages 6 and 7 flip the `source` of one `event.*` feature every run
+
+**Found in B3 (VERIFIED, database; `evidence/DIAGNOSTICS_B2_B4_P20_B6_B8.md`).** On each `pipeline.yml` run, two
+stages rewrite the same rows:
+
+- stage 6 (`build_research_observations`) rewrites the `source` of one `event.*` feature on about 189 observations;
+- stage 7 (`compute_features`) writes it back;
+- the next run's stage 6 undoes it again (189 of 189 rows, by digest).
+
+The value never changes. Each run appends about 380 rows to the append-only `research_feature_revisions`. No
+research result is affected, but the revision history becomes noise and keeps growing.
+
+M08 changed no stage: the addendum allows stage-script changes only for P20 and P21.
+
+**Decision needed:**
+
+- (a) Fix it in M09. One writer owns the feature's `source`; the other stops rewriting it. Existing revision rows
+  stay, and nothing is rewritten.
+- (b) Accept it as is.
+- (c) Fix it in M08. That needs an explicit owner instruction, because it is a stage change outside P20/P21.
+
+**Recommendation: (a).**
