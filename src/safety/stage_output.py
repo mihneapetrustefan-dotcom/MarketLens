@@ -18,6 +18,10 @@ standing as a table key -- is replaced in the PRINTED output by a short
     on purpose, and the name is already public in the code.
   * Child processes that write to the file descriptors directly are not
     covered (no pipeline stage starts one that prints such tables).
+  * B9 review (F4, F5): the traceback of an uncaught exception and the text of
+    a message exit (`SystemExit("text")`) are printed through the filter too,
+    and a write error that the line buffering deferred is raised again when
+    nothing else is failing, so the exit code is what it was without the filter.
 
 Use it only around a stage's `main()` when run as a script:
 
@@ -33,6 +37,7 @@ import io
 import logging
 import re
 import sys
+import traceback
 from typing import Iterator, List, Optional, Tuple
 
 from src.safety import protected_content as pc
@@ -127,6 +132,13 @@ def _stream_handlers():
                 yield handler
 
 
+def _filtered_excepthook(exc_type, exc, tb) -> None:
+    """Print an uncaught exception's traceback through the filter (B9 review F4)."""
+    text, _withheld = filter_text("".join(traceback.format_exception(exc_type, exc, tb)))
+    sys.stderr.write(text)
+    sys.stderr.flush()
+
+
 @contextlib.contextmanager
 def public_stage_output() -> Iterator[Tuple[FilteredStream, FilteredStream]]:
     """
@@ -143,14 +155,38 @@ def public_stage_output() -> Iterator[Tuple[FilteredStream, FilteredStream]]:
             swapped.append((handler, handler.stream))
             handler.stream = target
     sys.stdout, sys.stderr = out, err
+    # The interpreter prints an uncaught exception after this block has restored the
+    # streams, so the filtered hook stays in place when one escapes (B9 review F4).
+    old_hook = sys.excepthook
+    sys.excepthook = _filtered_excepthook
+    escaping: Optional[BaseException] = None
     try:
         yield out, err
+    except SystemExit as exc:
+        if exc.code is None or isinstance(exc.code, int):
+            escaping = exc
+            raise
+        # A message exit: Python prints the text to stderr and exits with 1. Same here,
+        # with the text through the filter.
+        err.write(f"{exc.code}\n")
+        escaping = SystemExit(1)
+        raise escaping from None
+    except BaseException as exc:
+        escaping = exc
+        raise
     finally:
+        flush_error: Optional[Exception] = None
         for stream in (out, err):
             try:
                 stream.flush()
-            except Exception:  # noqa: BLE001 -- restoring the streams matters more
-                pass
+            except Exception as exc:  # noqa: BLE001 -- restore the streams first, then report
+                flush_error = flush_error or exc
         sys.stdout, sys.stderr = old_out, old_err
         for handler, stream in swapped:
             handler.stream = stream
+        if escaping is None or isinstance(escaping, SystemExit):
+            sys.excepthook = old_hook
+            if flush_error is not None:
+                # B9 review F5: without the filter this write error would have been
+                # raised by the print itself, so raise it here, not swallow it.
+                raise flush_error

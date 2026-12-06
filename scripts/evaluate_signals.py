@@ -150,20 +150,29 @@ _PROTECTED_HORIZONS = {w.lower() for w in pc.EXCLUDED_WINDOWS}
 
 def render_page(conn: sqlite3.Connection, path: str) -> None:
     """Render the public inspection page (aggregates only). Read-only."""
-    suppression_counts = conn.execute("""
-        SELECT reason, COUNT(*) FROM signal_suppressions GROUP BY reason ORDER BY 2 DESC
+    # B9 review (F6): protection rule v2 in every query, as on the main page
+    # (src/dashboard.py `_collect_signals`), plus the protected-horizon filter.
+    columns_of = pc.sqlite_columns_of(conn)
+    keep_suppressions = pc.exclusion_predicate("signal_suppressions", columns_of)
+    keep_evaluations = pc.exclusion_predicate("signal_evaluations", columns_of)
+    keep_signals = pc.exclusion_predicate("signals", columns_of)
+
+    suppression_counts = conn.execute(f"""
+        SELECT reason, COUNT(*) FROM signal_suppressions WHERE {keep_suppressions}
+        GROUP BY reason ORDER BY 2 DESC
     """).fetchall()
 
-    evaluations = conn.execute("""
+    evaluations_total = conn.execute("SELECT COUNT(*) FROM signal_evaluations").fetchone()[0]
+    evaluations = conn.execute(f"""
         SELECT cohort_kind, cohort_value, horizon, sample_size, hit_rate,
                baseline_hit_rate, beats_baseline, mean_return, small_sample
-        FROM signal_evaluations ORDER BY cohort_kind, cohort_value
+        FROM signal_evaluations WHERE {keep_evaluations} ORDER BY cohort_kind, cohort_value
     """).fetchall()
-    withheld_evaluations = sum(1 for row in evaluations if str(row[2]).lower() in _PROTECTED_HORIZONS)
     evaluations = [row for row in evaluations if str(row[2]).lower() not in _PROTECTED_HORIZONS]
+    withheld_evaluations = evaluations_total - len(evaluations)
 
     status_counts = conn.execute(
-        "SELECT status, COUNT(*) FROM signals GROUP BY status ORDER BY 2 DESC").fetchall()
+        f"SELECT status, COUNT(*) FROM signals WHERE {keep_signals} GROUP BY status ORDER BY 2 DESC").fetchall()
 
     def rows_suppressions():
         out = [f'<tr><td>{html.escape(r)}</td><td class="num">{c}</td></tr>'
@@ -187,7 +196,8 @@ def render_page(conn: sqlite3.Connection, path: str) -> None:
 </tr>""")
         return "\n".join(out) or '<tr><td colspan="8">Nicio evaluare inca.</td></tr>'
 
-    withheld_note = (f" {withheld_evaluations} evaluari la ferestre protejate nu sunt afisate."
+    withheld_note = (f" {withheld_evaluations} evaluari protejate (ferestre sau modele protejate, regula v2) "
+                     "nu sunt afisate."
                      if withheld_evaluations else "")
     status_line = " · ".join(f"{html.escape(s)}: {c}" for s, c in status_counts) or "niciun semnal"
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

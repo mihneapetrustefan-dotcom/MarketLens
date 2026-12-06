@@ -16,9 +16,9 @@ commit; never push without the owner's typed `APPROVE M08 PUSH` (Part B, B10).
 | Item | Value |
 |---|---|
 | Part | **B in progress** (G1 passed; owner addendum of 2026-12-06, decisions P1–P21) |
-| Last completed step | B7: `origin/main` merged (commit A `60f1009`, 0 conflicts; Part B work still uncommitted) |
-| Next step | Commit the Part B work (commit B; **needs the owner's instruction**). Then B9 independent review, B11 mission report, B10 PR (push only after `APPROVE M08 PUSH`; never merge) |
-| Open blockers | None for the diagnostics: **O-M08-12 decided (a)** on 2026-12-06 (`denylist-reader-v2` accepted). B7 needs the owner's instruction; the push needs `APPROVE M08 PUSH` |
+| Last completed step | B9 independent review (fixes in the working tree, not committed) and B11 mission report |
+| Next step | Commit C (the B9 fixes and B11 report; **needs the owner's instruction**), then B10 PR (push only after the owner types `APPROVE M08 PUSH`; never merge) |
+| Open blockers | None for the diagnostics: **O-M08-12 decided (a)** on 2026-12-06 (`denylist-reader-v2` accepted). the push needs `APPROVE M08 PUSH` |
 
 ## Blockers
 
@@ -138,3 +138,6 @@ was applied.
 | B6 | DONE (TESTED, real copy) | Owner view built from the real copy outside every git tree: 0 NEVER hits, 0 withheld, 0 denied reads, all 15 moved sections shown |
 | B8 | DONE (TESTED, real copy) | Public page built locally with the new generator, outside the repository: 0 NEVER hits (audit script too), no OWNER-ONLY section or field |
 | B7 | DONE | Merge commit A `60f1009` (tree = prediction `fb58dc5`; only `main`'s 3 paths; 0 conflicts). Merged-tree suite: 7,215 tests, 1 environmental failure (A10 baseline), 155 skipped. `COMMIT_RECORD.md` |
+| Commit B | DONE | `f6b689b` on `quanonic-m08-hardening`, 52 paths, owner instruction "Yes, commit B". Branch 3 ahead of `origin/main`. Not pushed. `COMMIT_RECORD.md` |
+| B9 | DONE | Independent read-only review of `60f1009..f6b689b`: the four addendum checks PASS. 12 findings (1 MEDIUM: F1, the daily summary named rating-changed companies). F1–F9 fixed in the working tree, each with a test that fails when its fix is undone (7 mutation checks); F10–F12 recorded (M09). Register third 2026-12-06 entry; `CHANGE_MANIFEST.md` B-20…B-26. Tests: 247 affected OK; full suite 7,233, 1 environmental failure (capture lock), 155 skipped; collision check exit 0. Owner view rebuilt from the real copy: unchanged |
+| B11 | DONE (draft, uncommitted) | `00_MISSION_REPORT.md` covers P4, P13–P15, P20, P21, B9 and the FAILED-model note |

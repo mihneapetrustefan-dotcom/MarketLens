@@ -61,7 +61,7 @@ from src.dashboard import DashboardGenerator, model_verdict  # noqa: E402  (one 
 from src.pipeline import db_publication as pub  # noqa: E402
 from src.safety import protected_content as pc  # noqa: E402
 from src.safety import public_exposure as pe  # noqa: E402
-from src.safety.denylist_reader import READER_VERSION, DenylistReader  # noqa: E402
+from src.safety.denylist_reader import _NAMED_TABLE, READER_VERSION, DenylistReader, protected_name  # noqa: E402
 from src.safety.protected_paths import ProtectedPathError, is_protected  # noqa: E402
 
 VIEW_VERSION = "owner-view-v1"
@@ -89,7 +89,9 @@ CORE_TABLES = ("news_articles", "canonical_events", "event_studies", "research_o
 
 #: M08 Part B (owner decisions P6, P8, P10, P11): the sections the public page no longer carries, read here
 #: with the public page's own collectors (src/dashboard.py, protection rule v2 in their SQL) on the reader's
-#: connection, so the authorizer still stands behind every read. (title, collector, fields or None for all)
+#: connection (`mode=ro`, `query_only`, the authorizer), through `_PreCheckedConnection`, which refuses a
+#: query naming a protected table before SQLite sees it, as `DenylistReader.rows` does (B9 review F2: the
+#: authorizer is not consulted for a column-free read such as `COUNT(*)`). (title, collector, fields or None)
 OWNER_ONLY_COLLECTORS: Tuple[Tuple[str, str, Optional[Tuple[str, ...]]], ...] = (
     ("Signals: the per-signal table (P6)", "_collect_signals", ("recent",)),
     ("Outcomes: per instrument and recent measurements (P6)", "_collect_outcomes", ("by_instrument", "recent")),
@@ -372,18 +374,48 @@ def _owner_value(method: str, value: Any, fields: Optional[Tuple[str, ...]]) -> 
     return value
 
 
+class _PreCheckedConnection:
+    """
+    The reader's connection for the public collectors, with `DenylistReader.rows`'s
+    pre-check (B9 review F2): a query naming a protected table is refused before
+    SQLite sees it. Everything else is the reader's own connection.
+    """
+
+    def __init__(self, reader: DenylistReader):
+        self._reader = reader
+        self._conn = reader.conn
+
+    def execute(self, sql: str, params: Sequence = ()):
+        if any(protected_name(name) for name in _NAMED_TABLE.findall(sql)):
+            self._reader.denied += 1
+            raise sqlite3.DatabaseError("not authorized: the query names a protected table")
+        return self._conn.execute(sql, tuple(params))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
 def owner_only_sections(reader: DenylistReader) -> List[Dict[str, Any]]:
-    """The moved sections, one collector at a time; a read the reader stops withholds that section only."""
+    """
+    The moved sections, one collector at a time. A read the reader stops, or any
+    other failure of one collector, withholds that section only (B9 review F8).
+    """
     generator = DashboardGenerator()
+    conn = _PreCheckedConnection(reader)
     sections = []
     for title, method, fields in OWNER_ONLY_COLLECTORS:
         collector = getattr(generator, method)
         try:
-            value = collector(reader.conn, None) if method == "_collect_legacy" else collector(reader.conn)
+            value = collector(conn, None) if method == "_collect_legacy" else collector(conn)
             sections.append({"title": title, "value": _owner_value(method, value, fields), "note": ""})
         except sqlite3.DatabaseError as exc:
+            text = str(exc).lower()
+            why = ("the database reader stopped a read" if "not authorized" in text or "readonly" in text
+                   else "the database could not answer the collector's query")
+            sections.append({"title": title, "value": {}, "note": f"withheld: {why} ({type(exc).__name__})"})
+        except Exception as exc:  # noqa: BLE001 -- one collector fails; the other sections still show
             sections.append({"title": title, "value": {},
-                             "note": f"withheld: the database reader stopped a read ({type(exc).__name__})"})
+                             "note": f"withheld: the collector failed ({type(exc).__name__})"})
     return sections
 
 
@@ -485,6 +517,9 @@ def render_owner_only(sections: List[Dict[str, Any]]) -> str:
             parts.append(f"<p class=muted>{_cell(section['note'])}</p>")
             continue
         value = section.get("value")
+        if value in ({}, [], None):                                 # B9 review F8: never a bare heading
+            parts.append(f"<p class=muted>{_cell('not available in this database')}</p>")
+            continue
         if not isinstance(value, dict) or _is_records(value):
             parts.append(_value_table(value, "empty"))
             continue

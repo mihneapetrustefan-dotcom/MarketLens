@@ -130,3 +130,16 @@ and unopened.
 | B-17 | this mission's `CHECKPOINT.md`, `OWNER_QUESTIONS.md` (decision table, O-M08-12 to O-M08-14), `POST_MERGE_WATCH.md` (row 6, §5, P19), `CHANGE_MANIFEST.md`, `evidence/HARNESS_ACCEPTANCE.md`, `evidence/POLYGON_DIAGNOSIS.md` | — | — | mission records |
 | B-18 | `scripts/build_owner_dashboard.py` (again), `tests/safety/test_m08_owner_view.py` (again) | small | B6 | records (a dict per company) render as one table; one test |
 | B-19 | `evidence/DIAGNOSTICS_B2_B4_P20_B6_B8.md`; appends to `OWNER_QUESTIONS.md` (O-M08-12 decided, O-M08-13 update, O-M08-15), `evidence/HARNESS_ACCEPTANCE.md`, `evidence/POLYGON_DIAGNOSIS.md`, the register | — | after O-M08-12 (a) | diagnostic records |
+
+# Part B — B9 review fixes (2026-12-06; working tree after commit B `f6b689b`; not committed)
+
+| # | Path | Finding | Change |
+|---|---|---|---|
+| B-20 | `src/dashboard.py` | F1, F7, F9 | `public_daily_summary` and its use in `public_projection`; the unpublished review count; two `emptyRow` column counts |
+| B-21 | `scripts/evaluate_signals.py` | F6 | rule v2 in the three `docs/signals.html` queries; the withheld note |
+| B-22 | `src/safety/stage_output.py` | F4, F5 | filtered `sys.excepthook` and message exit; deferred write errors raised |
+| B-23 | `scripts/build_owner_dashboard.py` | F2, F8 | `_PreCheckedConnection`; per-section handling of any collector failure; no bare heading |
+| B-24 | `tests/_owner_view_criterion.py` | F3 | checks on the parsed source: import allowlist, opener and loader calls, apply keyword, by-path loads |
+| B-25 | `tests/safety/test_m08_public_view.py`, `tests/safety/test_m08_part_b.py`, `tests/safety/test_m08_owner_view.py` | all | tests for each fix, including 12 planted P7 bypasses |
+| B-26 | `00_MISSION_REPORT.md` (B11), `CHECKPOINT.md`, `COMMIT_RECORD.md`, this table, `docs/TECHNICAL_DEBT_REGISTER.md` and `docs/quanonic/dashboard/EXPOSURE_MANIFEST.md` (appended) | — | records |
+

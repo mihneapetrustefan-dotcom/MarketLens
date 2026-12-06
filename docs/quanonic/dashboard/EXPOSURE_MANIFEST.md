@@ -236,3 +236,14 @@ violating scripts fail all three guards.
 
 **Not yet measured.** Page size after Part B (P13, report only) is measured in B8 on the local build. That build is
 waiting on owner question O-M08-12.
+
+## Part B — independent review B9 corrections (2026-12-06; working tree, after commit B)
+
+- **`meta.daily_summary` (row above: PUBLIC-SAFE) is corrected to PARTLY OWNER-ONLY (P8).** Its "Upgraded / Downgraded
+  since last check: <companies>" sentences are per-company rating changes. `public-view-v1` removes them in
+  `public_daily_summary` (`src/dashboard.py`) and lists `meta.daily_summary[rating changes]` as unpublished. The
+  counts and the sector sentence stay public. If anything is left unclear, the whole summary is withheld. The
+  version label is unchanged: `public-view-v1` has not been published yet.
+- **`docs/signals.html`:** protection rule v2 now applies to every count, as on the main page.
+- **Public page:** the review-queue count shows a "not published" dash instead of 0.
+

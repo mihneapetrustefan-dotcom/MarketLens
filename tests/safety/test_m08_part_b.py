@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -225,6 +226,64 @@ class TestP21Filter(unittest.TestCase):
         self.assertNotIn(PREDICTOR, captured.getvalue())
         self.assertIn("ordinary message", captured.getvalue())
 
+    # B9 review F4, F5: failures go through the filter and keep their exit codes.
+    def run_wrapped(self, body):
+        code = ("from src.safety.stage_output import public_stage_output\n"
+                "def main():\n" + "".join(f"    {line}\n" for line in body.splitlines()) +
+                "with public_stage_output():\n"
+                "    raise SystemExit(main())\n")
+        env = dict(os.environ, PYTHONPATH=ROOT, PYTHONIOENCODING="utf-8")
+        return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True,
+                              text=True, encoding="utf-8", timeout=120)
+
+    def test_an_uncaught_exception_is_printed_through_the_filter(self):
+        result = self.run_wrapped(f"print('ordinary line')\nraise KeyError({PREDICTOR!r})")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ordinary line", result.stdout)
+        self.assertIn("Traceback", result.stderr)
+        self.assertIn(so.WITHHELD_LINE, result.stderr)
+        self.assertNotIn(PREDICTOR, result.stdout + result.stderr)
+
+    def test_a_message_exit_is_printed_through_the_filter_and_exits_1(self):
+        result = self.run_wrapped(f"raise SystemExit('feature {PREDICTOR} missing')")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(so.WITHHELD_LINE, result.stderr)
+        self.assertNotIn(PREDICTOR, result.stderr)
+        self.assertEqual(self.run_wrapped("raise SystemExit('ordinary failure')").stderr.strip(),
+                         "ordinary failure")
+
+    def test_exit_codes_are_unchanged(self):
+        self.assertEqual(self.run_wrapped("return 0").returncode, 0)
+        self.assertEqual(self.run_wrapped("return 3").returncode, 3)
+        self.assertEqual(self.run_wrapped("return None").returncode, 0)
+
+    def test_in_process_the_hook_is_restored_unless_an_exception_escapes(self):
+        before = sys.excepthook
+        self.addCleanup(setattr, sys, "excepthook", before)
+        with self.assertRaises(SystemExit):
+            with so.public_stage_output():
+                raise SystemExit(0)
+        self.assertIs(sys.excepthook, before)
+        with self.assertRaises(KeyError):
+            with so.public_stage_output():
+                raise KeyError("x")
+        self.assertIs(sys.excepthook, so._filtered_excepthook)      # the interpreter prints it after the block
+
+    def test_a_deferred_write_error_is_raised_not_swallowed(self):
+        class Refuses(io.StringIO):
+            def write(self, s):
+                if "boom" in s:
+                    raise UnicodeEncodeError("cp1252", s, 0, 1, "planted")
+                return super().write(s)
+        before = sys.excepthook
+        self.addCleanup(setattr, sys, "excepthook", before)
+        with contextlib.redirect_stdout(Refuses()):
+            with self.assertRaises(UnicodeEncodeError):
+                with so.public_stage_output():
+                    sys.stdout.write("boom")          # no newline: the filter holds it until the flush
+                    raise SystemExit(0)
+        self.assertIs(sys.excepthook, before)
+
     def test_every_pipeline_stage_script_runs_under_the_filter(self):
         for name in STAGE_SCRIPTS:
             source = _read("scripts", f"{name}.py")
@@ -363,6 +422,20 @@ class TestP7OwnerViewOnTheGuardLists(unittest.TestCase):
             "a writer package": "from src.memory.store import save\n" + self.real,
             "no reader at all": "import sqlite3\nT = ('outcome_measurements', 'error_attributions', "
                                 "'trading_experiences')\n",
+            # B9 review F3: the bypasses of the text-only criterion
+            "a writer package, imported as a name": self.real + "\nfrom src import outcomes\n",
+            "a stage loaded by path": self.real + '\nimportlib.util.spec_from_file_location("x", '
+                                                  '"scripts/measure_outcomes.py")\n',
+            "a module that opens its own connection": "import news_database\n" + self.real,
+            "a repository module off the allowlist": "from src.news_database import NewsDatabase\n" + self.real,
+            "apply mode, spaced": self.real + "\nopen_db(path, apply = True)\n",
+            "apply mode, unpacked": self.real + '\nopen_db(path, **{"apply": True})\n',
+            "a SQL write on a qualified table": self.real + '\nSQL = "UPDATE main.outcome_measurements SET x = 1"\n',
+            "a SQL write on a quoted table": self.real + "\nSQL = 'UPDATE \"outcome_measurements\" SET x = 1'\n",
+            "an opener, spaced": self.real + "\nconn = sqlite3.connect (path)\n",
+            "an opener, imported by name": "from sqlite3 import connect\n" + self.real,
+            "an opener, aliased": self.real + "\nconn = __import__('sqlite3').connect(path)\n",
+            "a source that does not parse": self.real + "\ndef broken(:\n",
         }
         for label, body in planted.items():
             self.assertNotEqual(body, self.real, label)
@@ -389,6 +462,13 @@ class TestSignalsPagePublishesAggregatesOnly(unittest.TestCase):
             "status, agreement_state, explanation_summary) VALUES (?,?,?,?,?,?,?,?)",
             ("sig-1", "h1", "ZZPLANTED-INSTRUMENT", "event", "long", "active", "agree", "zzplanted summary"))
         self.conn.execute("INSERT INTO signal_suppressions (signal_id, reason) VALUES ('sig-2', 'low_confidence')")
+        # B9 review F6: a signal at a protected horizon (rule v2), and a suppression linked to it
+        self.conn.execute(
+            "INSERT INTO signals (signal_id, signal_identity_hash, instrument_id, signal_type, direction, "
+            "status, agreement_state, explanation_summary, expected_return_horizon_days) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("sig-p", "hp", "ZZPROTECTED-INSTRUMENT", "event", "long", "zzprotectedstatus", "agree", "x",
+             pc.EXCLUDED_HORIZON_DAYS[0]))
+        self.conn.execute("INSERT INTO signal_suppressions (signal_id, reason) VALUES ('sig-p', 'zzprotectedreason')")
         for horizon, cohort in (("d5", "zzvisible-cohort"), (pc.EXCLUDED_WINDOWS[0], "zzhidden-cohort")):
             self.conn.execute(
                 "INSERT INTO signal_evaluations (evaluation_id, cohort_kind, cohort_value, horizon, sample_size, "
@@ -417,7 +497,14 @@ class TestSignalsPagePublishesAggregatesOnly(unittest.TestCase):
         page = self.render()
         self.assertIn("zzvisible-cohort", page)
         self.assertNotIn("zzhidden-cohort", page)
-        self.assertIn("1 evaluari la ferestre protejate nu sunt afisate", page)
+        self.assertIn("1 evaluari protejate (ferestre sau modele protejate, regula v2) nu sunt afisate", page)
+
+    def test_rule_v2_applies_to_the_counts(self):
+        # B9 review F6: the page counts what the main page counts, never a protected signal
+        page = self.render()
+        self.assertNotIn("zzprotectedstatus", page)
+        self.assertNotIn("zzprotectedreason", page)
+        self.assertIn("active: 1", page)
 
     def test_aggregates_and_notice_stay(self):
         page = self.render()

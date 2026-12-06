@@ -5746,3 +5746,70 @@ above.
    behind the reader. This is expected; for the B8 local build the helper treated the size as unavailable, with no
    reader change. **P13:** the public page built locally from the real copy is 423,313 bytes (was 800,412), with 0
    NEVER hits and no OWNER-ONLY field. The 350 KB target is not met; the data-file split stays deferred. TESTED.
+
+## 2026-12-06 (third entry today) — Mission M08 Part B: independent review B9 of commit B
+
+One fresh read-only reviewer (no tests, no scripts, no protected path) read `60f1009..f6b689b`. The four addendum
+checks **PASS**:
+
+- P12 is the only workflow change;
+- P7 leaves every other script's guard as it was;
+- P21 changes printed output only;
+- there is no vendor, key or plan change.
+
+The findings were verified in the code and fixed in the working tree, after commit B. They are **not committed**:
+commit C needs the owner's instruction. Each fix has a test, and undoing the fix makes that test fail (mutation
+check, data-free copy).
+
+1. **MEDIUM — F1: the daily summary named the companies whose rating changed.**
+   - Cause: `run_daily.py` puts `DailySummaryGenerator` text into `meta.daily_summary`. The text includes "Upgraded
+     since last check: …" and "Downgraded since last check: …". These are per-company rating changes, which P8 makes
+     owner-only. `public-view-v1` kept `meta` whole.
+   - Fix: `public_daily_summary` (`src/dashboard.py`) removes those sentences and keeps the counts and the sector
+     sentence. The removal is listed as `meta.daily_summary[rating changes]`. If any trace of a rating change
+     survives, or the value is not text, the whole summary is withheld (fail closed).
+   - Only `daily.yml` (`run_daily.py`) passes a summary; stage 16 does not. The live page until the merge may carry
+     these names (P2 cleans it).
+   - TESTED (FIXTURE).
+2. **LOW — F6: `docs/signals.html` applied no protection rule v2 to its counts.** All three queries now carry rule
+   v2's predicate, as the main page does. The withheld note now counts every excluded evaluation. TESTED (FIXTURE).
+3. **LOW — F4, F5: gaps in the P21 output filter.**
+   - F4: the traceback of an uncaught exception, and the text of `SystemExit("text")`, were printed after the filter
+     was removed. Fix: a filtered `sys.excepthook` and a filtered message exit.
+   - F5: a write error deferred by line buffering was swallowed. Fix: it is raised again when nothing else is failing.
+   - Exit codes are unchanged (0, 1, 3 and None tested in a subprocess). TESTED.
+4. **LOW — F3: the P7 criterion was text-only.** Spacing, aliases, keyword unpacking, quoted or qualified table names
+   and dynamic imports could dodge it. It now also checks the parsed source:
+   - an import allowlist (the standard library plus six repository modules);
+   - no opener or code-loader call by any spelling;
+   - no `apply` keyword or "apply" dict key;
+   - a by-path load only of `run_health_summary.py`;
+   - a source that does not parse fails.
+
+   The reviewer's 12 bypasses are planted and fail all three guards. The real script meets the criterion. TESTED.
+5. **LOW — F2: the owner view's collectors skipped `DenylistReader.rows`'s protected-table pre-check.** They now get
+   `_PreCheckedConnection`, the same pre-check in front of the reader's connection.
+   - On this machine's SQLite (3.49.1) the authorizer already refuses a `COUNT(*)` of a protected table, so the
+     pre-check is a second layer for other SQLite versions. VERIFIED (synthetic database).
+   - The owner view rebuilt from the real copy is unchanged: exit 0, 144,503 bytes, 0 withheld, 0 denied reads, copy
+     SHA-256 unchanged. TESTED (real copy, read-only).
+6. **LOW — F8: one collector's non-database error aborted the whole owner view.** Now any collector failure withholds
+   only its section, and the notes tell a stopped read from a failed query. An empty section shows "not available in
+   this database" instead of a bare heading. TESTED (FIXTURE).
+7. **LOW — F7, F9 (public page).**
+   - F7: the "awaiting a person" cell showed 0 when the review queue is unpublished. It now shows a dash marked as not
+     published.
+   - F9: two empty-table rows spanned 10 columns on 9-column tables. Fixed.
+
+   TESTED (static).
+8. **INFO, recorded, not changed:**
+   - **F10:** remaining weak spots in the tests: a 400-character window check, a substring helper, and a source-text
+     check of the filter.
+   - **F11:** scripts in the workflows that P21 does not wrap: `run_health_summary.py`, `db_publication.py`,
+     `notify_workflow_failure.py` (`pipeline.yml`) and `run_daily.py` (`daily.yml`). The report files that are
+     uploaded as artifacts are not filtered either. Whether any of them carries a protected identifier is NOT
+     VERIFIED. This is a candidate for M09; P21 covered the stages only.
+   - **F12:** `render_page` does not itself refuse an unprojected payload. Only `generate_report`, through
+     `build_payload`, projects. Every path that writes `docs/index.html` goes through `generate_report` (VERIFIED by
+     the reviewer). A fail-closed check in `render_page` would need the fixture tests changed. Deferred to M09.
+

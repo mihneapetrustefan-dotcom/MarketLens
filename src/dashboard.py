@@ -302,6 +302,32 @@ def _replace_names(text: Any, names: Dict[str, str]) -> Any:
     return text
 
 
+#: P8 (B9 review F1): the daily summary (src/daily_summary.py) names the companies whose
+#: rating changed since the last check. Those sentences are per-company ratings, so the
+#: public page drops them and keeps the counts and the sector sentence.
+_RATING_CHANGE_SENTENCE = re.compile(
+    r"\s*(?:Upgraded|Downgraded) since last check:.*?"
+    r"(?=\s+(?:Downgraded since last check:|Most-covered sector:|No actionable changes today)|\s*$)",
+    re.S)
+_RATING_CHANGE_MARKER = re.compile(r"(?:upgrad|downgrad)\w*\s+since\s+last\s+check", re.I)
+
+
+def public_daily_summary(text: Any) -> Tuple[Any, bool]:
+    """
+    (the public daily summary, whether anything was removed). The per-company
+    rating-change sentences are removed. If a trace of them survives, or the
+    value is not text, the whole summary is withheld (fail closed).
+    """
+    if text is None:
+        return None, False
+    if not isinstance(text, str):
+        return None, True
+    kept = _RATING_CHANGE_SENTENCE.sub("", text).strip()
+    if _RATING_CHANGE_MARKER.search(kept):
+        return None, True
+    return (kept or None), kept != text.strip()
+
+
 def public_projection(full: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """
     The public payload from the full one: OWNER-ONLY sections and fields
@@ -357,6 +383,10 @@ def public_projection(full: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
         block[field] = rows
 
     meta = data.setdefault("meta", {})
+    if isinstance(meta, dict) and "daily_summary" in meta:           # P8 (B9 review F1)
+        meta["daily_summary"], changed = public_daily_summary(meta["daily_summary"])
+        if changed:
+            removed.append("meta.daily_summary[rating changes]")
     meta["public_view"] = {"version": PUBLIC_VIEW_VERSION, "unpublished": removed,
                            "notice": PUBLIC_NOTICE, "roles": "names replaced by roles (P9)"}
     return data, removed
@@ -4883,7 +4913,9 @@ table.data tr.sel { background:var(--accent-bg); }
       '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.assessable) + '</div><div class="l">verdicte cu dovezi</div></div>' +
       '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.total - A.assessable) + '</div><div class="l">dovezi insuficiente</div></div>' +
       '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.evidence_rows) + '</div><div class="l">randuri de dovezi</div></div>' +
-      '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.review.length) + '</div><div class="l">in asteptarea unui om</div></div>' +
+      (unpublished("attribution.review")
+        ? '<div class="cell"><div class="n" style="font-size:26px;">&mdash;</div><div class="l">in asteptarea unui om (nepublicat)</div></div>'
+        : '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.review.length) + '</div><div class="l">in asteptarea unui om</div></div>') +
       '</div></section>';
 
     var byType = {};
@@ -4939,7 +4971,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td style="font-size:10px;color:var(--muted);">' + esc(r[7]) + '</td></tr>';
     }).join("");
     html += blk("Cazuri individuale", "cele mai severe intai — asteptat, realizat, si cate dovezi sustin concluzia",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Cauza principala</th><th>Incredere</th><th>Severitate</th><th class="r">Asteptat</th><th class="r">Realizat</th><th class="r">Dovezi</th><th>Rezumat</th></tr></thead><tbody>' + (caseRows || emptyRow(10, "attribution.recent", "Niciun caz")) + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Cauza principala</th><th>Incredere</th><th>Severitate</th><th class="r">Asteptat</th><th class="r">Realizat</th><th class="r">Dovezi</th><th>Rezumat</th></tr></thead><tbody>' + (caseRows || emptyRow(9, "attribution.recent", "Niciun caz")) + '</tbody></table></div>');
 
     if (unpublished("attribution.review")) html += blk("Coada de revizuire umana", null, UNPUB);
     if (A.review.length) {
@@ -5112,7 +5144,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td class="mono" style="font-size:10px;color:var(--muted);">' + esc(String(r[13] || "").slice(0, 10)) + '</td></tr>';
     }).join("");
     html += blk("Experiente recente", "cele mai recent devenite cunoscute",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th class="r">Asteptat</th><th class="r">Realizat</th><th>Clasa</th><th>Cauza principala</th><th class="r">Dovezi</th><th>Cunoscuta din</th></tr></thead><tbody>' + (recentRows || emptyRow(10, "memory.recent", "Nicio experienta")) + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th class="r">Asteptat</th><th class="r">Realizat</th><th>Clasa</th><th>Cauza principala</th><th class="r">Dovezi</th><th>Cunoscuta din</th></tr></thead><tbody>' + (recentRows || emptyRow(9, "memory.recent", "Nicio experienta")) + '</tbody></table></div>');
 
     html += '<section class="blk"><div class="blk-body" style="border-left:3px solid #ae6c00;font-size:11px;line-height:1.6;">' +
       '<strong>Ce nu spune aceasta pagina.</strong> Un tipar este o observatie despre co-aparitie: nu stabileste o cauza si nu prezice. ' +

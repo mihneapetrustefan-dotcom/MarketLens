@@ -132,6 +132,74 @@ class TestOwnerOnlyContentIsAbsent(unittest.TestCase):
         self.assertEqual(public["meta"]["public_view"]["unpublished"], self.removed)
 
 
+class TestDailySummaryRatingChanges(unittest.TestCase):
+    """
+    B9 review F1 (P8): `meta.daily_summary` (src/daily_summary.py, written by
+    run_daily.py) names the companies whose rating changed. The public page keeps
+    the counts and the sector sentence and drops those names.
+    """
+
+    SUMMARY = ("Today: 2 BUY and 1 SELL recommendation(s) across 9 tracked entities. "
+               f"Upgraded since last check: {PLANT}-up-a, {PLANT}-up-b (+2 more). "
+               f"Downgraded since last check: {PLANT}-down-c. "
+               "Most-covered sector: Technology (12 articles, positive sentiment).")
+
+    def test_the_names_go_and_the_aggregates_stay(self):
+        text, changed = dash.public_daily_summary(self.SUMMARY)
+        self.assertTrue(changed)
+        self.assertEqual(text, "Today: 2 BUY and 1 SELL recommendation(s) across 9 tracked entities. "
+                               "Most-covered sector: Technology (12 articles, positive sentiment).")
+
+    def test_only_a_downgrade_or_only_an_upgrade(self):
+        for summary in (f"Today: 0 BUY and 1 SELL recommendation(s) across 3 tracked entities. "
+                        f"Downgraded since last check: {PLANT}-x.",
+                        f"Upgraded since last check: {PLANT}-y."):
+            text, changed = dash.public_daily_summary(summary)
+            self.assertTrue(changed)
+            self.assertNotIn(PLANT, text or "")
+
+    def test_a_summary_without_changes_is_unchanged(self):
+        summary = ("Today: 0 BUY and 0 SELL recommendation(s) across 3 tracked entities. "
+                   "No actionable changes today — all tracked entities remain at HOLD.")
+        self.assertEqual(dash.public_daily_summary(summary), (summary, False))
+        self.assertEqual(dash.public_daily_summary(None), (None, False))
+
+    def test_fail_closed(self):
+        # a trace of a rating change that the sentence pattern does not take, or a value that is not text
+        self.assertEqual(dash.public_daily_summary(f"{PLANT}-z was upgraded since last check"), (None, True))
+        self.assertEqual(dash.public_daily_summary({"text": f"{PLANT}-z"}), (None, True))
+
+    def test_the_projection_and_the_page(self):
+        full = a_full_payload_with_planted_rows()
+        full.setdefault("meta", {})["daily_summary"] = self.SUMMARY
+        public, removed = public_projection(full)
+        self.assertIn("meta.daily_summary[rating changes]", removed)
+        self.assertIn("Most-covered sector", public["meta"]["daily_summary"])
+        self.assertEqual(leaked(public), [])
+        self.assertEqual(leaked(DashboardGenerator().render_page(public)), [])
+        self.assertEqual(full["meta"]["daily_summary"], self.SUMMARY)       # the full payload is not mutated
+
+    def test_the_generator_publishes_it_without_the_names(self):
+        html = DashboardGenerator().generate_report(daily_summary_text=self.SUMMARY)
+        self.assertNotIn(PLANT, html)
+        self.assertIn("2 BUY and 1 SELL", _data_of(html)["meta"]["daily_summary"])
+
+
+class TestPublicPageCorrections(unittest.TestCase):
+    """B9 review F7 and F9 (static)."""
+
+    def test_the_review_count_is_not_shown_as_zero_when_unpublished(self):
+        page = DashboardGenerator().render_page(_fixture("m08_dashboard_payload_public_view_v1.json"))
+        cell = page[page.index("in asteptarea unui om") - 600:page.index("in asteptarea unui om") + 40]
+        self.assertIn('unpublished("attribution.review")', cell)
+        self.assertIn("in asteptarea unui om (nepublicat)", page)
+
+    def test_empty_rows_span_the_nine_columns(self):
+        page = DashboardGenerator().render_page(_fixture("m08_dashboard_payload_public_view_v1.json"))
+        self.assertIn('emptyRow(9, "attribution.recent"', page)
+        self.assertIn('emptyRow(9, "memory.recent"', page)
+
+
 class TestTheMutationIsCaught(unittest.TestCase):
     """One mutation check (addendum 2.3): forgetting a moved field must fail the planted check."""
 

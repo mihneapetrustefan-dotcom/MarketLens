@@ -328,6 +328,77 @@ class TestTheBuild(_Folder):
         finally:
             check.close()
 
+    def test_the_pre_check_refuses_before_sqlite_sees_the_query(self):
+        # B9 review F2: the collectors get DenylistReader.rows's pre-check, so a query naming a
+        # protected table never reaches SQLite, whatever the SQLite version's authorizer does
+        # with a column-free read such as COUNT(*). (SQLite 3.49.1 here refuses it on its own too.)
+        seen = []
+
+        class Recording:
+            def execute(self, sql, params=()):
+                seen.append(sql)
+                return None
+
+        class Reader:
+            conn = Recording()
+            denied = 0
+
+        reader = Reader()
+        conn = self.mod._PreCheckedConnection(reader)
+        for sql in ("SELECT COUNT(*) FROM d20_labels", 'SELECT COUNT(*) FROM "d20_labels"',
+                    "SELECT 1 FROM signals s JOIN d20_labels l ON 1=1"):
+            with self.assertRaises(sqlite3.DatabaseError):
+                conn.execute(sql)
+        self.assertEqual(seen, [])
+        self.assertEqual(reader.denied, 3)
+        conn.execute("SELECT COUNT(*) FROM signals")
+        self.assertEqual(seen, ["SELECT COUNT(*) FROM signals"])
+
+    def test_a_column_free_read_of_a_protected_table_is_refused(self):
+        # B9 review F2, end to end on the synthetic database (the table exists).
+        setup = sqlite3.connect(self.db)
+        try:
+            setup.execute("CREATE TABLE IF NOT EXISTS d20_labels (id INTEGER)")
+            setup.commit()
+        finally:
+            setup.close()
+
+        given = []
+
+        def counts_a_protected_table(_self, conn):
+            given.append(type(conn).__name__)
+            return {"n": conn.execute("SELECT COUNT(*) FROM d20_labels").fetchone()[0]}
+        from unittest import mock
+        with mock.patch.object(self.mod.DashboardGenerator, "_collect_portfolio", counts_a_protected_table):
+            code, text = self.build()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(given, ["_PreCheckedConnection"])                 # the collectors get the pre-check
+        self.assertEqual(self.page().count("withheld: the database reader stopped a read (DatabaseError)"), 1)
+
+    def test_a_failing_collector_withholds_only_its_own_section(self):
+        # B9 review F8: any failure of one collector, not only a database error
+        def fails(_self, conn):
+            raise TypeError("planted")
+        from unittest import mock
+        with mock.patch.object(self.mod.DashboardGenerator, "_collect_paper", fails):
+            code, text = self.build()
+        self.assertEqual(code, 0, text)
+        page = self.page()
+        self.assertEqual(page.count("withheld: the collector failed (TypeError)"), 1)
+        self.assertNotIn("planted", page)
+        self.assertIn(f"xp-{VIS}", page)
+
+    def test_an_empty_section_is_never_a_bare_heading(self):
+        def unavailable(_self, conn):
+            return {"available": False}
+        from unittest import mock
+        with mock.patch.object(self.mod.DashboardGenerator, "_collect_signals", unavailable):
+            code, text = self.build()
+        self.assertEqual(code, 0, text)
+        page = self.page()
+        start = page.index("Signals: the per-signal table (P6)")
+        self.assertIn("not available in this database", page[start:start + 300])
+
     def test_without_inputs_every_section_says_not_provided(self):
         code, _ = self.run_main("--out", self.out, "--progress", os.path.join(self.tmp, "none.md"))
         self.assertEqual(code, 0)
