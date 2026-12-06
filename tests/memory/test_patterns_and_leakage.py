@@ -582,6 +582,30 @@ def executed_sql(source: str):
                         yield inner.value
 
 
+def memory_table_offenders(scripts):
+    """Scripts in `scripts` that name the memory tables without being allowed to (§52)."""
+    from tests._owner_view_criterion import is_owner_view_read_only
+    offenders = []
+    for name in sorted(os.listdir(scripts)):
+        if not name.endswith(".py") or name == "build_memory.py":
+            continue
+        with open(os.path.join(scripts, name), encoding="utf-8") as handle:
+            body = handle.read()
+        if "trading_experiences" in body or "memory_patterns" in body:
+            # M04 (P1): the read-only version-comparison report feeds no
+            # stage; it is held to the M03 read-only criterion (opened
+            # apply=False, query_only, never apply=True) or it is an offender.
+            if name == "version_comparison_report.py" and "open_pipeline_db(args.db, apply=False" in body \
+                    and "PRAGMA query_only = ON" in body and "apply=True" not in body:
+                continue
+            # M08 Part B (owner decision P7): the local owner view, only while it
+            # meets the structural criterion in tests/_owner_view_criterion.py.
+            if is_owner_view_read_only(name, body):
+                continue
+            offenders.append(name)
+    return offenders
+
+
 class TestMemoryChangesNothing(unittest.TestCase):
     """§63: memory must not automatically change anything."""
 
@@ -642,22 +666,7 @@ class TestMemoryChangesNothing(unittest.TestCase):
                 self.assertNotIn(word, lowered, f"{name} contains {word!r}")
 
     def test_no_earlier_pipeline_script_reads_the_memory_tables(self):
-        scripts = os.path.join(ROOT, "scripts")
-        offenders = []
-        for name in sorted(os.listdir(scripts)):
-            if not name.endswith(".py") or name == "build_memory.py":
-                continue
-            with open(os.path.join(scripts, name), encoding="utf-8") as handle:
-                body = handle.read()
-            if "trading_experiences" in body or "memory_patterns" in body:
-                # M04 (P1): the read-only version-comparison report feeds no
-                # stage; it is held to the M03 read-only criterion (opened
-                # apply=False, query_only, never apply=True) or it is an offender.
-                if name == "version_comparison_report.py" and "open_pipeline_db(args.db, apply=False" in body \
-                        and "PRAGMA query_only = ON" in body and "apply=True" not in body:
-                    continue
-                offenders.append(name)
-        self.assertEqual(offenders, [])
+        self.assertEqual(memory_table_offenders(os.path.join(ROOT, "scripts")), [])
 
     def test_memory_runs_after_attribution_in_the_pipeline(self):
         path = os.path.join(ROOT, ".github", "workflows", "pipeline.yml")

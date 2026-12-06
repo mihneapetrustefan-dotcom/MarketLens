@@ -64,6 +64,11 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
         "trading_cycles": [
             ("worker", "TEXT NOT NULL DEFAULT ''"),
         ],
+        # M08 (A3, O-M07-3): the eligibility gate version of each verdict.
+        # Nullable: rows written before M08 carry none (never back-filled).
+        "signal_eligibility": [
+            ("gate_version", "TEXT"),
+        ],
     }
     for table, columns in wanted.items():
         have = {row[1] for row in conn.execute("PRAGMA table_info(%s)" % table)}
@@ -203,6 +208,7 @@ def initialize_trading_loop_schema(conn: sqlite3.Connection) -> None:
             strategy_id         TEXT,
             experimental        INTEGER NOT NULL DEFAULT 1,
             evaluated_at        TEXT NOT NULL,
+            gate_version        TEXT,
             PRIMARY KEY (cycle_id, signal_id, method_version)
         )
     """)

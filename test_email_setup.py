@@ -32,8 +32,8 @@ def main() -> int:
               "SMTP_PASSWORD, ALERT_EMAIL_TO is missing. Check the repository secrets.")
         return 1
 
-    print(f"Sending a test email via {notifier.smtp_host}:{notifier.smtp_port} "
-          f"from {notifier.username} to {notifier.to_address} ...")
+    # M08 (A7): addresses redacted (a***@domain), never the password.
+    print(f"Sending a test email via {notifier.describe()} ...")
 
     sent = notifier.send_message(
         subject="MarketLens — email de test",

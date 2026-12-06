@@ -221,4 +221,6 @@ def _wrap(text: str, width: int):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from src.safety.stage_output import public_stage_output  # M08 P21: printed output only
+    with public_stage_output():
+        raise SystemExit(main())

@@ -50,6 +50,7 @@ stray headline can never break out of its <script> block.
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -81,8 +82,15 @@ def _finite_or_none(value: Any) -> Any:
 
 
 def strict_json(data: Any) -> str:
-    """The serialisation the dashboard embeds (strict: `allow_nan=False`)."""
-    return json.dumps(_finite_or_none(data), ensure_ascii=False, default=str, allow_nan=False)
+    """
+    The serialisation the dashboard embeds (strict: `allow_nan=False`).
+
+    M08 (A9.4.4): compact separators (no space after "," and ":"): the same
+    JSON value, about 6.5 % fewer bytes on the published payload (measured with
+    `scripts/public_exposure_audit.py --sizes`, byte counts only).
+    """
+    return json.dumps(_finite_or_none(data), ensure_ascii=False, default=str, allow_nan=False,
+                      separators=(",", ":"))
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -137,6 +145,251 @@ def _rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> List[tuple]
         if _absent_table(exc):
             return []
         raise
+
+
+#: M08 (A9.4): the version of the page's DATA format. `terminal-data-v2` adds
+#: `meta.format_version`, `meta.protection`, `meta.runs`, `meta.generated_by` and
+#: `models.verdicts`, and removes rows of the protected D20 study (NEVER class,
+#: docs/quanonic/dashboard/EXPOSURE_MANIFEST.md). Every pre-M08 key is kept, so a
+#: reader of the old format still finds what it reads; the frontend reads every
+#: new key defensively, so it renders both formats.
+DASHBOARD_FORMAT_VERSION = "terminal-data-v2"
+
+#: M08 (A9.4.3): the public label of a model, derived from its stored evaluation
+#: (`model_evaluations.beats_all_baselines`) and status -- never hard-coded per model.
+VERDICT_DOES_NOT_BEAT = "EXPERIMENTAL \u2014 does not beat naive baselines"
+VERDICT_BEATS_NOT_PROMOTED = "EXPERIMENTAL \u2014 beats naive baselines, not promoted"
+VERDICT_BEATS_PROMOTED = "beats naive baselines (promoted)"
+VERDICT_NOT_EVALUATED = "EXPERIMENTAL \u2014 not evaluated against baselines"
+
+
+def model_verdict(beats_all_baselines: Any, status: Any) -> str:
+    """M08 (A9.4.3): the verdict label of one model row (see the constants above)."""
+    if beats_all_baselines is None:
+        return VERDICT_NOT_EVALUATED
+    if not beats_all_baselines:
+        return VERDICT_DOES_NOT_BEAT
+    return VERDICT_BEATS_PROMOTED if status == "active" else VERDICT_BEATS_NOT_PROMOTED
+
+
+def _keep(conn: sqlite3.Connection, table: str, alias: str = "") -> str:
+    """
+    M08 (A9.4, D-M08-4): the protection rule's SQL predicate for `table`
+    (`src.safety.protected_content.exclusion_predicate`, rule v2) -- FALSE for
+    every row of the protected D20 study, so those rows are never selected for
+    the public page. "1=1" when nothing applies; "1=0" for a protected table.
+    """
+    from src.safety.protected_content import exclusion_predicate, sqlite_columns_of
+    return exclusion_predicate(table, sqlite_columns_of(conn), alias)
+
+
+def _keep_pattern(conn: sqlite3.Connection, alias: str = "") -> str:
+    """
+    M08 (A9.4.1): `memory_patterns` carry their subject INSIDE `conditions_json`
+    (`src/memory/patterns.py` PATTERN_DEFINITIONS: `horizon`, `trained_model_id`),
+    where the column-driven rule cannot see it. A pattern conditioned on a
+    protected horizon or on a protected model is never selected, and a pattern
+    whose conditions are not valid JSON is not selected either (fail closed).
+    """
+    from src.safety import protected_content as pc
+    columns_of = pc.sqlite_columns_of(conn)
+    col = f"{alias}.conditions_json" if alias else "conditions_json"
+
+    def field(key: str) -> str:
+        return f"COALESCE(json_extract({col}, '$.{key}'), '')"
+    windows = ", ".join(f"'{w}'" for w in pc.EXCLUDED_WINDOWS)
+    clauses = [pc.exclusion_predicate("memory_patterns", columns_of, alias),
+               f"json_valid(COALESCE({col}, ''))",
+               f"{field('horizon')} NOT IN ({windows})"]
+    models = pc.protected_models_sql(columns_of)
+    if models:
+        clauses.append(f"{field('trained_model_id')} NOT IN ({models})")
+    return " AND ".join(clauses)
+
+
+def _not_protected_challenger(conn: sqlite3.Connection, column: str) -> str:
+    """
+    M08 (A9.4.1): challenger results, reviews and queue rows are linked to their
+    challenger only by `challenger_id`, which the column-driven rule does not
+    follow. Rows of a challenger the rule excludes (any version) are never
+    selected. "1=1"-equivalent when no challenger is excluded.
+    """
+    if not _table_exists(conn, "challengers"):
+        return "1=1"
+    return (f"COALESCE({column}, '') NOT IN (SELECT xc.challenger_id FROM challengers xc "
+            f"WHERE NOT ({_keep(conn, 'challengers', 'xc')}))")
+
+
+# --------------------------------------------------------------------------
+# M08 Part B (owner decisions P6, P8, P9, P10, P11; EXPOSURE_MANIFEST.md):
+# the PUBLIC page carries counts, aggregates and evaluation cohorts only.
+# The sections below are OWNER-ONLY: `public_projection` removes them from
+# the public payload, and the local owner view
+# (scripts/build_owner_dashboard.py) shows them. Person names become roles.
+# --------------------------------------------------------------------------
+
+PUBLIC_VIEW_VERSION = "public-view-v1"
+
+#: top-level section -> owner decision
+OWNER_ONLY_SECTIONS: Dict[str, str] = {
+    "current_recs": "P8", "rec_index": "P8",
+    "portfolio": "P10", "constraints": "P10", "backtests": "P10", "paper": "P10",
+    "execution": "P10", "broker_detail": "P10", "tradingloop": "P10", "operations": "P10",
+    "portfolio_result": "P10",
+    "market_data": "P11", "price_history": "P11", "risk_data": "P11",
+}
+
+#: (section, field) -> owner decision
+OWNER_ONLY_FIELDS: Dict[Tuple[str, str], str] = {
+    ("signals", "recent"): "P6",
+    ("outcomes", "recent"): "P6", ("outcomes", "by_instrument"): "P6",
+    ("attribution", "recent"): "P6", ("attribution", "review"): "P6",
+    ("memory", "recent"): "P6", ("memory", "instrument_memory"): "P6",
+    ("legacy", "recent"): "P8", ("legacy", "portfolio_history"): "P10",
+}
+
+#: The visible line on the public page (P addendum 2.3.6), in the page's language.
+PUBLIC_NOTICE = ("Continut de cercetare generat de modele experimentale care nu bat baseline-urile "
+                 "simple. Nu este o recomandare de investitii.")
+
+ROLE_OWNER, ROLE_ARCHITECT, ROLE_AGENT = "owner", "architect", "agent"
+_ROLES = (ROLE_OWNER, ROLE_ARCHITECT, ROLE_AGENT)
+#: An actor value that names automation, not a person (documented in EXPOSURE_MANIFEST.md).
+_AUTOMATION_ACTOR = re.compile(
+    r"(?:^|[^a-z])(?:bot|agent|pipeline|workflow|github|actions?|scheduler|scheduled|schedule|cron|"
+    r"system|auto|automatic|autoresearch|claude|script|stage|ci|runner)(?:$|[^a-z])", re.I)
+
+#: P9: (section, list field, actor column, reason column or None, role for a person)
+PERSON_FIELDS: Tuple[Tuple[str, str, int, Optional[int], str], ...] = (
+    ("models", "promotions", 4, 5, ROLE_OWNER),          # approved_by, reason
+    ("challengers", "reviews", 3, 4, ROLE_OWNER),        # reviewer, reason
+    ("researchlab", "cycles", 2, None, ROLE_OWNER),      # actor
+    ("researchlab", "by_actor", 0, None, ROLE_OWNER),    # actor (aggregated again by role)
+)
+
+
+def public_role(value: Any, person_role: str) -> Any:
+    """The role shown publicly for an actor value (P9). Empty stays empty."""
+    if value is None or str(value).strip() == "":
+        return value
+    text = str(value).strip()
+    if text.lower() in _ROLES:
+        return text.lower()
+    if _AUTOMATION_ACTOR.search(text):
+        return ROLE_AGENT
+    return person_role
+
+
+def _instrument_named_pattern(row: Any) -> bool:
+    """A memory pattern conditioned on one instrument (P6: per-subject)."""
+    if not isinstance(row, (list, tuple)) or not row:
+        return False
+    if "instrument" in str(row[0] or "").lower():
+        return True
+    conditions = row[1] if len(row) > 1 else None
+    try:
+        decoded = json.loads(conditions) if isinstance(conditions, str) else conditions
+    except (TypeError, ValueError):
+        decoded = None
+    return isinstance(decoded, dict) and any("instrument" in str(k).lower() for k in decoded)
+
+
+def _replace_names(text: Any, names: Dict[str, str]) -> Any:
+    if not isinstance(text, str) or not names:
+        return text
+    for name in sorted(names, key=len, reverse=True):
+        text = re.sub(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(name), names[name], text, flags=re.I)
+    return text
+
+
+#: P8 (B9 review F1): the daily summary (src/daily_summary.py) names the companies whose
+#: rating changed since the last check. Those sentences are per-company ratings, so the
+#: public page drops them and keeps the counts and the sector sentence.
+_RATING_CHANGE_SENTENCE = re.compile(
+    r"\s*(?:Upgraded|Downgraded) since last check:.*?"
+    r"(?=\s+(?:Downgraded since last check:|Most-covered sector:|No actionable changes today)|\s*$)",
+    re.S)
+_RATING_CHANGE_MARKER = re.compile(r"(?:upgrad|downgrad)\w*\s+since\s+last\s+check", re.I)
+
+
+def public_daily_summary(text: Any) -> Tuple[Any, bool]:
+    """
+    (the public daily summary, whether anything was removed). The per-company
+    rating-change sentences are removed. If a trace of them survives, or the
+    value is not text, the whole summary is withheld (fail closed).
+    """
+    if text is None:
+        return None, False
+    if not isinstance(text, str):
+        return None, True
+    kept = _RATING_CHANGE_SENTENCE.sub("", text).strip()
+    if _RATING_CHANGE_MARKER.search(kept):
+        return None, True
+    return (kept or None), kept != text.strip()
+
+
+def public_projection(full: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    The public payload from the full one: OWNER-ONLY sections and fields
+    removed (absent, not emptied), instrument-named memory patterns removed,
+    person names replaced by roles. Returns (payload, removed paths).
+    Never mutates `full`.
+    """
+    data = json.loads(strict_json(full))
+    removed: List[str] = []
+    for key in OWNER_ONLY_SECTIONS:
+        if key in data:
+            del data[key]
+            removed.append(key)
+    for (section, field) in OWNER_ONLY_FIELDS:
+        block = data.get(section)
+        if isinstance(block, dict) and field in block:
+            del block[field]
+            removed.append(f"{section}.{field}")
+    memory = data.get("memory")
+    if isinstance(memory, dict) and isinstance(memory.get("top_patterns"), list):
+        kept = [row for row in memory["top_patterns"] if not _instrument_named_pattern(row)]
+        if len(kept) != len(memory["top_patterns"]):
+            removed.append("memory.top_patterns[instrument-named]")
+        memory["top_patterns"] = kept
+
+    # P9: every person name becomes a role; the same names inside the reasons too.
+    names: Dict[str, str] = {}
+    for section, field, actor, _reason, person_role in PERSON_FIELDS:
+        rows = (data.get(section) or {}).get(field) if isinstance(data.get(section), dict) else None
+        for row in rows or []:
+            if isinstance(row, list) and len(row) > actor and row[actor] not in (None, ""):
+                role = public_role(row[actor], person_role)
+                if str(row[actor]).strip().lower() not in _ROLES:
+                    names[str(row[actor]).strip()] = role
+    for section, field, actor, reason, person_role in PERSON_FIELDS:
+        block = data.get(section)
+        if not isinstance(block, dict) or not isinstance(block.get(field), list):
+            continue
+        rows = []
+        for row in block[field]:
+            if isinstance(row, list) and len(row) > actor:
+                row = list(row)
+                row[actor] = public_role(row[actor], person_role)
+                if reason is not None and len(row) > reason:
+                    row[reason] = _replace_names(row[reason], names)
+            rows.append(row)
+        if field == "by_actor":                       # merge counts that now share a role
+            merged: Dict[Any, Any] = {}
+            for row in rows:
+                if isinstance(row, list) and len(row) >= 2 and isinstance(row[1], (int, float)):
+                    merged[row[0]] = merged.get(row[0], 0) + row[1]
+            rows = [[k, v] for k, v in merged.items()]
+        block[field] = rows
+
+    meta = data.setdefault("meta", {})
+    if isinstance(meta, dict) and "daily_summary" in meta:           # P8 (B9 review F1)
+        meta["daily_summary"], changed = public_daily_summary(meta["daily_summary"])
+        if changed:
+            removed.append("meta.daily_summary[rating changes]")
+    meta["public_view"] = {"version": PUBLIC_VIEW_VERSION, "unpublished": removed,
+                           "notice": PUBLIC_NOTICE, "roles": "names replaced by roles (P9)"}
+    return data, removed
 
 
 class DashboardGenerator:
@@ -240,24 +493,31 @@ class DashboardGenerator:
             return {"available": False}
         total = _scalar(conn, "SELECT COUNT(*) FROM event_studies", default=0)
         quality = _rows(conn, "SELECT quality_level, COUNT(*) FROM event_studies GROUP BY quality_level ORDER BY 2 DESC")
-        by_window = _rows(conn, """
+        # M08 (A9.4): the protected windows (d20/d60) are never selected.
+        by_window = _rows(conn, f"""
             SELECT window_name, COUNT(*), AVG(abnormal_return) FROM event_study_returns
-            WHERE abnormal_return IS NOT NULL GROUP BY window_name
+            WHERE abnormal_return IS NOT NULL AND {_keep(conn, "event_study_returns")}
+            GROUP BY window_name
         """) if _table_exists(conn, "event_study_returns") else []
         return {"available": True, "total": total, "quality": quality, "by_window": by_window}
 
     def _collect_research(self, conn: sqlite3.Connection) -> Dict[str, Any]:
         if not _table_exists(conn, "research_observations"):
             return {"available": False}
-        total = _scalar(conn, "SELECT COUNT(*) FROM research_observations", default=0)
-        quality = _rows(conn, "SELECT quality_level, COUNT(*) FROM research_observations GROUP BY quality_level ORDER BY 2 DESC")
-        feature_coverage = _rows(conn, """
+        keep_o = _keep(conn, "research_observations")       # M08 (A9.4.1): rule v2
+        total = _scalar(conn, f"SELECT COUNT(*) FROM research_observations WHERE {keep_o}", default=0)
+        quality = _rows(conn, f"SELECT quality_level, COUNT(*) FROM research_observations WHERE {keep_o} "
+                              "GROUP BY quality_level ORDER BY 2 DESC")
+        # M08 (A9.4): the protected predictor(s) are never selected or counted.
+        feature_coverage = _rows(conn, f"""
             SELECT qualified_name, COUNT(DISTINCT observation_id) FROM research_features
             WHERE source='phase8_feature_engine' AND value_json != 'null'
+              AND {_keep(conn, "research_features")}
             GROUP BY qualified_name ORDER BY 2 DESC
         """) if _table_exists(conn, "research_features") else []
-        total_features_attempted = _scalar(conn, """
+        total_features_attempted = _scalar(conn, f"""
             SELECT COUNT(DISTINCT qualified_name) FROM research_features WHERE source='phase8_feature_engine'
+              AND {_keep(conn, "research_features")}
         """, default=0) if _table_exists(conn, "research_features") else 0
         return {"available": True, "total": total, "quality": quality,
                 "feature_coverage": feature_coverage, "feature_count": total_features_attempted}
@@ -273,28 +533,35 @@ class DashboardGenerator:
         """
         if not _table_exists(conn, "trained_models"):
             return {"available": False}
-        models = _rows(conn, """
+        # M08 (A9.4): models trained on a protected (d20/d60/anchor-v2) label and
+        # their evaluations and predictions are never selected for the public page.
+        models = _rows(conn, f"""
             SELECT m.model_qualified_id, m.label_name, m.train_sample_size, m.train_cluster_count,
                    e.small_sample, e.beats_all_baselines, e.metrics_json,
                    m.status, m.trained_at, e.evaluated_at,
                    m.dataset_version, m.feature_set_version
             FROM trained_models m LEFT JOIN model_evaluations e ON e.trained_model_id = m.trained_model_id
+            WHERE {_keep(conn, "trained_models", "m")}
             ORDER BY m.trained_at DESC LIMIT 20
         """)
-        predictions = _scalar(conn, "SELECT COUNT(*) FROM predictions", default=0) if _table_exists(conn, "predictions") else 0
-        active = _scalar(conn, """
-            SELECT COUNT(*) FROM trained_models WHERE status = 'active'
+        predictions = _scalar(conn, f"SELECT COUNT(*) FROM predictions WHERE {_keep(conn, 'predictions')}",
+                              default=0) if _table_exists(conn, "predictions") else 0
+        active = _scalar(conn, f"""
+            SELECT COUNT(*) FROM trained_models WHERE status = 'active' AND {_keep(conn, "trained_models")}
         """, default=0)
         # Promotion history is optional: the table only exists once
         # something has been promoted, and a dashboard must not require
         # it in order to render.
-        promotions = _rows(conn, """
+        promotions = _rows(conn, f"""
             SELECT trained_model_id, action, from_status, to_status,
                    approved_by, reason, promoted_at
-            FROM model_promotions ORDER BY promoted_at DESC LIMIT 10
+            FROM model_promotions WHERE {_keep(conn, "model_promotions")}
+            ORDER BY promoted_at DESC LIMIT 10
         """) if _table_exists(conn, "model_promotions") else []
+        # M08 (A9.4.3): one verdict label per model row, from its stored evaluation.
+        verdicts = [model_verdict(row[5], row[7]) for row in models]
         return {"available": True, "models": models, "predictions": predictions,
-                "active": active, "promotions": promotions}
+                "active": active, "promotions": promotions, "verdicts": verdicts}
 
     def _collect_outcomes(self, conn: sqlite3.Connection) -> Dict[str, Any]:
         """
@@ -310,22 +577,28 @@ class DashboardGenerator:
         if not _table_exists(conn, "outcome_measurements"):
             return {"available": False}
 
-        by_status = _rows(conn, """
-            SELECT status, COUNT(*) FROM outcome_measurements GROUP BY status
+        # M08 (A9.4.1): outcomes of protected signals / predictions / models and at
+        # protected horizons are never selected (rule v2); every query carries it.
+        keep_m = _keep(conn, "outcome_measurements")
+        has_agg = _table_exists(conn, "outcome_aggregates")
+        keep_agg = _keep(conn, "outcome_aggregates") if has_agg else "1=1"
+        keep_a = _keep(conn, "outcome_aggregates", "a") if has_agg else "1=1"
+        by_status = _rows(conn, f"""
+            SELECT status, COUNT(*) FROM outcome_measurements WHERE {keep_m} GROUP BY status
         """)
         total = sum(row[1] for row in by_status) or 0
         available = dict(by_status).get("available", 0)
 
-        verdicts = dict(_rows(conn, """
+        verdicts = dict(_rows(conn, f"""
             SELECT direction_result, COUNT(*) FROM outcome_measurements
-            WHERE status='available' GROUP BY direction_result
+            WHERE status='available' AND {keep_m} GROUP BY direction_result
         """))
         hits, misses = verdicts.get("hit", 0), verdicts.get("miss", 0)
 
         # The decay curve, ordered by TIME rather than by string. '10d'
         # sorts before '5d' as text, and a decay chart built on string
         # order is wrong in a way that looks entirely plausible.
-        decay = _rows(conn, """
+        decay = _rows(conn, f"""
             SELECT a.horizon, a.sample_size, a.directional_accuracy,
                    a.mean_return, a.median_return, a.mean_mfe, a.mean_mae,
                    a.small_sample, a.ci_low, a.ci_high,
@@ -333,7 +606,8 @@ class DashboardGenerator:
             FROM outcome_aggregates a
             JOIN outcome_measurements m ON m.horizon = a.horizon
             WHERE a.cohort_kind='overall' AND a.cohort_value='all'
-              AND a.subject_kind='signal'
+              AND a.subject_kind='signal' AND {keep_a}
+              AND {_keep(conn, "outcome_measurements", "m")}
             GROUP BY a.horizon
         """)
         def seconds(row):
@@ -341,37 +615,39 @@ class DashboardGenerator:
             return value * {"m": 60.0, "h": 3600.0}.get(unit, 6.5 * 3600.0)
         decay = sorted(decay, key=seconds)
 
-        cohort_for = lambda kind: _rows(conn, """
+        cohort_for = lambda kind: _rows(conn, f"""
             SELECT cohort_value, horizon, sample_size, directional_accuracy,
                    mean_return, median_return, mean_mfe, mean_mae, small_sample
             FROM outcome_aggregates
-            WHERE cohort_kind = ? AND subject_kind='signal' AND horizon='5d'
+            WHERE cohort_kind = ? AND subject_kind='signal' AND horizon='5d' AND {keep_agg}
             ORDER BY sample_size DESC LIMIT 25
         """, (kind,))
 
         # Model training metrics beside the realized record (section 45).
         # Kept apart deliberately: a model that scored well on a held-out
         # split and badly forward is exactly the case worth seeing.
-        quality = _rows(conn, """
+        quality = _rows(conn, f"""
             SELECT m.trained_model_id, m.model_qualified_id, m.status,
                    e.metrics_json, e.beats_all_baselines,
                    a.sample_size, a.directional_accuracy, a.mean_return,
                    a.small_sample
             FROM trained_models m
             LEFT JOIN model_evaluations e ON e.trained_model_id = m.trained_model_id
+                  AND {_keep(conn, "model_evaluations", "e")}
             LEFT JOIN outcome_aggregates a
                    ON a.cohort_kind='model' AND a.cohort_value = m.trained_model_id
-                  AND a.horizon='5d' AND a.subject_kind='signal'
+                  AND a.horizon='5d' AND a.subject_kind='signal' AND {keep_a}
+            WHERE {_keep(conn, "trained_models", "m")}
             ORDER BY m.trained_at DESC LIMIT 10
         """) if _table_exists(conn, "trained_models") else []
 
-        recent = _rows(conn, """
+        recent = _rows(conn, f"""
             SELECT subject_id, instrument_id, horizon, expected_direction,
                    status, simple_return, mfe, mae, direction_result,
                    confidence, strength, model_status, reference_price,
                    end_price, bars_observed, information_cutoff
             FROM outcome_measurements
-            WHERE subject_kind='signal'
+            WHERE subject_kind='signal' AND {keep_m}
             ORDER BY information_cutoff DESC, horizon LIMIT 60
         """)
 
@@ -394,15 +670,15 @@ class DashboardGenerator:
             "by_model_status": cohort_for("model_status"),
             "quality": quality,
             "recent": recent,
-            "cohorts": _scalar(conn, "SELECT COUNT(*) FROM outcome_aggregates",
+            "cohorts": _scalar(conn, f"SELECT COUNT(*) FROM outcome_aggregates WHERE {keep_agg}",
                                default=0),
             "method_version": _scalar(
-                conn, "SELECT method_version FROM outcome_measurements LIMIT 1",
+                conn, f"SELECT method_version FROM outcome_measurements WHERE {keep_m} LIMIT 1",
                 default=""),
             "measured_at": _scalar(
-                conn, "SELECT MAX(computed_at) FROM outcome_measurements"),
+                conn, f"SELECT MAX(computed_at) FROM outcome_measurements WHERE {keep_m}"),
             "data_as_of": _scalar(
-                conn, "SELECT MAX(data_as_of) FROM outcome_measurements"),
+                conn, f"SELECT MAX(data_as_of) FROM outcome_measurements WHERE {keep_m}"),
         }
 
     def _collect_attribution(self, conn: sqlite3.Connection) -> Dict[str, Any]:
@@ -431,8 +707,11 @@ class DashboardGenerator:
         # would otherwise tie and the page would pick one arbitrarily,
         # which is a reproducibility bug (§65) that only shows up when
         # somebody recomputes twice quickly.
-        version = _scalar(conn, """
-            SELECT method_version FROM error_attributions
+        # M08 (A9.4.1): attributions of protected subjects / models / horizons are
+        # never selected (rule v2); the predicate rides on every query below.
+        keep_ea = _keep(conn, "error_attributions")
+        version = _scalar(conn, f"""
+            SELECT method_version FROM error_attributions WHERE {keep_ea}
             ORDER BY attributed_at DESC, method_version DESC LIMIT 1
         """, default="")
         if not version:
@@ -446,13 +725,15 @@ class DashboardGenerator:
         # which, and the subject kinds are reported separately as well.
         has_outcome = "outcome_method_version" in {
             row[1] for row in conn.execute("PRAGMA table_info(error_attributions)")}
-        outcome_version = _scalar(conn, """
+        outcome_version = _scalar(conn, f"""
             SELECT COALESCE(outcome_method_version, '') FROM error_attributions
-            WHERE method_version = ?
+            WHERE method_version = ? AND {keep_ea}
             ORDER BY attributed_at DESC, outcome_method_version DESC LIMIT 1
         """, v, default="") if has_outcome else ""
-        oc = " AND COALESCE(outcome_method_version, '')=?" if has_outcome else ""
-        oca = " AND COALESCE(a.outcome_method_version, '')=?" if has_outcome else ""
+        oc = (" AND COALESCE(outcome_method_version, '')=?" if has_outcome else "") \
+            + " AND " + keep_ea
+        oca = (" AND COALESCE(a.outcome_method_version, '')=?" if has_outcome else "") \
+            + " AND " + _keep(conn, "error_attributions", "a")
         va = v + ((outcome_version or "",) if has_outcome else ())
 
         by_status = _rows(conn, f"""
@@ -524,7 +805,8 @@ class DashboardGenerator:
                    a.instrument_id, a.model_status,
                    (SELECT COUNT(*) FROM attribution_evidence e
                      WHERE e.subject_kind=a.subject_kind AND e.subject_id=a.subject_id
-                       AND e.horizon=a.horizon AND e.error_type=a.error_type)
+                       AND e.horizon=a.horizon AND e.error_type=a.error_type
+                       AND {_keep(conn, "attribution_evidence", "e")})
             FROM error_attributions a
             WHERE a.method_version=?{oca} AND a.role='primary'
               AND a.observability='observed' AND a.error_type NOT IN ('unknown')
@@ -533,16 +815,17 @@ class DashboardGenerator:
                      a.subject_id LIMIT 40
         """, va)
 
-        evidence = _rows(conn, """
+        keep_ev = _keep(conn, "attribution_evidence")
+        evidence = _rows(conn, f"""
             SELECT kind, COUNT(*) FROM attribution_evidence
-            WHERE method_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE method_version=? AND {keep_ev} GROUP BY 1 ORDER BY 2 DESC
         """, v)
 
-        review = _rows(conn, """
+        review = _rows(conn, f"""
             SELECT subject_kind, subject_id, horizon, reason, candidate_types,
                    recommended_check, severity, queued_at
             FROM attribution_review_queue
-            WHERE method_version=? AND state='open'
+            WHERE method_version=? AND state='open' AND {_keep(conn, "attribution_review_queue")}
             ORDER BY queued_at DESC LIMIT 25
         """, v) if _table_exists(conn, "attribution_review_queue") else []
 
@@ -568,7 +851,7 @@ class DashboardGenerator:
             "review": review,
             "evidence_rows": _scalar(
                 conn, "SELECT COUNT(*) FROM attribution_evidence "
-                      "WHERE method_version=?", v, default=0),
+                      f"WHERE method_version=? AND {keep_ev}", v, default=0),
             "method_version": version,
             "outcome_method_version": outcome_version,
             "by_subject_kind": by_subject_kind,
@@ -588,67 +871,71 @@ class DashboardGenerator:
         if not _table_exists(conn, "trading_experiences"):
             return {"available": False}
 
-        version = _scalar(conn, """
-            SELECT memory_version FROM trading_experiences
+        # M08 (A9.4.1): experiences of protected subjects / models / horizons, and
+        # patterns conditioned on a protected horizon or model, are never selected.
+        keep_t = _keep(conn, "trading_experiences")
+        keep_p = _keep_pattern(conn) if _table_exists(conn, "memory_patterns") else "1=1"
+        version = _scalar(conn, f"""
+            SELECT memory_version FROM trading_experiences WHERE {keep_t}
             ORDER BY created_at DESC, memory_version DESC LIMIT 1
         """, default="")
         if not version:
             return {"available": False}
         v = (version,)
 
-        by_quality = _rows(conn, """
+        by_quality = _rows(conn, f"""
             SELECT quality, COUNT(*) FROM trading_experiences
-            WHERE memory_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE memory_version=? AND {keep_t} GROUP BY 1 ORDER BY 2 DESC
         """, v)
-        by_class = _rows(conn, """
+        by_class = _rows(conn, f"""
             SELECT experience_class, COUNT(*) FROM trading_experiences
-            WHERE memory_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE memory_version=? AND {keep_t} GROUP BY 1 ORDER BY 2 DESC
         """, v)
         total = sum(r[1] for r in by_quality) or 0
 
         # The timeline is built from `available_at` — when knowledge
         # BECAME available — not from when rows were written. Any other
         # version of this chart would be meaningless.
-        timeline = _rows(conn, """
+        timeline = _rows(conn, f"""
             SELECT substr(available_at,1,10), COUNT(*)
             FROM trading_experiences
-            WHERE memory_version=? AND available_at IS NOT NULL
+            WHERE memory_version=? AND available_at IS NOT NULL AND {keep_t}
             GROUP BY 1 ORDER BY 1
         """, v)
 
-        patterns_by_quality = _rows(conn, """
+        patterns_by_quality = _rows(conn, f"""
             SELECT quality, COUNT(*) FROM memory_patterns
-            WHERE memory_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE memory_version=? AND {keep_p} GROUP BY 1 ORDER BY 2 DESC
         """, v) if _table_exists(conn, "memory_patterns") else []
-        patterns_by_confidence = _rows(conn, """
+        patterns_by_confidence = _rows(conn, f"""
             SELECT confidence, COUNT(*) FROM memory_patterns
-            WHERE memory_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE memory_version=? AND {keep_p} GROUP BY 1 ORDER BY 2 DESC
         """, v) if _table_exists(conn, "memory_patterns") else []
 
-        top_patterns = _rows(conn, """
+        top_patterns = _rows(conn, f"""
             SELECT pattern_type, conditions_json, sample_size, hit_rate,
                    mean_return, quality, confidence, stability,
                    instrument_count, experimental_count, first_seen, last_seen
-            FROM memory_patterns WHERE memory_version=?
+            FROM memory_patterns WHERE memory_version=? AND {keep_p}
             ORDER BY sample_size DESC LIMIT 30
         """, v) if _table_exists(conn, "memory_patterns") else []
 
         # Model, event and instrument memory, from the pattern families.
-        family = lambda name: _rows(conn, """
+        family = lambda name: _rows(conn, f"""
             SELECT conditions_json, sample_size, hit_rate, mean_return,
                    quality, confidence, stability
-            FROM memory_patterns WHERE memory_version=? AND pattern_type=?
+            FROM memory_patterns WHERE memory_version=? AND pattern_type=? AND {keep_p}
             ORDER BY sample_size DESC LIMIT 15
         """, (version, name)) if _table_exists(conn, "memory_patterns") else []
 
-        recent = _rows(conn, """
+        recent = _rows(conn, f"""
             SELECT experience_id, subject_kind, subject_id, horizon,
                    instrument_id, expected_direction, expected_return,
                    actual_return, direction_result, primary_error,
                    experience_class, quality, evidence_count, available_at,
                    event_type, mfe, mae
             FROM trading_experiences
-            WHERE memory_version=? AND available_at IS NOT NULL
+            WHERE memory_version=? AND available_at IS NOT NULL AND {keep_t}
             ORDER BY available_at DESC LIMIT 40
         """, v)
 
@@ -666,7 +953,7 @@ class DashboardGenerator:
             "by_class": by_class,
             "timeline": timeline,
             "patterns_total": _scalar(
-                conn, "SELECT COUNT(*) FROM memory_patterns WHERE memory_version=?",
+                conn, f"SELECT COUNT(*) FROM memory_patterns WHERE memory_version=? AND {keep_p}",
                 v, default=0),
             "patterns_by_quality": patterns_by_quality,
             "patterns_by_confidence": patterns_by_confidence,
@@ -679,28 +966,36 @@ class DashboardGenerator:
             "snapshots": snapshots,
             "evidence_rows": _scalar(
                 conn, "SELECT COUNT(*) FROM memory_pattern_evidence "
-                      "WHERE memory_version=?", v, default=0),
+                      f"WHERE memory_version=? AND {_keep(conn, 'memory_pattern_evidence')}",
+                v, default=0),
             "contradictions": _scalar(
                 conn, "SELECT COUNT(*) FROM memory_patterns "
-                      "WHERE memory_version=? AND quality='conflicting'",
+                      f"WHERE memory_version=? AND quality='conflicting' AND {keep_p}",
                 v, default=0),
         }
 
     def _collect_signals(self, conn: sqlite3.Connection) -> Dict[str, Any]:
         if not _table_exists(conn, "signals"):
             return {"available": False}
-        total = _scalar(conn, "SELECT COUNT(*) FROM signals", default=0)
-        by_status = _rows(conn, "SELECT status, COUNT(*) FROM signals GROUP BY status ORDER BY 2 DESC")
-        by_direction = _rows(conn, """
-            SELECT direction, COUNT(*) FROM signals WHERE status='active' GROUP BY direction ORDER BY 2 DESC
+        # M08 (A9.4.1): signals at a protected horizon or derived from a protected
+        # model / prediction, and their suppressions, contributions and
+        # evaluations, are never selected (rule v2).
+        keep_s = _keep(conn, "signals")
+        total = _scalar(conn, f"SELECT COUNT(*) FROM signals WHERE {keep_s}", default=0)
+        by_status = _rows(conn, f"SELECT status, COUNT(*) FROM signals WHERE {keep_s} "
+                                "GROUP BY status ORDER BY 2 DESC")
+        by_direction = _rows(conn, f"""
+            SELECT direction, COUNT(*) FROM signals WHERE status='active' AND {keep_s}
+            GROUP BY direction ORDER BY 2 DESC
         """)
-        suppression = _rows(conn, """
-            SELECT reason, COUNT(*) FROM signal_suppressions GROUP BY reason ORDER BY 2 DESC
+        suppression = _rows(conn, f"""
+            SELECT reason, COUNT(*) FROM signal_suppressions WHERE {_keep(conn, "signal_suppressions")}
+            GROUP BY reason ORDER BY 2 DESC
         """) if _table_exists(conn, "signal_suppressions") else []
-        recent = _rows(conn, """
+        recent = _rows(conn, f"""
             SELECT signal_id, instrument_id, direction, status, strength,
                    confidence, expected_return, source_information_cutoff
-            FROM signals ORDER BY source_information_cutoff DESC LIMIT 40
+            FROM signals WHERE {keep_s} ORDER BY source_information_cutoff DESC LIMIT 40
         """)
 
         # Company name and ticker, APPENDED at 8 and 9 -- never
@@ -737,10 +1032,11 @@ class DashboardGenerator:
         # the signals query would delete every signal on a database
         # without a model registry.
         model_status = {}
-        for signal_id, status in _rows(conn, """
+        for signal_id, status in _rows(conn, f"""
             SELECT c.signal_id, m.status
             FROM signal_contributions c
             JOIN trained_models m ON m.trained_model_id = c.trained_model_id
+            WHERE {_keep(conn, "signal_contributions", "c")} AND {_keep(conn, "trained_models", "m")}
         """):
             # A signal with several contributions is only as validated
             # as its weakest input: one unpromoted model in the mix
@@ -750,10 +1046,11 @@ class DashboardGenerator:
         recent = [tuple(row) + names.get(row[1], (None, None))
                   + (model_status.get(row[0]),)
                   for row in recent]
-        evaluations = _rows(conn, """
+        evaluations = _rows(conn, f"""
             SELECT cohort_kind, cohort_value, horizon, sample_size, hit_rate,
                    baseline_hit_rate, beats_baseline, small_sample
-            FROM signal_evaluations WHERE cohort_kind='overall' ORDER BY horizon
+            FROM signal_evaluations WHERE cohort_kind='overall' AND {_keep(conn, "signal_evaluations")}
+            ORDER BY horizon
         """) if _table_exists(conn, "signal_evaluations") else []
         return {"available": True, "total": total, "by_status": by_status,
                 "by_direction": by_direction, "suppression": suppression,
@@ -798,16 +1095,21 @@ class DashboardGenerator:
         # would add two methodologies over the same experiments. Newest
         # written wins; the version string breaks a same-second tie so
         # the choice is deterministic rather than arbitrary.
-        version = _scalar(conn, """
-            SELECT method_version FROM experiments
+        # M08 (A9.4): protected experiments (the D20 study: id/name markers and,
+        # under rule v2, definitions naming a protected label, window or
+        # predictor) are never selected or counted on the public page.
+        keep_e = _keep(conn, "experiments", "e")
+        keep_x = _keep(conn, "experiments")
+        version = _scalar(conn, f"""
+            SELECT method_version FROM experiments WHERE {keep_x}
             ORDER BY created_at DESC, method_version DESC LIMIT 1
         """, default="")
         if not version:
             return {"available": False}
         v = (version,)
 
-        by_status = _rows(conn, """
-            SELECT status, COUNT(*) FROM experiments WHERE method_version=?
+        by_status = _rows(conn, f"""
+            SELECT status, COUNT(*) FROM experiments WHERE method_version=? AND {keep_x}
             GROUP BY 1 ORDER BY 2 DESC
         """, v)
         status_map = dict(by_status)
@@ -824,32 +1126,32 @@ class DashboardGenerator:
         drafted = sum(status_map.get(s, 0) for s in
                       ("draft", "planned", "queued"))
 
-        by_type = _rows(conn, """
+        by_type = _rows(conn, f"""
             SELECT experiment_type, COUNT(*) FROM experiments
-            WHERE method_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE method_version=? AND {keep_x} GROUP BY 1 ORDER BY 2 DESC
         """, v)
-        by_source = _rows(conn, """
+        by_source = _rows(conn, f"""
             SELECT hypothesis_source, COUNT(*) FROM experiments
-            WHERE method_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE method_version=? AND {keep_x} GROUP BY 1 ORDER BY 2 DESC
         """, v)
 
         has_results = _table_exists(conn, "experiment_results")
-        by_decision = _rows(conn, """
+        by_decision = _rows(conn, f"""
             SELECT r.decision, COUNT(*) FROM experiment_results r
             JOIN experiments e ON e.experiment_id = r.experiment_id
-            WHERE e.method_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE e.method_version=? AND {keep_e} GROUP BY 1 ORDER BY 2 DESC
         """, v) if has_results else []
         decided = sum(row[1] for row in by_decision) or 0
 
         # Overfitting is the phase's central measurement, so it is a
         # first-class number rather than something buried in a detail
         # page: in-sample effect minus out-of-sample effect, per run.
-        overfit = _rows(conn, """
+        overfit = _rows(conn, f"""
             SELECT e.name, r.effect_in_sample, r.effect,
                    r.effect_in_sample - r.effect, r.decision
             FROM experiment_results r
             JOIN experiments e ON e.experiment_id = r.experiment_id
-            WHERE e.method_version=? AND r.effect IS NOT NULL
+            WHERE e.method_version=? AND {keep_e} AND r.effect IS NOT NULL
               AND r.effect_in_sample IS NOT NULL
             ORDER BY 4 DESC LIMIT 12
         """, v) if has_results else []
@@ -857,18 +1159,18 @@ class DashboardGenerator:
         # An interval that includes zero is the single most common
         # reason a candidate fails, and counting it separately stops a
         # reader inferring that failures were near misses.
-        spans_zero = _scalar(conn, """
+        spans_zero = _scalar(conn, f"""
             SELECT COUNT(*) FROM experiment_results r
             JOIN experiments e ON e.experiment_id = r.experiment_id
-            WHERE e.method_version=? AND r.effect_low IS NOT NULL
+            WHERE e.method_version=? AND {keep_e} AND r.effect_low IS NOT NULL
               AND r.effect_high IS NOT NULL
               AND r.effect_low <= 0 AND r.effect_high >= 0
         """, v, default=0) if has_results else 0
 
-        families = _rows(conn, """
+        families = _rows(conn, f"""
             SELECT f.name, COUNT(e.experiment_id), f.core_statement
             FROM hypothesis_families f
-            LEFT JOIN experiments e ON e.family_id = f.family_id
+            LEFT JOIN experiments e ON e.family_id = f.family_id AND {keep_e}
             GROUP BY f.family_id ORDER BY 2 DESC LIMIT 20
         """) if _table_exists(conn, "hypothesis_families") else []
 
@@ -879,25 +1181,26 @@ class DashboardGenerator:
         # five proposals, which returned byte-identical results. Read
         # as three findings they would treble the apparent evidence.
         # Keyed on what is measured, never on the label.
-        duplicate_comparisons = _scalar(conn, """
+        duplicate_comparisons = _scalar(conn, f"""
             SELECT COALESCE(SUM(n - 1), 0) FROM (
                 SELECT COUNT(*) AS n FROM experiments
-                WHERE method_version = ?
+                WHERE method_version = ? AND {keep_x}
                 GROUP BY baseline_evaluator, baseline_params_json,
                          candidate_evaluator, candidate_params_json,
                          dataset_json, metric
                 HAVING COUNT(*) > 1)
         """, v, default=0)
 
-        runs_total = _scalar(conn, "SELECT COUNT(*) FROM experiment_runs",
+        runs_total = _scalar(conn, f"SELECT COUNT(*) FROM experiment_runs WHERE {_keep(conn, 'experiment_runs')}",
                              default=0) if _table_exists(conn, "experiment_runs") else 0
-        cache_hits = _scalar(conn, "SELECT COUNT(*) FROM experiment_runs WHERE cache_hit=1",
+        cache_hits = _scalar(conn, "SELECT COUNT(*) FROM experiment_runs WHERE cache_hit=1 AND "
+                             + _keep(conn, "experiment_runs"),
                              default=0) if _table_exists(conn, "experiment_runs") else 0
 
         # The list the Lab page renders. LEFT JOIN so drafts appear
         # with empty verdicts rather than vanishing -- a proposal that
         # disappears until it is run is how a backlog becomes invisible.
-        listing = _rows(conn, """
+        listing = _rows(conn, f"""
             SELECT e.experiment_id, e.name, e.experiment_type, e.status,
                    e.statement, e.mechanism, e.hypothesis_source,
                    e.created_at, e.family_id, e.source_reference,
@@ -912,9 +1215,9 @@ class DashboardGenerator:
                    r.sensitivity_json, r.complexity_ratio
             FROM experiments e
             LEFT JOIN experiment_results r ON r.experiment_id = e.experiment_id
-            WHERE e.method_version=?
+            WHERE e.method_version=? AND {keep_e}
             ORDER BY e.created_at DESC LIMIT 120
-        """, v) if has_results else _rows(conn, """
+        """, v) if has_results else _rows(conn, f"""
             SELECT e.experiment_id, e.name, e.experiment_type, e.status,
                    e.statement, e.mechanism, e.hypothesis_source,
                    e.created_at, e.family_id, e.source_reference,
@@ -923,7 +1226,7 @@ class DashboardGenerator:
                    e.baseline_name, e.candidate_name, e.changed_variables_json,
                    NULL, NULL, e.fingerprint, e.metric, e.expected_effect,
                    e.criteria_json, NULL, NULL
-            FROM experiments e WHERE e.method_version=?
+            FROM experiments e WHERE e.method_version=? AND {keep_e}
             ORDER BY e.created_at DESC LIMIT 120
         """, v)
 
@@ -978,39 +1281,46 @@ class DashboardGenerator:
         # questions would otherwise report the whole Lab as absent and
         # silently hide real research -- the opposite of what an
         # availability guard is for.
-        version = _scalar(conn, """
-            SELECT method_version FROM autoresearch_questions
+        # M08 (A9.4.1): research rows linked to a protected experiment, model or
+        # horizon are never selected (rule v2); every query below carries it.
+        keep_q = _keep(conn, "autoresearch_questions")
+        keep_c = _keep(conn, "autoresearch_conclusions") \
+            if _table_exists(conn, "autoresearch_conclusions") else "1=1"
+        keep_h = _keep(conn, "autoresearch_hypotheses") \
+            if _table_exists(conn, "autoresearch_hypotheses") else "1=1"
+        version = _scalar(conn, f"""
+            SELECT method_version FROM autoresearch_questions WHERE {keep_q}
             ORDER BY created_at DESC, method_version DESC LIMIT 1
         """, default="")
         if not version and _table_exists(conn, "autoresearch_conclusions"):
-            version = _scalar(conn, """
-                SELECT method_version FROM autoresearch_conclusions
+            version = _scalar(conn, f"""
+                SELECT method_version FROM autoresearch_conclusions WHERE {keep_c}
                 ORDER BY concluded_at DESC, method_version DESC LIMIT 1
             """, default="")
         if not version:
             return {"available": False}
         v = (version,)
 
-        by_triage = _rows(conn, """
+        by_triage = _rows(conn, f"""
             SELECT triage, COUNT(*) FROM autoresearch_questions
-            WHERE method_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE method_version=? AND {keep_q} GROUP BY 1 ORDER BY 2 DESC
         """, v)
         triage_map = dict(by_triage)
         questions_total = sum(row[1] for row in by_triage) or 0
 
-        by_conclusion = _rows(conn, """
+        by_conclusion = _rows(conn, f"""
             SELECT conclusion, COUNT(*) FROM autoresearch_conclusions
-            WHERE method_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE method_version=? AND {keep_c} GROUP BY 1 ORDER BY 2 DESC
         """, v) if _table_exists(conn, "autoresearch_conclusions") else []
         conclusions_total = sum(row[1] for row in by_conclusion) or 0
         supported = dict(by_conclusion).get("supported", 0)
 
-        by_confidence = _rows(conn, """
+        by_confidence = _rows(conn, f"""
             SELECT confidence, COUNT(*) FROM autoresearch_conclusions
-            WHERE method_version=? GROUP BY 1 ORDER BY 2 DESC
+            WHERE method_version=? AND {keep_c} GROUP BY 1 ORDER BY 2 DESC
         """, v) if _table_exists(conn, "autoresearch_conclusions") else []
 
-        conclusions = _rows(conn, """
+        conclusions = _rows(conn, f"""
             SELECT c.conclusion_id, h.statement, c.conclusion, c.confidence,
                    c.effect, c.effect_in_sample, c.effect_low, c.effect_high,
                    c.sample_size, c.promising, c.warnings_json,
@@ -1021,76 +1331,82 @@ class DashboardGenerator:
             FROM autoresearch_conclusions c
             LEFT JOIN autoresearch_hypotheses h
                    ON h.hypothesis_id = c.hypothesis_id
+                  AND {_keep(conn, "autoresearch_hypotheses", "h")}
             LEFT JOIN autoresearch_questions q
                    ON q.question_id = c.question_id
-            WHERE c.method_version=?
+                  AND {_keep(conn, "autoresearch_questions", "q")}
+            WHERE c.method_version=? AND {_keep(conn, "autoresearch_conclusions", "c")}
             ORDER BY c.concluded_at DESC LIMIT 60
         """, v) if _table_exists(conn, "autoresearch_conclusions") else []
 
         # The refused questions, with their reasons. This is the part a
         # reader most needs and would never think to ask for.
-        refused = _rows(conn, """
+        refused = _rows(conn, f"""
             SELECT triage, question, triage_reason, priority, sample_size
             FROM autoresearch_questions
-            WHERE method_version=? AND triage NOT IN ('testable','researching')
+            WHERE method_version=? AND triage NOT IN ('testable','researching') AND {keep_q}
             ORDER BY priority DESC LIMIT 40
         """, v)
 
-        candidates = _rows(conn, """
+        candidates = _rows(conn, f"""
             SELECT candidate_id, name, status, effect, base_version,
                    review_reason, requires_review, created_at
-            FROM autoresearch_candidates WHERE method_version=?
+            FROM autoresearch_candidates
+            WHERE method_version=? AND {_keep(conn, "autoresearch_candidates")}
             ORDER BY created_at DESC LIMIT 20
         """, v) if _table_exists(conn, "autoresearch_candidates") else []
 
-        families = _rows(conn, """
+        families = _rows(conn, f"""
             SELECT f.family_id, f.status, f.experiments, f.supported,
                    f.rejected, f.inconclusive, f.best_effect, f.median_effect,
                    f.reason,
                    (SELECT family_name FROM autoresearch_hypotheses h
-                     WHERE h.family_id = f.family_id LIMIT 1)
-            FROM autoresearch_family_state f
+                     WHERE h.family_id = f.family_id
+                       AND {_keep(conn, "autoresearch_hypotheses", "h")} LIMIT 1)
+            FROM autoresearch_family_state f WHERE {_keep(conn, "autoresearch_family_state", "f")}
             ORDER BY f.experiments DESC LIMIT 30
         """) if _table_exists(conn, "autoresearch_family_state") else []
 
-        snooping = _rows(conn, """
+        snooping = _rows(conn, f"""
             SELECT window_key, COUNT(*), COUNT(DISTINCT hypothesis_id)
-            FROM autoresearch_window_usage
+            FROM autoresearch_window_usage WHERE {_keep(conn, "autoresearch_window_usage")}
             GROUP BY 1 ORDER BY 2 DESC LIMIT 10
         """) if _table_exists(conn, "autoresearch_window_usage") else []
 
-        protected = _rows(conn, """
-            SELECT label, starts_at, ends_at, policy, reason
-            FROM autoresearch_protected_windows ORDER BY starts_at
-        """) if _table_exists(conn, "autoresearch_protected_windows") else []
+        # M08 (A9.4): `autoresearch_protected_windows` is protected by name
+        # (`protected_content.protected_table`): its rows are never collected for
+        # the public page. The key stays (empty) so the page renders unchanged.
+        protected: List[tuple] = []
 
-        cycles = _rows(conn, """
+        cycles = _rows(conn, f"""
             SELECT cycle_id, trigger, actor, observations_made,
                    questions_raised, hypotheses_formed, conclusions_drawn,
                    candidates_proposed, duplicates_skipped,
                    termination_reason, runtime_seconds, started_at
-            FROM autoresearch_cycles ORDER BY started_at DESC LIMIT 12
+            FROM autoresearch_cycles WHERE {_keep(conn, "autoresearch_cycles")}
+            ORDER BY started_at DESC LIMIT 12
         """) if _table_exists(conn, "autoresearch_cycles") else []
 
-        by_actor = _rows(conn, """
-            SELECT actor, COUNT(*) FROM autoresearch_audit GROUP BY 1
+        by_actor = _rows(conn, f"""
+            SELECT actor, COUNT(*) FROM autoresearch_audit WHERE {_keep(conn, "autoresearch_audit")} GROUP BY 1
         """) if _table_exists(conn, "autoresearch_audit") else []
 
-        queue_states = _rows(conn, """
-            SELECT state, COUNT(*) FROM autoresearch_queue GROUP BY 1
+        queue_states = _rows(conn, f"""
+            SELECT state, COUNT(*) FROM autoresearch_queue WHERE {_keep(conn, "autoresearch_queue")} GROUP BY 1
         """) if _table_exists(conn, "autoresearch_queue") else []
 
         observations_total = _scalar(
-            conn, "SELECT COUNT(*) FROM autoresearch_observations",
+            conn, "SELECT COUNT(*) FROM autoresearch_observations "
+                  f"WHERE {_keep(conn, 'autoresearch_observations')}",
             default=0) if _table_exists(conn, "autoresearch_observations") else 0
 
         hypotheses_total = _scalar(
             conn, "SELECT COUNT(*) FROM autoresearch_hypotheses "
-                  "WHERE method_version=?", v,
+                  f"WHERE method_version=? AND {keep_h}", v,
             default=0) if _table_exists(conn, "autoresearch_hypotheses") else 0
         distinct_claims = _scalar(
             conn, "SELECT COUNT(DISTINCT claim_fingerprint) "
-                  "FROM autoresearch_hypotheses WHERE method_version=?", v,
+                  f"FROM autoresearch_hypotheses WHERE method_version=? AND {keep_h}", v,
             default=0) if _table_exists(conn, "autoresearch_hypotheses") else 0
 
         return {
@@ -1141,18 +1457,21 @@ class DashboardGenerator:
         if not _table_exists(conn, "challengers"):
             return {"available": False}
 
-        version = _scalar(conn, """
-            SELECT method_version FROM challengers
+        # M08 (A9.4.1): challengers linked to a protected experiment, and every
+        # row linked to such a challenger, are never selected (rule v2).
+        keep_ch = _keep(conn, "challengers", "c")
+        version = _scalar(conn, f"""
+            SELECT method_version FROM challengers WHERE {_keep(conn, "challengers")}
             ORDER BY created_at DESC, method_version DESC LIMIT 1
         """, default="")
         if not version:
             return {"available": False}
         v = (version,)
 
-        by_status = _rows(conn, """
+        by_status = _rows(conn, f"""
             SELECT status, COUNT(*) FROM (
                 SELECT c.challenger_id, c.status FROM challengers c
-                WHERE c.method_version = ?
+                WHERE c.method_version = ? AND {keep_ch}
                   AND c.version = (SELECT MAX(x.version) FROM challengers x
                                    WHERE x.challenger_id = c.challenger_id)
             ) GROUP BY status ORDER BY 2 DESC
@@ -1160,14 +1479,16 @@ class DashboardGenerator:
         status_map = dict(by_status)
         total = sum(row[1] for row in by_status) or 0
 
-        by_decision = _rows(conn, """
+        by_decision = _rows(conn, f"""
             SELECT decision, COUNT(*) FROM challenger_results
-            WHERE method_version = ? GROUP BY 1 ORDER BY 2 DESC
+            WHERE method_version = ? AND {_keep(conn, "challenger_results")}
+              AND {_not_protected_challenger(conn, "challenger_id")}
+            GROUP BY 1 ORDER BY 2 DESC
         """, v) if _table_exists(conn, "challenger_results") else []
         decided = sum(row[1] for row in by_decision) or 0
         superior = dict(by_decision).get("superior", 0)
 
-        listing = _rows(conn, """
+        listing = _rows(conn, f"""
             SELECT c.challenger_id, c.version, c.name, c.status,
                    c.baseline_name, c.baseline_version, c.change_summary,
                    c.candidate_id, c.hypothesis_id, c.experiment_id,
@@ -1185,33 +1506,39 @@ class DashboardGenerator:
             LEFT JOIN challenger_results r
                    ON r.challenger_id = c.challenger_id
                   AND r.challenger_version = c.version
-            WHERE c.method_version = ?
+                  AND {_keep(conn, "challenger_results", "r")}
+            WHERE c.method_version = ? AND {keep_ch}
+              AND {_not_protected_challenger(conn, "c.challenger_id")}
               AND c.version = (SELECT MAX(x.version) FROM challengers x
                                WHERE x.challenger_id = c.challenger_id)
             ORDER BY c.created_at DESC LIMIT 60
         """, v)
 
-        reviews = _rows(conn, """
+        reviews = _rows(conn, f"""
             SELECT challenger_id, challenger_version, outcome, reviewer,
                    reason, reviewed_at
-            FROM challenger_reviews ORDER BY reviewed_at DESC LIMIT 40
+            FROM challenger_reviews
+            WHERE {_keep(conn, "challenger_reviews")} AND {_not_protected_challenger(conn, "challenger_id")}
+            ORDER BY reviewed_at DESC LIMIT 40
         """) if _table_exists(conn, "challenger_reviews") else []
 
-        queue_states = _rows(conn, """
-            SELECT state, COUNT(*) FROM challenger_queue GROUP BY 1
+        queue_states = _rows(conn, f"""
+            SELECT state, COUNT(*) FROM challenger_queue WHERE {_keep(conn, "challenger_queue")} GROUP BY 1
         """) if _table_exists(conn, "challenger_queue") else []
 
-        candidates = _rows(conn, """
+        candidates = _rows(conn, f"""
             SELECT n.candidate_id, n.name, n.status, n.effect,
                    (SELECT COUNT(*) FROM challengers c
-                     WHERE c.candidate_id = n.candidate_id)
-            FROM autoresearch_candidates n ORDER BY n.created_at DESC LIMIT 20
+                     WHERE c.candidate_id = n.candidate_id AND {keep_ch})
+            FROM autoresearch_candidates n WHERE {_keep(conn, "autoresearch_candidates", "n")}
+            ORDER BY n.created_at DESC LIMIT 20
         """) if _table_exists(conn, "autoresearch_candidates") else []
 
-        runs_total = _scalar(conn, "SELECT COUNT(*) FROM challenger_runs",
+        keep_runs = _keep(conn, "challenger_runs") if _table_exists(conn, "challenger_runs") else "1=1"
+        runs_total = _scalar(conn, f"SELECT COUNT(*) FROM challenger_runs WHERE {keep_runs}",
                              default=0) if _table_exists(conn, "challenger_runs") else 0
         cache_hits = _scalar(conn,
-                             "SELECT COUNT(*) FROM challenger_runs WHERE cache_hit=1",
+                             f"SELECT COUNT(*) FROM challenger_runs WHERE cache_hit=1 AND {keep_runs}",
                              default=0) if _table_exists(conn, "challenger_runs") else 0
 
         return {
@@ -1558,11 +1885,13 @@ class DashboardGenerator:
                                  "SELECT code, message, detail FROM backtest_warnings "
                                  "WHERE run_id = ? ORDER BY code", (run_id,))],
                 "orders": _scalar(conn,
-                    "SELECT COUNT(*) FROM simulated_orders WHERE run_id = ?",
+                    "SELECT COUNT(*) FROM simulated_orders WHERE run_id = ? "
+                    f"AND {_keep(conn, 'simulated_orders')}",
                     (run_id,), default=0),
                 "rejected_orders": _scalar(conn,
                     "SELECT COUNT(*) FROM simulated_orders WHERE run_id = ? "
-                    "AND state = 'rejected'", (run_id,), default=0),
+                    f"AND state = 'rejected' AND {_keep(conn, 'simulated_orders')}",
+                    (run_id,), default=0),
                 "risk_events": [{"kind": r[0], "at": r[1], "reason": r[2]}
                                 for r in _rows(conn, """
                     SELECT kind, occurred_at, reason FROM backtest_risk_events
@@ -1617,6 +1946,9 @@ class DashboardGenerator:
             FROM broker_accounts ORDER BY broker_id, account_id
         """)]
 
+        # M08 (A9.4.1): orders of protected signals / predictions are never
+        # selected or counted (rule v2).
+        keep_eo = _keep(conn, "execution_orders")
         orders = [{
             "order_id": r[0], "broker_id": r[1], "account_id": r[2],
             "instrument_id": r[3], "side": r[4], "quantity": r[5],
@@ -1627,22 +1959,23 @@ class DashboardGenerator:
             "signal_id": r[15], "strategy_id": r[16], "policy": r[17],
             "environment": r[18], "intent_at": r[19],
             "decision_price": r[20], "commission": r[21],
-        } for r in _rows(conn, """
+        } for r in _rows(conn, f"""
             SELECT order_id, broker_id, account_id, instrument_id, side,
                    quantity, order_type, state, filled_quantity,
                    average_fill_price, reject_code, reject_detail,
                    broker_order_id, client_order_id, correlation_id, signal_id,
                    strategy_id, execution_policy, environment, intent_at,
                    decision_price, commission
-            FROM execution_orders ORDER BY COALESCE(intent_at, '') DESC LIMIT 60
+            FROM execution_orders WHERE {keep_eo}
+            ORDER BY COALESCE(intent_at, '') DESC LIMIT 60
         """)]
 
         by_state = {r[0]: r[1] for r in _rows(conn,
-            "SELECT state, COUNT(*) FROM execution_orders GROUP BY state")}
+            f"SELECT state, COUNT(*) FROM execution_orders WHERE {keep_eo} GROUP BY state")}
         rejections = [{"code": r[0] or "unspecified", "count": r[1]}
-                      for r in _rows(conn, """
+                      for r in _rows(conn, f"""
             SELECT reject_code, COUNT(*) FROM execution_orders
-            WHERE state = 'rejected' GROUP BY reject_code ORDER BY COUNT(*) DESC
+            WHERE state = 'rejected' AND {keep_eo} GROUP BY reject_code ORDER BY COUNT(*) DESC
         """)]
 
         detail: Dict[str, Any] = {}
@@ -1720,7 +2053,7 @@ class DashboardGenerator:
             "reconciliations": reconciliations, "errors": errors,
             "events": events, "audit": audit, "mappings": mappings,
             "totals": {
-                "orders": _scalar(conn, "SELECT COUNT(*) FROM execution_orders",
+                "orders": _scalar(conn, f"SELECT COUNT(*) FROM execution_orders WHERE {keep_eo}",
                                   default=0),
                 "fills": _scalar(conn, "SELECT COUNT(*) FROM execution_fills",
                                  default=0),
@@ -1778,7 +2111,8 @@ class DashboardGenerator:
                 "mappings": mappings,
                 "health": health,
                 "orders": _scalar(conn,
-                    "SELECT COUNT(*) FROM execution_orders WHERE broker_id = ?",
+                    "SELECT COUNT(*) FROM execution_orders WHERE broker_id = ? "
+                    f"AND {_keep(conn, 'execution_orders')}",
                     (broker_id,), default=0),
                 "fills": _scalar(conn,
                     "SELECT COUNT(*) FROM execution_fills WHERE broker_id = ?",
@@ -1992,13 +2326,13 @@ class DashboardGenerator:
                 "lineage_complete": bool(r[15]),
                 "strategy_id": r[16], "model_version": r[17],
                 "market_regime": r[18], "order_id": r[19],
-            } for r in _rows(conn, """
+            } for r in _rows(conn, f"""
                 SELECT outcome_id, instrument_id, side, quantity, entry_at,
                        exit_at, entry_price, exit_price, net_pnl, return_pct,
                        holding_days, exit_reason, slippage_bps, environment,
                        is_open, lineage_complete, strategy_id, model_version,
                        market_regime, order_id
-                FROM trade_outcomes
+                FROM trade_outcomes WHERE {_keep(conn, "trade_outcomes")}
                 ORDER BY COALESCE(exit_at, entry_at) DESC LIMIT 60
             """)]
 
@@ -2022,10 +2356,10 @@ class DashboardGenerator:
 
         missed = [{"missed_id": r[0], "at": r[1], "instrument_id": r[2],
                    "reason": r[3], "detail": r[4], "prevented": bool(r[5])}
-                  for r in _rows(conn, """
+                  for r in _rows(conn, f"""
             SELECT missed_id, at, instrument_id, reason, detail,
                    prevented_by_system
-            FROM missed_trades ORDER BY at DESC LIMIT 30
+            FROM missed_trades WHERE {_keep(conn, "missed_trades")} ORDER BY at DESC LIMIT 30
         """)] if _table_exists(conn, "missed_trades") else []
 
         return {
@@ -2117,8 +2451,9 @@ class DashboardGenerator:
             if equity is not None and capital:
                 change = (equity - capital) / capital
 
+            keep_po = _keep(conn, "paper_orders")           # M08 (A9.4.1): rule v2
             orders_total = _scalar(conn,
-                "SELECT COUNT(*) FROM paper_orders WHERE session_id = ?",
+                f"SELECT COUNT(*) FROM paper_orders WHERE session_id = ? AND {keep_po}",
                 (session_id,), default=0)
             fills_total = _scalar(conn,
                 "SELECT COUNT(*) FROM paper_fills WHERE session_id = ?",
@@ -2140,12 +2475,12 @@ class DashboardGenerator:
             })
 
             by_state = {r[0]: r[1] for r in _rows(conn,
-                "SELECT state, COUNT(*) FROM paper_orders WHERE session_id = ? "
+                f"SELECT state, COUNT(*) FROM paper_orders WHERE session_id = ? AND {keep_po} "
                 "GROUP BY state", (session_id,))}
             by_reject = [{"reason": r[0] or "unspecified", "count": r[1]}
-                         for r in _rows(conn, """
+                         for r in _rows(conn, f"""
                 SELECT reject_reason, COUNT(*) FROM paper_orders
-                WHERE session_id = ? AND state = 'rejected'
+                WHERE session_id = ? AND state = 'rejected' AND {keep_po}
                 GROUP BY reject_reason ORDER BY COUNT(*) DESC
             """, (session_id,))]
 
@@ -2224,9 +2559,9 @@ class DashboardGenerator:
                 """, (session_id,))],
                 "events": [{"seq": r[0], "at": r[1], "kind": r[2],
                             "instrument_id": r[3], "message": r[4]}
-                           for r in _rows(conn, """
+                           for r in _rows(conn, f"""
                     SELECT sequence, at, kind, instrument_id, message
-                    FROM paper_events WHERE session_id = ?
+                    FROM paper_events WHERE session_id = ? AND {_keep(conn, "paper_events")}
                     ORDER BY sequence DESC LIMIT 60
                 """, (session_id,))],
                 "checkpoints": _scalar(conn,
@@ -2321,11 +2656,13 @@ class DashboardGenerator:
             "broker_id": r[4], "account_id": r[5], "challenger_id": r[6],
             "experimental": bool(r[7]), "fingerprint": r[8],
             "started_at": r[9], "ended_at": r[10],
-        } for r in _rows(conn, """
+        } for r in _rows(conn, f"""
             SELECT session_id, name, mode, status, broker_id, account_id,
                    challenger_id, experimental, configuration_fingerprint,
                    started_at, ended_at
-              FROM paper_loop_sessions ORDER BY started_at DESC LIMIT 10
+              FROM paper_loop_sessions
+             WHERE {_keep(conn, "paper_loop_sessions")} AND {_not_protected_challenger(conn, "challenger_id")}
+             ORDER BY started_at DESC LIMIT 10
         """)]
 
         account_rows = _rows(conn, """
@@ -2375,10 +2712,13 @@ class DashboardGenerator:
              ORDER BY d.instrument_id
         """)]
 
+        # M08 (A9.4.1): eligibility, orders, lineage and outcomes of protected
+        # signals / models are never selected (rule v2).
+        keep_se = _keep(conn, "signal_eligibility")
         eligibility = [{"code": r[0], "count": r[1], "example": r[2]}
-                       for r in _rows(conn, """
+                       for r in _rows(conn, f"""
             SELECT code, COUNT(*) n, MAX(detail) FROM signal_eligibility
-             GROUP BY code ORDER BY n DESC
+             WHERE {keep_se} GROUP BY code ORDER BY n DESC
         """)]
 
         orders = [{
@@ -2386,20 +2726,22 @@ class DashboardGenerator:
             "quantity": r[3], "filled": r[4], "state": r[5],
             "signal_id": r[6], "environment": r[7], "at": r[8],
             "fill_price": r[9],
-        } for r in _rows(conn, """
+        } for r in _rows(conn, f"""
             SELECT order_id, instrument_id, side, quantity, filled_quantity,
                    state, signal_id, environment, intent_at, average_fill_price
-              FROM execution_orders ORDER BY intent_at DESC LIMIT 25
+              FROM execution_orders WHERE {_keep(conn, "execution_orders")}
+             ORDER BY intent_at DESC LIMIT 25
         """)]
 
         lineage = [{
             "instrument_id": r[0], "signal_id": r[1], "decision_id": r[2],
             "order_id": r[3], "fill_id": r[4], "outcome_id": r[5],
             "complete": bool(r[6]), "broken": bool(r[7]),
-        } for r in _rows(conn, """
+        } for r in _rows(conn, f"""
             SELECT instrument_id, signal_id, decision_id, order_id, fill_id,
                    outcome_id, complete, broken
-              FROM trade_lineage ORDER BY recorded_at DESC LIMIT 25
+              FROM trade_lineage WHERE {_keep(conn, "trade_lineage")}
+             ORDER BY recorded_at DESC LIMIT 25
         """)]
 
         validations = [{
@@ -2407,11 +2749,13 @@ class DashboardGenerator:
             "challenger_id": r[3], "state": r[4], "orders": r[5],
             "fills": r[6], "trades": r[7], "realized_pnl": r[8],
             "conclusive": bool(r[9]), "unmeasured": _safe_json(r[10], []),
-        } for r in _rows(conn, """
+        } for r in _rows(conn, f"""
             SELECT validation_id, strategy_id, strategy_version, challenger_id,
                    state, orders, fills, completed_trades, realized_pnl,
                    conclusive, unmeasured_json
-              FROM paper_validations ORDER BY started_at DESC LIMIT 10
+              FROM paper_validations
+             WHERE {_keep(conn, "paper_validations")} AND {_not_protected_challenger(conn, "challenger_id")}
+             ORDER BY started_at DESC LIMIT 10
         """)]
 
         return {
@@ -2435,15 +2779,16 @@ class DashboardGenerator:
             "eligibility": eligibility, "orders": orders, "lineage": lineage,
             "validations": validations,
             "signals_seen": _scalar(
-                conn, "SELECT COUNT(*) FROM signal_eligibility",
+                conn, f"SELECT COUNT(*) FROM signal_eligibility WHERE {keep_se}",
                 default=0) or 0,
             "eligible": _scalar(
                 conn, "SELECT COUNT(*) FROM signal_eligibility "
-                      "WHERE code = 'eligible'", default=0) or 0,
+                      f"WHERE code = 'eligible' AND {keep_se}", default=0) or 0,
             "fills": _scalar(
                 conn, "SELECT COUNT(*) FROM execution_fills", default=0) or 0,
             "trade_outcomes": _scalar(
-                conn, "SELECT COUNT(*) FROM trade_outcomes", default=0) or 0,
+                conn, f"SELECT COUNT(*) FROM trade_outcomes WHERE {_keep(conn, 'trade_outcomes')}",
+                default=0) or 0,
         }
 
     def _collect_constraints(self, conn: sqlite3.Connection) -> Dict[str, Any]:
@@ -2543,7 +2888,52 @@ class DashboardGenerator:
     # Public API
     # ------------------------------------------------------------------
 
-    def generate_report(
+    def generate_report(self, *args: Any, **kwargs: Any) -> str:
+        """
+        Build the full MarketLens Terminal HTML document (a string).
+
+        M08 (A9.4.6): the data layer (`build_payload`) and the layout layer
+        (`render_page`, `PAGE_TEMPLATES`) are separate, so another page (e.g. a
+        future public presentation page) can be added as a template over the same
+        public-safe payload without rewriting the collectors. Same arguments as
+        `build_payload`.
+        """
+        return self.render_page(self.build_payload(*args, **kwargs))
+
+    def render_page(self, data: Dict[str, Any], template: str = "terminal") -> str:
+        """Render a public-safe payload (`build_payload`) into one of `PAGE_TEMPLATES`."""
+        # M04 (QB-248): strict JSON (no NaN/Infinity), see strict_json().
+        json_blob = strict_json(data).replace("</", "<\\/")
+        return PAGE_TEMPLATES[template].replace("__DATA_JSON__", json_blob)
+
+    def _collect_run_freshness(self, conn: sqlite3.Connection) -> Dict[str, Any]:
+        """
+        M08 (A9.4.7): what the page needs to show how fresh it is. Public-safe:
+        stage names, states and UTC timestamps only (no data values).
+        """
+        out: Dict[str, Any] = {"generated_by": os.environ.get("GITHUB_WORKFLOW") or "local",
+                               "last_confirmed_by_stage": [], "last_confirmed_at": None}
+        if not _table_exists(conn, "pipeline_runs"):
+            return out
+        rows = _rows(conn, """
+            SELECT stage, MAX(confirmed_at) FROM pipeline_runs
+            WHERE state IN ('confirmed', 'reconciled_confirmed', 'durable') AND confirmed_at IS NOT NULL
+            GROUP BY stage ORDER BY 2 DESC LIMIT 20
+        """)
+        out["last_confirmed_by_stage"] = rows
+        out["last_confirmed_at"] = rows[0][1] if rows else None
+        return out
+
+    def build_payload(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        """
+        The PUBLIC page's data (M08 Part B): `build_full_payload` passed through
+        `public_projection` -- OWNER-ONLY sections and fields are absent,
+        person names are roles. Same arguments as `build_full_payload`.
+        """
+        payload, _removed = public_projection(self.build_full_payload(*args, **kwargs))
+        return payload
+
+    def build_full_payload(
         self,
         conn: Optional[sqlite3.Connection] = None,
         recommendations: Optional[List[Dict[str, Any]]] = None,
@@ -2569,9 +2959,12 @@ class DashboardGenerator:
         macro_indicators: Optional[List[Dict[str, Any]]] = None,
         fomc_meetings: Optional[List[Dict[str, Any]]] = None,
         source_summary: Optional[List[Dict[str, Any]]] = None,
-    ) -> str:
+    ) -> Dict[str, Any]:
         """
-        Build the full MarketLens Terminal HTML document (a string).
+        Build the FULL data (a dict; M08: rows of the protected D20 study are
+        removed by the collectors' SQL and, as defence in depth, by
+        `sanitize_public_payload`). M08 Part B: this full payload is for the
+        local owner view; the public page uses `build_payload`, its projection.
 
         `conn` is an optional SQLite connection used to read every
         durable phase of the pipeline (health, events, impact,
@@ -2693,9 +3086,19 @@ class DashboardGenerator:
             "portfolio_result": portfolio_result if (portfolio_result and portfolio_result.get("trades_simulated")) else None,
         }
 
-        # M04 (QB-248): strict JSON (no NaN/Infinity), see strict_json().
-        json_blob = strict_json(data).replace("</", "<\\/")
-        return _HTML_TEMPLATE.replace("__DATA_JSON__", json_blob)
+        # M08 (A9.4.7): freshness (stage names and timestamps only).
+        data["meta"]["runs"] = self._collect_run_freshness(conn)
+        data["meta"]["generated_by"] = data["meta"]["runs"]["generated_by"]
+        data["meta"]["format_version"] = DASHBOARD_FORMAT_VERSION
+        # M08 (A9.4.1): defence in depth -- no NEVER-class content leaves this
+        # method, whatever a collector selected (EXPOSURE_MANIFEST.md).
+        from src.safety.protected_content import PROTECTED_CONTENT_VERSION
+        from src.safety.public_exposure import EXPOSURE_RULE_VERSION, sanitize_public_payload
+        payload, withheld = sanitize_public_payload(data)
+        payload["meta"]["protection"] = {"rule": PROTECTED_CONTENT_VERSION,
+                                         "exposure_rule": EXPOSURE_RULE_VERSION,
+                                         "withheld_items": sum(withheld.values())}
+        return payload
 
     def save_report(self, html: str, path: str) -> None:
         """Write the generated HTML report to a file."""
@@ -2870,6 +3273,9 @@ table.data tr.sel { background:var(--accent-bg); }
 .headbar .papertag { font-size:10px; font-weight:800; letter-spacing:0.1em; text-transform:uppercase;
   background:var(--accent); color:#fff; padding:3px 8px; margin-right:12px; }
 .headbar .papertag.hidden { display:none; }
+/* M08 Part B (addendum 2.3.6): the public notice, visible near the top of every view. */
+.pubnotice { font-size:12px; line-height:1.4; padding:7px 16px; border-bottom:1px solid var(--line-strong); background:#fff4e0; color:#5a3d00; }
+.pubnotice b { font-weight:800; }
 
 /* --- Phase 14: the execution boundary -----------------------------
    The banner states what the phase cannot do, in the same place every
@@ -2909,6 +3315,7 @@ table.data tr.sel { background:var(--accent-bg); }
     <div class="lastrun" id="ml-lastrun"></div>
   </div>
 </div>
+<div id="ml-public-notice" class="pubnotice"><b>Cercetare experimentala.</b> Continut de cercetare generat de modele experimentale care nu bat baseline-urile simple. <b>Nu este o recomandare de investitii.</b></div>
 <div id="shell">
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -2918,6 +3325,36 @@ table.data tr.sel { background:var(--accent-bg); }
 (function () {
   "use strict";
   var D = __DATA_JSON__;
+
+  // ---------------------------------------------------------------
+  // M08 Part B (owner decisions P6, P8, P10, P11): sections moved to the
+  // owner view are ABSENT from the public payload (listed in
+  // D.meta.public_view.unpublished). They are normalised to empty values
+  // here, so every view renders; where moved data would have been, a view
+  // shows UNPUB instead of a panel. Older payloads carry every section and
+  // no list, and render as before.
+  // ---------------------------------------------------------------
+  var UNPUBLISHED = (D.meta && D.meta.public_view && D.meta.public_view.unpublished) || [];
+  function unpublished(path) { return UNPUBLISHED.indexOf(path) !== -1; }
+  var UNPUB_TEXT = "Nepublicat pe pagina publica: aceste detalii sunt doar in vizualizarea locala a proprietarului.";
+  var UNPUB = '<div class="empty">' + UNPUB_TEXT + '</div>';
+  function emptyRow(cols, path, fallback) {
+    return '<tr><td colspan="' + cols + '" class="empty">' + (unpublished(path) ? UNPUB_TEXT : fallback) + '</td></tr>';
+  }
+  (function normaliseAbsentSections() {
+    ["current_recs", "rec_index"].forEach(function (k) { if (!D[k] || typeof D[k] !== "object") D[k] = {}; });
+    ["portfolio", "constraints", "backtests", "paper", "execution", "broker_detail", "operations"].forEach(function (k) {
+      if (!D[k] || typeof D[k] !== "object") D[k] = { available: false, unpublished: true };
+    });
+    if (!D.tradingloop || typeof D.tradingloop !== "object") {
+      D.tradingloop = { available: false, unpublished: true, reason: UNPUB_TEXT };
+    }
+    [["signals", "recent"], ["outcomes", "recent"], ["outcomes", "by_instrument"], ["attribution", "recent"],
+     ["attribution", "review"], ["memory", "recent"], ["memory", "instrument_memory"], ["memory", "top_patterns"],
+     ["legacy", "recent"], ["legacy", "portfolio_history"]].forEach(function (p) {
+      if (D[p[0]] && typeof D[p[0]] === "object" && !Array.isArray(D[p[0]][p[1]])) D[p[0]][p[1]] = [];
+    });
+  })();
 
   // ---------------------------------------------------------------
   // small helpers
@@ -3830,7 +4267,8 @@ table.data tr.sel { background:var(--accent-bg); }
        '<div class="cell"><div class="n">' + fmtPct(D.health.entity_coverage) + '</div><div class="l">acoperire entitati</div></div>',
        '<div class="cell"><div class="n">' + fmtNum(D.health.sources) + '</div><div class="l">surse active</div></div>',
        '<div class="cell"><div class="n">' + fmtNum(D.meta.total_companies) + '</div><div class="l">companii in registru</div></div>'].join("") + '</div>';
-    var marketRight = D.market_data
+    var marketRight = unpublished("market_data") ? UNPUB
+      : D.market_data
       ? '<p class="copy">Preturi live disponibile pentru ' + Object.keys(D.market_data).length + ' instrumente urmarite in aceasta rulare.</p>' +
         Object.keys(D.market_data).slice(0, 6).map(function (t) {
           var s = D.market_data[t]; if (!s || s.error) return "";
@@ -3882,7 +4320,7 @@ table.data tr.sel { background:var(--accent-bg); }
       var activeCount = 0; D.signals.by_status.forEach(function (p) { if (p[0] === "active") activeCount = p[1]; });
       html += '<section class="blk"><div class="grid32">' +
         '<div><div class="blk-head"><h2>Semnale recente</h2><span class="blk-note warn">' + activeCount + ' / ' + D.signals.total + ' active</span></div>' +
-        '<table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (sigRows || '<tr><td colspan="5" class="empty">Niciun semnal</td></tr>') + '</tbody></table></div>' +
+        '<table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (sigRows || emptyRow(5, "signals.recent", "Niciun semnal")) + '</tbody></table></div>' +
         '<div><div class="blk-head"><h2>Suprimari</h2></div><div class="blk-body">' + barRows(D.signals.suppression) + '</div></div>' +
       '</div></section>';
     } else {
@@ -3955,6 +4393,9 @@ table.data tr.sel { background:var(--accent-bg); }
         '</tr>';
     }).join("");
 
+    if (unpublished("market_data") || unpublished("current_recs")) {
+      html += '<p class="copy" style="padding:8px 24px;font-size:11px;color:var(--muted);">Coloanele Apel si Pret: ' + UNPUB_TEXT + '</p>';
+    }
     html += '<table class="data"><thead><tr><th>Instrument</th><th>Companie</th><th>Clasa</th><th>Sector</th><th>Apel</th><th class="r">Pret</th></tr></thead>' +
       '<tbody>' + (trs || '<tr><td colspan="6" class="empty">Niciun rezultat pentru filtrele curente.</td></tr>') + '</tbody></table>';
 
@@ -3992,6 +4433,8 @@ table.data tr.sel { background:var(--accent-bg); }
             (mkt.points ? ' · ' + fmtNum(mkt.points) + ' lumanari zilnice' : '') +
             '. Nu e un pret live.</p>'
           : "");
+    } else if (unpublished("market_data") || unpublished("price_history")) {
+      priceHtml = UNPUB;
     } else {
       priceHtml = '<div class="hatched" style="text-align:center;"><span class="mono" style="font-size:11px;color:var(--muted);">price_candle_cache — indisponibil</span></div>' +
         '<p class="copy" style="margin-top:12px;">Nu exista lumanari zilnice stocate pentru acest instrument. ' +
@@ -4000,6 +4443,7 @@ table.data tr.sel { background:var(--accent-bg); }
     var callHtml = rec
       ? '<div style="display:flex;align-items:baseline;gap:12px;margin-bottom:12px;"><span class="pill solid" style="font-size:11px;padding:3px 7px;">' + esc(rec.recommendation) + '</span><span style="font-size:22px;font-weight:800;">' + fmtPct(rec.confidence_score, 0) + '</span><span style="font-size:11px;color:var(--muted);">incredere</span></div>' +
         '<p class="copy">Orizont: ' + esc(rec.time_horizon || "—") + ' · emisa ' + fmtDate(rec.generated_at) + '.</p>'
+      : (unpublished("current_recs") || unpublished("rec_index")) ? UNPUB
       : '<p class="copy">Nicio recomandare emisa inca pentru aceasta companie.</p>';
 
     html += '<section class="blk"><div class="grid2">' +
@@ -4021,7 +4465,8 @@ table.data tr.sel { background:var(--accent-bg); }
     var sigHtml = sigs.length ? sigs.map(function (s) {
       return '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:10px 24px;border-bottom:1px solid var(--line);">' +
         '<span class="pill outline-up">' + esc(s[2]) + '</span><span>forta <b>' + fmtNum(s[4], 2) + '</b></span><span>r. asteptat <b>' + fmtSignedPct(s[6]) + '</b></span></div>';
-    }).join("") : '<div class="blk-body"><p class="copy">Niciun semnal pentru acest instrument inca.</p></div>';
+    }).join("") : unpublished("signals.recent") ? '<div class="blk-body">' + UNPUB + '</div>'
+      : '<div class="blk-body"><p class="copy">Niciun semnal pentru acest instrument inca.</p></div>';
 
     var path = sel.s ? "source = company" : "source = keyword";
     var pathBody = sel.s
@@ -4214,7 +4659,7 @@ table.data tr.sel { background:var(--accent-bg); }
     }
 
     html += '<section class="blk"><div class="grid32">' +
-      '<div><table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (rows || '<tr><td colspan="5" class="empty">Niciun semnal</td></tr>') + '</tbody></table></div>' +
+      '<div><table class="data"><thead><tr><th>Instrument</th><th>Directie</th><th class="r" title="Marimea miscarii asteptate raportata la scara strategiei. Nu este probabilitate.">Forta</th><th class="r" title="Scor euristic, nu probabilitate. scor = increderea modelului x calitatea datelor x acordul intre modele x esantion. Nu este calibrat fata de rezultate: 0,30 nu inseamna 30% sanse.">Scor incredere</th><th class="r">R. asteptat</th></tr></thead><tbody>' + (rows || emptyRow(5, "signals.recent", "Niciun semnal")) + '</tbody></table></div>' +
       '<div><div class="blk-head"><h2>Detaliu semnal</h2></div><div class="blk-body">' + detail + '</div></div>' +
       '</div></section>';
 
@@ -4280,7 +4725,7 @@ table.data tr.sel { background:var(--accent-bg); }
       var verify = r[6] === 1 ? '<span class="pill" style="border:1px solid #00795a;color:#00795a;">corect</span>' : (r[6] === 0 ? '<span class="pill" style="border:1px solid #ae1800;color:#ae1800;">gresit</span>' : '<span style="color:var(--faint);font-size:11px;">neverificat</span>');
       return '<tr><td>' + esc(r[0]) + '</td><td style="font-weight:700;">' + esc(r[1] || "") + '</td><td><span class="pill solid">' + esc(r[2]) + '</span></td><td class="r" style="font-weight:700;">' + fmtPct(r[3]) + '</td><td class="r">' + verify + '</td></tr>';
     }).join("");
-    html += blk("Recomandari recente", null, '<table class="data"><thead><tr><th>Companie</th><th>Ticker</th><th>Apel</th><th class="r">Incredere</th><th class="r">Verificare</th></tr></thead><tbody>' + (recRows || '<tr><td colspan="5" class="empty">Fara recomandari</td></tr>') + '</tbody></table>');
+    html += blk("Recomandari recente", null, '<table class="data"><thead><tr><th>Companie</th><th>Ticker</th><th>Apel</th><th class="r">Incredere</th><th class="r">Verificare</th></tr></thead><tbody>' + (recRows || emptyRow(5, "legacy.recent", "Fara recomandari")) + '</tbody></table>');
 
     return html;
   }
@@ -4373,7 +4818,8 @@ table.data tr.sel { background:var(--accent-bg); }
     html += cohortTable("Dupa regim de piata", "orizont 5d", O.by_regime);
     html += cohortTable("Dupa scor de incredere", "scorul e aproape constant (0,30) — vezi pagina Semnale", O.by_confidence);
     html += cohortTable("Dupa forta semnalului", "forta NU e acelasi lucru cu increderea", O.by_strength);
-    html += cohortTable("Dupa instrument", "primele 25 dupa marimea esantionului", O.by_instrument);
+    html += unpublished("outcomes.by_instrument") ? blk("Dupa instrument", null, UNPUB)
+      : cohortTable("Dupa instrument", "primele 25 dupa marimea esantionului", O.by_instrument);
 
     // Section 41 — the multiplicity caveat, on the page with the numbers.
     html += '<section class="blk"><div class="blk-body" style="border-left:3px solid #ae6c00;font-size:11px;line-height:1.6;">' +
@@ -4400,7 +4846,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td class="r" style="color:var(--muted);">' + (r[14] || 0) + '</td></tr>';
     }).join("");
     html += blk("Masuratori recente", "un rand per semnal si orizont",
-      '<table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th>Verdict</th><th class="r">Randament</th><th class="r">MFE</th><th class="r">MAE</th><th class="r">Bare</th></tr></thead><tbody>' + recentRows + '</tbody></table>');
+      '<table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th>Verdict</th><th class="r">Randament</th><th class="r">MFE</th><th class="r">MAE</th><th class="r">Bare</th></tr></thead><tbody>' + (recentRows || emptyRow(8, "outcomes.recent", "Nicio masuratoare")) + '</tbody></table>');
 
     return html;
   }
@@ -4467,7 +4913,9 @@ table.data tr.sel { background:var(--accent-bg); }
       '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.assessable) + '</div><div class="l">verdicte cu dovezi</div></div>' +
       '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.total - A.assessable) + '</div><div class="l">dovezi insuficiente</div></div>' +
       '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.evidence_rows) + '</div><div class="l">randuri de dovezi</div></div>' +
-      '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.review.length) + '</div><div class="l">in asteptarea unui om</div></div>' +
+      (unpublished("attribution.review")
+        ? '<div class="cell"><div class="n" style="font-size:26px;">&mdash;</div><div class="l">in asteptarea unui om (nepublicat)</div></div>'
+        : '<div class="cell"><div class="n" style="font-size:26px;">' + fmtNum(A.review.length) + '</div><div class="l">in asteptarea unui om</div></div>') +
       '</div></section>';
 
     var byType = {};
@@ -4523,8 +4971,9 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td style="font-size:10px;color:var(--muted);">' + esc(r[7]) + '</td></tr>';
     }).join("");
     html += blk("Cazuri individuale", "cele mai severe intai — asteptat, realizat, si cate dovezi sustin concluzia",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Cauza principala</th><th>Incredere</th><th>Severitate</th><th class="r">Asteptat</th><th class="r">Realizat</th><th class="r">Dovezi</th><th>Rezumat</th></tr></thead><tbody>' + caseRows + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Cauza principala</th><th>Incredere</th><th>Severitate</th><th class="r">Asteptat</th><th class="r">Realizat</th><th class="r">Dovezi</th><th>Rezumat</th></tr></thead><tbody>' + (caseRows || emptyRow(9, "attribution.recent", "Niciun caz")) + '</tbody></table></div>');
 
+    if (unpublished("attribution.review")) html += blk("Coada de revizuire umana", null, UNPUB);
     if (A.review.length) {
       var reviewRows = A.review.map(function (r) {
         return '<tr><td class="mono" style="font-size:10px;">' + esc(r[1]) + '</td>' +
@@ -4645,7 +5094,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td class="r" style="color:var(--accent-dark);">' + fmtNum(r[9]) + '</td></tr>';
     }).join("");
     html += blk("Cele mai sustinute tipare", "sub 30 de experiente nu se afiseaza nicio rata",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Conditii</th><th>Familie</th><th class="r">N</th><th class="r">Rata succes</th><th class="r">Randament mediu</th><th>Calitate</th><th>Stabilitate</th><th class="r">Din model nepromovat</th></tr></thead><tbody>' + patRows + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Conditii</th><th>Familie</th><th class="r">N</th><th class="r">Rata succes</th><th class="r">Randament mediu</th><th>Calitate</th><th>Stabilitate</th><th class="r">Din model nepromovat</th></tr></thead><tbody>' + (patRows || emptyRow(9, "memory.top_patterns[instrument-named]", "Niciun tipar")) + '</tbody></table></div>');
 
     var famTable = function (title, note, rows) {
       var body = rows.map(function (r) {
@@ -4660,7 +5109,8 @@ table.data tr.sel { background:var(--accent-bg); }
     };
     html += famTable("Memoria modelelor", "un istoric, nu un verdict — promovarea ramane o decizie umana", M.model_memory);
     html += famTable("Memoria evenimentelor", "co-aparitie; nimic de aici nu stabileste ca evenimentul a cauzat miscarea", M.event_memory);
-    html += famTable("Memoria instrumentelor", "un singur instrument e cel mai usor loc de supra-ajustare", M.instrument_memory);
+    html += unpublished("memory.instrument_memory") ? blk("Memoria instrumentelor", null, UNPUB)
+      : famTable("Memoria instrumentelor", "un singur instrument e cel mai usor loc de supra-ajustare", M.instrument_memory);
     html += famTable("Memoria regimurilor", "goala prin date, nu prin proiectare: market_regime nu e populat nicaieri", M.regime_memory);
 
     var timelineRows = M.timeline.map(function (r) {
@@ -4694,7 +5144,7 @@ table.data tr.sel { background:var(--accent-bg); }
         '<td class="mono" style="font-size:10px;color:var(--muted);">' + esc(String(r[13] || "").slice(0, 10)) + '</td></tr>';
     }).join("");
     html += blk("Experiente recente", "cele mai recent devenite cunoscute",
-      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th class="r">Asteptat</th><th class="r">Realizat</th><th>Clasa</th><th>Cauza principala</th><th class="r">Dovezi</th><th>Cunoscuta din</th></tr></thead><tbody>' + recentRows + '</tbody></table></div>');
+      '<div style="overflow-x:auto;"><table class="data"><thead><tr><th>Instrument</th><th>Orizont</th><th>Directie</th><th class="r">Asteptat</th><th class="r">Realizat</th><th>Clasa</th><th>Cauza principala</th><th class="r">Dovezi</th><th>Cunoscuta din</th></tr></thead><tbody>' + (recentRows || emptyRow(9, "memory.recent", "Nicio experienta")) + '</tbody></table></div>');
 
     html += '<section class="blk"><div class="blk-body" style="border-left:3px solid #ae6c00;font-size:11px;line-height:1.6;">' +
       '<strong>Ce nu spune aceasta pagina.</strong> Un tipar este o observatie despre co-aparitie: nu stabileste o cauza si nu prezice. ' +
@@ -5662,11 +6112,14 @@ table.data tr.sel { background:var(--accent-bg); }
       html += blk("Istoric promovari", "cine, cand, si de ce", '<table class="data"><thead><tr><th>Cand</th><th>Actiune</th><th>Model</th><th>Stare</th><th>Aprobat de</th><th>Motiv</th></tr></thead><tbody>' + promoRows + '</tbody></table>');
     }
 
-    var cards = D.models.models.map(function (m) {
+    var cards = D.models.models.map(function (m, idx) {
       var qid = m[0], label = m[1], n = m[2], clusters = m[3], small = m[4], beats = m[5], metricsJson = m[6];
       var status = m[7], trainedAt = m[8], evaluatedAt = m[9], dsv = m[10], fsv = m[11];
       var metrics = {}; try { metrics = metricsJson ? JSON.parse(metricsJson) : {}; } catch (e) {}
-      var verdict = beats ? '<span class="pill" style="border:1px solid #00795a;color:#00795a;">bate baseline</span>' : (beats === 0 ? '<span class="pill" style="border:1px solid #ae1800;color:#ae1800;">nu bate baseline</span>' : '<span class="pill" style="border:1px solid #8a8a8a;color:#8a8a8a;">fara baseline — nejudecabil</span>');
+      // M08 (A9.4.3): the label derived from the stored evaluation (terminal-data-v2);
+      // the pre-M08 pill below stays for the older data format.
+      var m08Verdict = (D.models.verdicts && D.models.verdicts[idx]) || null;
+      var verdict = m08Verdict ? '<span class="pill" style="border:1px solid ' + (beats ? '#00795a;color:#00795a;' : '#ae1800;color:#ae1800;') + '">' + esc(m08Verdict) + '</span>' : beats ? '<span class="pill" style="border:1px solid #00795a;color:#00795a;">bate baseline</span>' : (beats === 0 ? '<span class="pill" style="border:1px solid #ae1800;color:#ae1800;">nu bate baseline</span>' : '<span class="pill" style="border:1px solid #8a8a8a;color:#8a8a8a;">fara baseline — nejudecabil</span>');
       var num = function (v, d) { return (v === undefined || v === null) ? "—" : Number(v).toFixed(d); };
       return '<div class="regcard" style="margin-bottom:14px;"><div class="rc-top"><span class="rc-key">' + esc(qid) + '</span>' + modelStatusPill(status, 10) + '</div>' +
         '<div style="font-size:11px;color:var(--muted);" class="mono">' + esc(label) + '</div>' +
@@ -6619,9 +7072,51 @@ table.data tr.sel { background:var(--accent-bg); }
 
   var STUB_IDS = ["watchlist", "features"];
 
+  // M08 (A9.4.7): how old the published data is. Works with both data formats:
+  // the age comes from meta.generated_at (always present); meta.runs
+  // (terminal-data-v2) adds the last confirmed pipeline stage when present.
+  function m08AgeHours(stamp) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(stamp || ""));
+    if (!m) return null;
+    var t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+    return (Date.now() - t) / 3600000;
+  }
+  function m08Freshness() {
+    var age = m08AgeHours(D.meta && D.meta.generated_at);
+    if (age === null) return "";
+    var stale = age > 36;
+    var txt = age < 1 ? "acum &lt; 1h" : (age < 48 ? "acum " + Math.round(age) + "h" : "acum " + Math.round(age / 24) + " zile");
+    var html = '<br><span style="font-size:10px;' + (stale ? 'color:#ae1800;font-weight:700;' : 'color:var(--muted);') + '">' +
+      txt + (stale ? " \u00b7 DATE POSIBIL VECHI (stale)" : "") + '</span>';
+    var runs = D.meta && D.meta.runs;
+    if (runs && runs.last_confirmed_at) {
+      var ra = m08AgeHours(runs.last_confirmed_at);
+      html += '<br><span style="font-size:10px;color:var(--muted);">ultima rulare confirmata: ' + esc(String(runs.last_confirmed_at).slice(0, 16)) +
+        (ra === null ? "" : " (" + Math.round(ra) + "h)") + '</span>';
+    }
+    return html;
+  }
+
+  // M08 P10: the trading and capital views read sections that are absent
+  // from the public payload. Each such view shows one plain note instead.
+  var TRADING_VIEW_KEYS = {
+    portfolio: ["portfolio", "portfolio_result"], risk: ["constraints", "risk_data"],
+    backtests: ["backtests"], paper: ["paper"],
+    execution: ["execution", "operations", "broker_detail"], tradingloop: ["tradingloop"]
+  };
+  var TRADING_VIEW_TITLES = { portfolio: "Portofoliu", risk: "Risc", backtests: "Backtesturi",
+    paper: "Paper trading", execution: "Executie", tradingloop: "Bucla de tranzactionare" };
+  function tradingUnpublished(v) {
+    return !!TRADING_VIEW_KEYS[v] && TRADING_VIEW_KEYS[v].some(unpublished);
+  }
+  function viewUnpublished(v) {
+    return pageHead("Tranzactionare si capital", TRADING_VIEW_TITLES[v] || v, null) +
+      blk("Nepublicat", null, UNPUB);
+  }
+
   function render() {
     renderNav();
-    document.getElementById("ml-lastrun").innerHTML = "<b>Ultima actualizare</b><br>" + esc(D.meta.generated_at);
+    document.getElementById("ml-lastrun").innerHTML = "<b>Ultima actualizare</b><br>" + esc(D.meta.generated_at) + m08Freshness();
     // The paper-mode chip follows the workspace: shown only where
     // simulated numbers are on screen, so it never becomes a label
     // people learn to ignore.
@@ -6630,7 +7125,8 @@ table.data tr.sel { background:var(--accent-bg); }
     var main = document.getElementById("main");
     var v = state.view;
     if (v === "markets-sector") { state.view = "markets"; v = "markets"; state.mktSector = state.param || ""; }
-    if (v === "overview") main.innerHTML = viewOverview();
+    if (tradingUnpublished(v)) main.innerHTML = viewUnpublished(v);
+    else if (v === "overview") main.innerHTML = viewOverview();
     else if (v === "markets") main.innerHTML = viewMarkets();
     else if (v === "company") main.innerHTML = viewCompany(state.param);
     else if (v === "sectors") main.innerHTML = viewSectors();
@@ -6667,3 +7163,9 @@ table.data tr.sel { background:var(--accent-bg); }
 </script>
 </body>
 </html>"""
+
+
+#: M08 (A9.4.6): page layouts over the same public-safe payload. A future public
+#: presentation page is added here as a new template (and, if it needs less
+#: data, a projection of the payload) -- no collector changes.
+PAGE_TEMPLATES: Dict[str, str] = {"terminal": _HTML_TEMPLATE}

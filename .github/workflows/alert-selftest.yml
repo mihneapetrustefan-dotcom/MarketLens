@@ -1,0 +1,47 @@
+name: alert-selftest
+
+# M08 (A7, owner decisions D-M08-6 / D-M08-8): send ONE fixed, data-free test
+# e-mail through the alert path, to prove the SMTP secrets (Gmail app password)
+# work. Manual only: it never runs on a schedule or on a push. The message holds
+# only the UTC time and this run's id; the log shows the addresses redacted and
+# never the password. Runbook:
+# docs/quanonic/missions/M08_post_launch_hardening_2026_12_04/RUNBOOK_ALERTS_GMAIL.md
+on:
+  workflow_dispatch: {}
+
+# Least privilege: it reads the code and writes nothing to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: alert-selftest
+  cancel-in-progress: false
+
+jobs:
+  alert-selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # The secrets reach the script only as environment variables; nothing
+      # echoes them, and the script prints the addresses redacted (a***@domain).
+      - name: Send the alert self-test e-mail
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+        run: python scripts/alert_selftest.py

@@ -134,9 +134,11 @@ class TestWithSyntheticDatabase(unittest.TestCase):
         self.assertEqual(data["legacy"]["checked"], 2)
 
     def test_rec_index_picks_latest_per_entity(self):
-        html = self.generator.generate_report(conn=self.conn)
-        data = _extract_data(html)
+        # M08 P8: ratings are owner-only; the full payload carries them.
+        data = self.generator.build_full_payload(conn=self.conn)
         self.assertEqual(data["rec_index"]["Apple"]["recommendation"], "STRONG_BUY")
+        public = _extract_data(self.generator.generate_report(conn=self.conn))
+        self.assertNotIn("rec_index", public)
 
     def test_events_available_with_real_counts(self):
         html = self.generator.generate_report(conn=self.conn)
@@ -145,11 +147,14 @@ class TestWithSyntheticDatabase(unittest.TestCase):
         self.assertEqual(data["events"]["total"], 2)
 
     def test_signals_available_and_instrument_present(self):
-        html = self.generator.generate_report(conn=self.conn)
-        data = _extract_data(html)
+        # M08 P6: the per-signal table is owner-only; the aggregates stay public.
+        data = self.generator.build_full_payload(conn=self.conn)
         self.assertTrue(data["signals"]["available"])
         instruments = [row[1] for row in data["signals"]["recent"]]
         self.assertIn("crypto-BTC", instruments)
+        public = _extract_data(self.generator.generate_report(conn=self.conn))
+        self.assertTrue(public["signals"]["available"])
+        self.assertNotIn("recent", public["signals"])
 
     def test_impact_and_models_unavailable_when_tables_missing(self):
         html = self.generator.generate_report(conn=self.conn)

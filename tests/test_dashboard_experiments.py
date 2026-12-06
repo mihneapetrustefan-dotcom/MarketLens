@@ -94,7 +94,11 @@ class TestTheSidebarPayloadIsComplete(unittest.TestCase):
         referenced = set(re.findall(r"D\.([A-Za-z_][A-Za-z0-9_]*)",
                                     navigation.group(1)))
         self.assertTrue(referenced, "the sidebar reads nothing - parser is broken")
-        missing = sorted(name for name in referenced if name not in data)
+        # M08 P10: a section moved to the owner view is absent from the public
+        # payload; it is safe only if listed as unpublished AND normalised by the page.
+        from tests._public_view_helpers import absent_but_normalised
+        missing = sorted(name for name in referenced if name not in data
+                         and not absent_but_normalised(html, data, name))
         self.assertEqual(missing, [],
                          "the sidebar dereferences %s, which the payload does "
                          "not contain; the page will throw before it renders "

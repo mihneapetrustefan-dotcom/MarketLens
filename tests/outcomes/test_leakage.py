@@ -332,6 +332,32 @@ class TestTheDangerousDefaults(unittest.TestCase):
         self.assertEqual(outcome.direction_result.value, "insufficient_data")
 
 
+def outcome_table_offenders(scripts):
+    """Scripts in `scripts` that name the outcome tables without being allowed to (§52)."""
+    from tests._owner_view_criterion import is_owner_view_read_only
+    offenders = []
+    for name in sorted(os.listdir(scripts)):
+        if not name.endswith(".py") or name == "measure_outcomes.py":
+            continue
+        with open(os.path.join(scripts, name), "r", encoding="utf-8") as handle:
+            body = handle.read()
+        if "outcome_measurements" in body or "outcome_aggregates" in body:
+            # M03: the read-only data-health report feeds no stage; it must
+            # open its database read-only with query_only, or it is an offender.
+            # M04: the read-only version-comparison report (P1) is held to
+            # exactly the same criterion.
+            if name in ("data_health_report.py", "version_comparison_report.py") \
+                    and "open_pipeline_db(args.db, apply=False" in body \
+                    and "PRAGMA query_only = ON" in body and "apply=True" not in body:
+                continue
+            # M08 Part B (owner decision P7): the local owner view, only while it
+            # meets the structural criterion in tests/_owner_view_criterion.py.
+            if is_owner_view_read_only(name, body):
+                continue
+            offenders.append(name)
+    return offenders
+
+
 class TestThePipelineStaysLastInTheChain(unittest.TestCase):
     """
     §57: outcome measurement must come after signal generation, or a
@@ -353,23 +379,7 @@ class TestThePipelineStaysLastInTheChain(unittest.TestCase):
         The strongest form of §52: a training or feature stage that
         queried `outcome_measurements` would be training on the future.
         """
-        scripts = os.path.join(ROOT, "scripts")
-        offenders = []
-        for name in sorted(os.listdir(scripts)):
-            if not name.endswith(".py") or name == "measure_outcomes.py":
-                continue
-            with open(os.path.join(scripts, name), "r", encoding="utf-8") as handle:
-                body = handle.read()
-            if "outcome_measurements" in body or "outcome_aggregates" in body:
-                # M03: the read-only data-health report feeds no stage; it must
-                # open its database read-only with query_only, or it is an offender.
-                # M04: the read-only version-comparison report (P1) is held to
-                # exactly the same criterion.
-                if name in ("data_health_report.py", "version_comparison_report.py") \
-                        and "open_pipeline_db(args.db, apply=False" in body \
-                        and "PRAGMA query_only = ON" in body and "apply=True" not in body:
-                    continue
-                offenders.append(name)
+        offenders = outcome_table_offenders(os.path.join(ROOT, "scripts"))
         self.assertEqual(offenders, [],
                          "a non-outcome script reads the outcome tables")
 

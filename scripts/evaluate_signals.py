@@ -57,6 +57,7 @@ from src.safety.protected_paths import add_db_arguments, allow_from_args, resolv
 from src.data_access.signal_outcome_schema import initialize_signal_outcome_schema
 from src.data_access.signal_repository import SignalRepository
 from src.data_access.signal_schema import initialize_signal_schema
+from src.safety import protected_content as pc  # M08 Part B: public page, rule v2
 from src.domain.signal_models import SignalStatus
 from src.signals.evaluation import (
     MIN_SAMPLE, OutcomeScoringError, SignalOutcome, evaluate_by, evaluate_cohort,
@@ -140,46 +141,38 @@ def _fmt(value, digits=4, suffix=""):
     return "—" if value is None else f"{value:.{digits}f}{suffix}"
 
 
+#: M08 Part B: this page is published (docs/signals.html). It carries aggregates
+#: only. The per-signal table moved to the owner view (owner decision P6), and
+#: evaluations at a protected window are not shown (protection rule v2, owner
+#: decision P5). Scoring and stored rows are unchanged.
+_PROTECTED_HORIZONS = {w.lower() for w in pc.EXCLUDED_WINDOWS}
+
+
 def render_page(conn: sqlite3.Connection, path: str) -> None:
-    """Render the inspection page. Read-only; shows suppressed signals too."""
-    signals = conn.execute("""
-        SELECT signal_id, instrument_id, direction, status, strength, confidence,
-               expected_return, agreement_state, strategy_id, strategy_version,
-               source_information_cutoff, explanation_summary, suppression_note
-        FROM signals ORDER BY source_information_cutoff DESC LIMIT 200
+    """Render the public inspection page (aggregates only). Read-only."""
+    # B9 review (F6): protection rule v2 in every query, as on the main page
+    # (src/dashboard.py `_collect_signals`), plus the protected-horizon filter.
+    columns_of = pc.sqlite_columns_of(conn)
+    keep_suppressions = pc.exclusion_predicate("signal_suppressions", columns_of)
+    keep_evaluations = pc.exclusion_predicate("signal_evaluations", columns_of)
+    keep_signals = pc.exclusion_predicate("signals", columns_of)
+
+    suppression_counts = conn.execute(f"""
+        SELECT reason, COUNT(*) FROM signal_suppressions WHERE {keep_suppressions}
+        GROUP BY reason ORDER BY 2 DESC
     """).fetchall()
 
-    suppression_counts = conn.execute("""
-        SELECT reason, COUNT(*) FROM signal_suppressions GROUP BY reason ORDER BY 2 DESC
-    """).fetchall()
-
-    evaluations = conn.execute("""
+    evaluations_total = conn.execute("SELECT COUNT(*) FROM signal_evaluations").fetchone()[0]
+    evaluations = conn.execute(f"""
         SELECT cohort_kind, cohort_value, horizon, sample_size, hit_rate,
                baseline_hit_rate, beats_baseline, mean_return, small_sample
-        FROM signal_evaluations ORDER BY cohort_kind, cohort_value
+        FROM signal_evaluations WHERE {keep_evaluations} ORDER BY cohort_kind, cohort_value
     """).fetchall()
+    evaluations = [row for row in evaluations if str(row[2]).lower() not in _PROTECTED_HORIZONS]
+    withheld_evaluations = evaluations_total - len(evaluations)
 
     status_counts = conn.execute(
-        "SELECT status, COUNT(*) FROM signals GROUP BY status ORDER BY 2 DESC").fetchall()
-
-    def rows_signals():
-        out = []
-        for (sid, instrument, direction, status, strength, confidence, expected,
-             agreement, strategy, version, cutoff, summary, note) in signals:
-            badge = "ok" if status == "active" else "warn"
-            reason = html.escape(note or "")
-            out.append(f"""<tr>
-<td class="mono">{html.escape(instrument)}</td>
-<td><span class="dir {html.escape(direction)}">{html.escape(direction)}</span></td>
-<td><span class="badge {badge}">{html.escape(status)}</span></td>
-<td class="num">{_fmt(strength, 3)}</td>
-<td class="num">{_fmt(confidence, 3)}</td>
-<td class="num">{_fmt(expected, 4)}</td>
-<td>{html.escape(agreement or '')}</td>
-<td class="mono small">{html.escape((cutoff or '')[:16])}</td>
-<td class="small">{html.escape(summary or '')}{f'<div class="reason">{reason}</div>' if reason else ''}</td>
-</tr>""")
-        return "\n".join(out) or '<tr><td colspan="9">Niciun semnal in baza.</td></tr>'
+        f"SELECT status, COUNT(*) FROM signals WHERE {keep_signals} GROUP BY status ORDER BY 2 DESC").fetchall()
 
     def rows_suppressions():
         out = [f'<tr><td>{html.escape(r)}</td><td class="num">{c}</td></tr>'
@@ -203,6 +196,9 @@ def render_page(conn: sqlite3.Connection, path: str) -> None:
 </tr>""")
         return "\n".join(out) or '<tr><td colspan="8">Nicio evaluare inca.</td></tr>'
 
+    withheld_note = (f" {withheld_evaluations} evaluari protejate (ferestre sau modele protejate, regula v2) "
+                     "nu sunt afisate."
+                     if withheld_evaluations else "")
     status_line = " · ".join(f"{html.escape(s)}: {c}" for s, c in status_counts) or "niciun semnal"
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
@@ -248,11 +244,13 @@ td.num {{ text-align:right; font-variant-numeric:tabular-nums; }}
 <div class="wrap">
 
 <div class="notice">
+<strong>Continut de cercetare generat de modele experimentale care nu bat baseline-urile simple.
+Nu este o recomandare de investitii.</strong><br><br>
 <strong>Aceasta pagina este doar pentru inspectie.</strong> Nu contine ordine, marimi de
 pozitie sau actiuni de tranzactionare. Un semnal este o afirmatie despre un instrument,
 nu o recomandare de a tranzactiona; alocarea si riscul apartin unei faze ulterioare.
 <br><br>
-Semnalele <em>suprimate</em> sunt afisate deliberat alaturi de cele active, cu motivele lor.
+Motivele de suprimare sunt afisate deliberat alaturi de starea semnalelor active.
 O pagina care ar arata doar semnalele trecute de validare ar ascunde cat de selectiv
 este de fapt sistemul. Evaluarile marcate <span class="badge warn">esantion mic</span>
 (sub {MIN_SAMPLE} observatii) sunt descriptive, nu concluzive.
@@ -273,12 +271,9 @@ este de fapt sistemul. Evaluarile marcate <span class="badge warn">esantion mic<
 <tbody>{rows_suppressions()}</tbody>
 </table>
 
-<h2>Semnale recente</h2>
-<table>
-<thead><tr><th>Instrument</th><th>Directie</th><th>Stare</th><th>Forta</th><th>Incredere</th>
-<th>Randament asteptat</th><th>Acord</th><th>Cutoff informational</th><th>Explicatie</th></tr></thead>
-<tbody>{rows_signals()}</tbody>
-</table>
+<h2>Semnale individuale</h2>
+<p class="small">Nepublicat pe pagina publica: tabelul semnal-cu-semnal este doar in vizualizarea
+locala a proprietarului. Aceasta pagina arata numai agregate.{withheld_note}</p>
 
 <div class="foot">Generat {generated} · MarketLens Faza 10</div>
 </div>
@@ -386,4 +381,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from src.safety.stage_output import public_stage_output  # M08 P21: printed output only
+    with public_stage_output():
+        raise SystemExit(main())

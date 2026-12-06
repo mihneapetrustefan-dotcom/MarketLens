@@ -1,0 +1,231 @@
+{
+ "attribution": {
+  "available": false
+ },
+ "challengers": {
+  "available": false
+ },
+ "events": {
+  "available": false
+ },
+ "experiments": {
+  "available": false
+ },
+ "flow": [
+  {
+   "count": null,
+   "label": "Ingestie",
+   "unit": "articole"
+  },
+  {
+   "count": null,
+   "label": "Entitati",
+   "unit": "legaturi"
+  },
+  {
+   "count": null,
+   "label": "Evenimente",
+   "unit": "rapoarte"
+  },
+  {
+   "count": null,
+   "label": "Fuziune",
+   "unit": "evenimente"
+  },
+  {
+   "count": null,
+   "label": "Impact",
+   "unit": "studii"
+  },
+  {
+   "count": null,
+   "label": "Cercetare",
+   "unit": "observatii"
+  },
+  {
+   "count": null,
+   "label": "Caracteristici",
+   "unit": "valori"
+  },
+  {
+   "count": null,
+   "label": "Modele",
+   "unit": "modele"
+  },
+  {
+   "count": null,
+   "label": "Semnale",
+   "unit": "semnale"
+  }
+ ],
+ "health": {
+  "entity_coverage": null,
+  "latest_article": null,
+  "legacy_articles": 0,
+  "linked_articles": 0,
+  "news_table": "articles",
+  "oldest_article": null,
+  "size_bytes": null,
+  "sources": 0,
+  "total_articles": 0
+ },
+ "impact": {
+  "available": false
+ },
+ "legacy": {
+  "available": false
+ },
+ "lexicon": {
+  "DIVIDEND": {
+   "fired": false,
+   "phrases": [
+    "declares dividend",
+    "dividend increase",
+    "dividend cut",
+    "quarterly dividend",
+    "special dividend",
+    "raises its dividend"
+   ]
+  },
+  "EARNINGS": {
+   "fired": false,
+   "phrases": [
+    "quarterly earnings",
+    "quarterly results",
+    "quarterly revenue",
+    "earnings report",
+    "earnings call",
+    "beat estimates",
+    "missed estimates",
+    "fiscal quarter",
+    "q1 earnings",
+    "q2 earnings",
+    "q3 earnings",
+    "q4 earnings"
+   ]
+  },
+  "STOCK_SPLIT": {
+   "fired": false,
+   "phrases": [
+    "stock split",
+    "share split",
+    "2-for-1 split",
+    "3-for-1 split"
+   ]
+  }
+ },
+ "macro": {
+  "fomc": null,
+  "indicators": null,
+  "snapshots": null
+ },
+ "memory": {
+  "available": false
+ },
+ "meta": {
+  "daily_summary": null,
+  "db_size_mb": null,
+  "format_version": "terminal-data-v2",
+  "generated_at": "2026-12-04 12:00 UTC",
+  "generated_by": "fixture",
+  "protection": {
+   "exposure_rule": "public-exposure-v1",
+   "rule": "protected-content-exclusion-v2",
+   "withheld_items": 0
+  },
+  "public_view": {
+   "notice": "Continut de cercetare generat de modele experimentale care nu bat baseline-urile simple. Nu este o recomandare de investitii.",
+   "roles": "names replaced by roles (P9)",
+   "unpublished": [
+    "current_recs",
+    "rec_index",
+    "portfolio",
+    "constraints",
+    "backtests",
+    "paper",
+    "execution",
+    "broker_detail",
+    "tradingloop",
+    "operations",
+    "portfolio_result",
+    "market_data",
+    "price_history",
+    "risk_data"
+   ],
+   "version": "public-view-v1"
+  },
+  "runs": {
+   "generated_by": "fixture",
+   "last_confirmed_at": null,
+   "last_confirmed_by_stage": []
+  },
+  "total_companies": 389,
+  "total_sectors": 12,
+  "watchlist_count": 0
+ },
+ "models": {
+  "available": false
+ },
+ "outcomes": {
+  "available": false
+ },
+ "research": {
+  "available": false
+ },
+ "researchlab": {
+  "available": false
+ },
+ "sector_summary": [
+  {
+   "company_count": 19,
+   "keyword_count": 4,
+   "name": "Automotive"
+  },
+  {
+   "company_count": 41,
+   "keyword_count": 4,
+   "name": "Cryptocurrency"
+  },
+  {
+   "company_count": 23,
+   "keyword_count": 7,
+   "name": "Energy"
+  }
+ ],
+ "signals": {
+  "available": false
+ },
+ "source_summary": null,
+ "universe": [
+  {
+   "a": [
+    "Banca Transilvania",
+    "BT"
+   ],
+   "c": "bvb",
+   "n": "Banca Transilvania",
+   "s": "Financial Services",
+   "t": "TLV"
+  },
+  {
+   "a": [
+    "Hidroelectrica"
+   ],
+   "c": "bvb",
+   "n": "Hidroelectrica",
+   "s": "Energy",
+   "t": "H2O"
+  },
+  {
+   "a": [
+    "OMV Petrom",
+    "Petrom"
+   ],
+   "c": "bvb",
+   "n": "OMV Petrom",
+   "s": "Energy",
+   "t": "SNP"
+  }
+ ],
+ "unmapped": []
+}

@@ -55,3 +55,15 @@ requests==2.34.2
 # has. tests/safety/test_m07b_requirements_cover_imports.py now fails if
 # any third-party import is missing from this file.
 PyYAML==6.0.3
+
+# Added 2026-12-04 (M08 A4, owner decision O-M07b-1: "Pin numpy
+# explicitly", which supersedes the M07b decision to keep it transitive).
+# numpy was installed only as a hard dependency of pandas, so its version
+# was whatever pip resolved on the day: the development .venv has 2.5.2,
+# a fresh install and the GitHub runner resolved 2.5.5 (the owner's saved
+# CI log of 2026-12-03 and the M08 CI-parity venv of 2026-12-04). Pinned
+# to that resolved version, so nothing that runs on CI today changes.
+# Nothing else is pinned by this change; the other transitive packages
+# are listed in docs/quanonic/missions/M08_post_launch_hardening_2026_12_04/
+# DEPENDENCY_AUDIT.md as owner questions.
+numpy==2.5.5

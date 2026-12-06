@@ -56,6 +56,19 @@ def indexes(conn):
     return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")} & INDEXES
 
 
+def guarded_apply_argv(db, folder):
+    """M08 (A5): `--apply` now also needs the explicit confirmation, the SHA-256 of
+    the file and a verified backup; the migration itself is the same."""
+    import hashlib
+    import shutil
+    backup = os.path.join(folder, "backup_%d.db" % len(os.listdir(folder)))
+    shutil.copyfile(db, backup)
+    with open(db, "rb") as fh:
+        sha = hashlib.sha256(fh.read()).hexdigest()
+    return ["--db", db, "--apply", "--confirm", "CREATE-UNIQUE-INDEXES", "--expected-sha256", sha,
+            "--backup", backup]
+
+
 class TestSignalWriterOnIndexedTable(RepositoryCase):
     def setUp(self):
         super().setUp()
@@ -104,7 +117,7 @@ class TestPredictionWritersOnIndexedTable(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         initialize_signal_schema(conn)                                             # both tables, as published
         conn.close()
-        self.assertEqual(migrate_main(["--db", self.db, "--apply"]), 0)
+        self.assertEqual(migrate_main(guarded_apply_argv(self.db, self.dir.name)), 0)
         conn = sqlite3.connect(self.db)
         try:
             self.assertEqual(indexes(conn), INDEXES)
@@ -138,7 +151,7 @@ class TestPredictionWritersOnIndexedTable(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall(), before)
         finally:
             conn.close()
-        self.assertEqual(migrate_main(["--db", self.db, "--apply"]), 0)
+        self.assertEqual(migrate_main(guarded_apply_argv(self.db, self.dir.name)), 0)
 
     def test_the_rollback_drops_the_indexes_and_the_writers_still_work(self):
         conn = sqlite3.connect(self.db)
@@ -164,8 +177,11 @@ class TestTheMigrationIsAnOwnerStep(unittest.TestCase):
 
     def test_without_apply_the_cli_only_reports(self):
         source = open(os.path.join(ROOT, "scripts", "migrate_unique_indexes.py"), encoding="utf-8").read()
-        self.assertIn("open_pipeline_db(args.db, apply=args.apply", source)
-        self.assertIn("uim.apply(conn) if args.apply else uim.plan(conn)", source)
+        # M08 (A5): the read-only modes (plan, --check) open the file read-only; only the guarded
+        # --apply / --rollback open it for writing (behaviour: tests/safety/test_m08_unique_index_tooling.py).
+        self.assertIn("open_pipeline_db(args.db, apply=False, allow_protected=False)", source)
+        self.assertIn("uim.check(conn, sample=args.sample) if args.check else uim.plan(conn)", source)
+        self.assertIn("real = _verified_inputs(args, token)", source)
 
 
 if __name__ == "__main__":

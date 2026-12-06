@@ -305,16 +305,19 @@ class TradingLoopRepository:
                 INSERT INTO signal_eligibility
                 (cycle_id, signal_id, method_version, instrument_id, code,
                  detail, checks_performed, trained_model_id, model_status,
-                 strategy_id, experimental, evaluated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                 strategy_id, experimental, evaluated_at, gate_version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(cycle_id, signal_id, method_version)
                 DO UPDATE SET code = excluded.code, detail = excluded.detail,
-                    checks_performed = excluded.checks_performed
+                    checks_performed = excluded.checks_performed,
+                    gate_version = excluded.gate_version
             """, (verdict.cycle_id, verdict.signal_id, verdict.method_version,
                   verdict.instrument_id, verdict.code.value, verdict.detail,
                   verdict.checks_performed, verdict.trained_model_id,
                   verdict.model_status, verdict.strategy_id,
-                  int(verdict.experimental), _iso(verdict.evaluated_at)))
+                  int(verdict.experimental), _iso(verdict.evaluated_at),
+                  # M08 (A3, O-M07-3): the gate semantics of this verdict.
+                  getattr(verdict, "gate_version", None)))
         self.conn.commit()
         return len(verdicts)
 

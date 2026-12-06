@@ -251,7 +251,7 @@ class TestUniqueIndexMigrationUnchanged(Fixture):
 class TestVersionComparisonReport(Fixture):
     def test_sections_exclude_protected_rows(self):
         conn = self.ro()
-        self.assertEqual(vcr.REPORT_VERSION, "version-comparison-v3")   # M06 (B): rule v2
+        self.assertEqual(vcr.REPORT_VERSION, "version-comparison-v4")   # M06 (B): rule v2; M08 (O-M07-4): v4
         identity = vcr.signal_identity(conn)
         self.assertEqual(sum(identity["by_identity_version"].values()), 2)
         contract = vcr.evaluation_contract(conn)

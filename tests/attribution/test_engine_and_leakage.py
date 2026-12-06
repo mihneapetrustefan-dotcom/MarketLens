@@ -546,6 +546,24 @@ def _is_read_only_report(body):
             and "apply=True" not in body)
 
 
+def attribution_table_offenders(scripts):
+    """Scripts in `scripts` that name the attribution tables without being allowed to (§52)."""
+    from tests._owner_view_criterion import is_owner_view_read_only
+    offenders = []
+    for name in sorted(os.listdir(scripts)):
+        if not name.endswith(".py") or name == "attribute_errors.py":
+            continue
+        with open(os.path.join(scripts, name), encoding="utf-8") as handle:
+            body = handle.read()
+        if "error_attributions" in body or "attribution_evidence" in body:
+            if name in READ_ONLY_REPORTS and _is_read_only_report(body):
+                continue          # M03: a read-only diagnostic feeds no stage
+            if is_owner_view_read_only(name, body):
+                continue          # M08 Part B (P7): the owner view, under its structural criterion
+            offenders.append(name)
+    return offenders
+
+
 class TestAttributionChangesNothing(unittest.TestCase):
     """
     §39, §59. Attribution may inspect outcomes. It must never modify a
@@ -606,18 +624,7 @@ class TestAttributionChangesNothing(unittest.TestCase):
         §52's shape, applied here: a feature or training stage that read
         error labels would be training on its own diagnosis.
         """
-        scripts = os.path.join(ROOT, "scripts")
-        offenders = []
-        for name in sorted(os.listdir(scripts)):
-            if not name.endswith(".py") or name == "attribute_errors.py":
-                continue
-            with open(os.path.join(scripts, name), encoding="utf-8") as handle:
-                body = handle.read()
-            if "error_attributions" in body or "attribution_evidence" in body:
-                if name in READ_ONLY_REPORTS and _is_read_only_report(body):
-                    continue          # M03: a read-only diagnostic feeds no stage
-                offenders.append(name)
-        self.assertEqual(offenders, [])
+        self.assertEqual(attribution_table_offenders(os.path.join(ROOT, "scripts")), [])
 
     def test_the_feature_and_model_layers_do_not_know_these_tables_exist(self):
         for module in ("src/features/engine.py", "src/modeling/engine.py",

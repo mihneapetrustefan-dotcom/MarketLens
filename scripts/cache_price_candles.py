@@ -96,7 +96,8 @@ BENCHMARK_TICKER = "SPY"
 
 
 def cache_benchmark(conn: sqlite3.Connection, connector: PolygonConnector,
-                    all_anchors: List[datetime], dry_run: bool) -> Tuple[int, int, int, int]:
+                    all_anchors: List[datetime], dry_run: bool,
+                    minute_anchors: Optional[List[datetime]] = None) -> Tuple[int, int, int, int]:
     """
     Cache SPY as the market benchmark, covering every event's window.
 
@@ -106,6 +107,13 @@ def cache_benchmark(conn: sqlite3.Connection, connector: PolygonConnector,
     events — there is only one benchmark series, shared by everything.
 
     Returns (daily_calls, daily_rows, minute_calls, minute_rows).
+
+    M08 P20 (TD-25): `minute_anchors` are the anchors that need minute bars
+    (default: all of them). A display-only instrument added by
+    --include-unstudied is anchored at "now"; no event study reads minute
+    bars around it, and on Polygon's free plan a minute request for the
+    current trading day is refused with HTTP 403 -- the SPY 403 logged on
+    every full run. The caller passes only the event anchors.
     """
     if not all_anchors:
         return (0, 0, 0, 0)
@@ -137,7 +145,7 @@ def cache_benchmark(conn: sqlite3.Connection, connector: PolygonConnector,
             conn.commit()
 
     by_day: Dict[str, List[datetime]] = defaultdict(list)
-    for a in all_anchors:
+    for a in (all_anchors if minute_anchors is None else minute_anchors):
         by_day[a.date().isoformat()].append(a)
 
     for _, day_anchors in by_day.items():
@@ -662,7 +670,9 @@ def main() -> int:
                                             "display_only": True}
             added += 1
         print(f"Instrumente FARA evenimente adaugate (--include-unstudied): {added:,}")
-        print(f"  dintre care sarite (neacoperite de Polygon)             : {skipped_uncovered:,}")
+        # M08 P20: these are NOT a subset of the line above. They are the other unstudied
+        # instruments, never added because Polygon does not cover them (e.g. BVB).
+        print(f"Instrumente FARA evenimente NEADAUGATE (neacoperite de Polygon): {skipped_uncovered:,}")
         print(f"Instrumente distincte de interogat, total: {len(by_instrument):,}")
 
     if args.limit_instruments:
@@ -738,8 +748,11 @@ def main() -> int:
 
     # --- Benchmark (SPY): one shared series covering every event ---
     all_anchors = [a for entry in by_instrument.values() for a in entry["anchors"]]
+    # M08 P20: minute bars only around EVENT anchors (display-only entries are anchored at "now").
+    event_anchors = [a for entry in by_instrument.values() if not entry.get("display_only")
+                     for a in entry["anchors"]]
     b_daily_calls, b_daily_rows, b_minute_calls, b_minute_rows = cache_benchmark(
-        conn, connector, all_anchors, args.dry_run)
+        conn, connector, all_anchors, args.dry_run, minute_anchors=event_anchors)
     daily_calls += b_daily_calls
     daily_rows += b_daily_rows
     minute_calls += b_minute_calls
@@ -774,4 +787,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from src.safety.stage_output import public_stage_output  # M08 P21: printed output only
+    with public_stage_output():
+        raise SystemExit(main())
