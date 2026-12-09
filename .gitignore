@@ -29,3 +29,20 @@ data/marketlens_corpus_v2_slice.db
 
 # Phase 25.9G: the local capture store, its logs and supervisor state
 data/capture/
+
+# M09 (A1, A8; owner decisions D2, D3, D10). Defence in depth: these live OUTSIDE the
+# repository (`$env:USERPROFILE\Documents\marketlens\`), and the code refuses to create
+# them inside a git working tree; the names are ignored as well, in case a copy lands here.
+#   the local research store (never published, never committed)
+_research_store/
+research.db
+research_sample.db
+#   the owner's secret files (Alpaca keys, SEC contact, encryption key, EODHD)
+_secrets/
+db_encryption.key
+alpaca.env
+sec_contact.env
+eodhd.env
+#   encrypted publication assets (db-publication-v2) and the optional Part B real-data copy
+*.db.enc
+_m09_realdata/

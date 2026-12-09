@@ -258,7 +258,8 @@ regression:
    database/ledger/JSONL, absolute-path scan) abort on a finding;
 2. a disposable `git init` + one commit in the copy (no remote) so the `git show HEAD:` sub-tests run as on CI;
 3. a FRESH virtual environment with the CI Python minor version (3.12), `python -m pip install -r requirements.txt`
-   and nothing else (never the development `.venv`);
+   and nothing else (never the development `.venv`); since M09 (P14) with `-c constraints.txt` added, as in every
+   workflow;
 4. from the copy root, the exact `tests.yml` commands with `MARKETLENS_TEST_HERMETIC=1`, `PYTHONPATH=src`, every
    secret/token/`IBKR_*`/`GITHUB_*`/`GH_*`/`QUANT_*` variable unset and the network black-holed:
    `python -m unittest discover -s tests -t . -v`, then `python src/check_registry_collisions.py`;

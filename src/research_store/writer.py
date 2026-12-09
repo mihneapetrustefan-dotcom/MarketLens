@@ -1,0 +1,389 @@
+"""
+src/research_store/writer.py
+----------------------------
+The ONLY writer of the research store's `rs_*` tables (M09, A1.3; declared in
+`src/data_access/table_owners.py`).
+
+* Append-only: every write is `INSERT OR IGNORE` (the schema's triggers abort any
+  UPDATE or DELETE). Re-ingesting the same fact is a no-op (same `fact_hash`); a
+  changed fact (a revised bar, an edited headline) is a new row with its own
+  `knowable_at`.
+* `knowable_at` is derived here, by documented rules, never taken on trust:
+  SEC -> the acceptance datetime; news -> `max(created_at, updated_at)` (the text we
+  store is the latest version, which was not knowable before `updated_at`); bars ->
+  the session close plus the documented vendor lag (`rs_vendor_lags`); corporate
+  actions -> the ex-date session open (`ex-date-open-v1`, conservative).
+* The store must be a research store: an existing non-empty file without the marker
+  is refused (byte scan, never opened as a database), and the location guard refuses
+  git working trees and protected paths.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import uuid
+from datetime import timedelta
+from typing import Iterable, Optional
+
+from src.research_store import location
+from src.research_store.schema import (MARKER_KEY, MARKER_VALUE, SCHEMA_VERSION, VENDOR_LAG_VERSION,
+                                       VENDOR_LAGS, ddl_statements)
+from src.research_store.timeutil import (ResearchCalendar, end_of_day_utc, is_store_time, now_utc,
+                                         parse_date, regular_open_utc, utc_iso)
+
+CORPORATE_ACTION_KNOWABLE_BASIS = "ex-date-open-v1"
+AMENDMENT_LINK_RULE = "same-cik-same-period-v1"
+
+
+class ResearchStoreError(RuntimeError):
+    """A research-store write was refused (the message names the rule, never a value)."""
+
+
+def canonical_hash(table: str, fields: dict) -> str:
+    body = json.dumps({"table": table, "fields": fields}, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True, default=str)
+    return hashlib.sha256(body.encode("ascii")).hexdigest()
+
+
+def _json(value) -> str:
+    return json.dumps(value if value is not None else {}, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True)
+
+
+def _require_time(name: str, value: str) -> str:
+    if not is_store_time(value):
+        raise ResearchStoreError(f"{name} must be research-store UTC text (YYYY-MM-DDTHH:MM:SSZ)")
+    return value
+
+
+def _optional_date(name: str, value) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    parse_date(value)  # raises TimeFormatError on a bad value (value not echoed)
+    return value
+
+
+class ResearchStoreWriter:
+    """Append-only, idempotent writes to one research store."""
+
+    def __init__(self, path, *, calendar: Optional[ResearchCalendar] = None):
+        self.path = location.guard_store_path(path, purpose="write")
+        if self.path.exists() and self.path.stat().st_size > 0 \
+                and not location.carries_research_store_marker(self.path):
+            raise ResearchStoreError("refused: an existing file that is not a research store")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.calendar = calendar or ResearchCalendar()
+        self.conn = sqlite3.connect(str(self.path))
+        self.conn.execute("PRAGMA journal_mode=DELETE")
+        self._lags = {}
+        self.ensure_schema()
+
+    # ------------------------------------------------------------------ lifecycle
+    def ensure_schema(self) -> None:
+        with self.conn:
+            for statement in ddl_statements():
+                self.conn.execute(statement)
+            stamp = now_utc()
+            for key, value in ((MARKER_KEY, MARKER_VALUE), ("schema_version", SCHEMA_VERSION),
+                               ("created_at", stamp)):
+                self.conn.execute("INSERT OR IGNORE INTO rs_store_meta (key, value, written_at) "
+                                  "VALUES (?, ?, ?)", (key, value, stamp))
+            for source, dataset, lag, basis in VENDOR_LAGS:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO rs_vendor_lags (version, source, dataset, lag_seconds, basis, "
+                    "recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (VENDOR_LAG_VERSION, source, dataset, lag, basis, stamp))
+        for source, dataset, lag in self.conn.execute(
+                "SELECT source, dataset, lag_seconds FROM rs_vendor_lags WHERE version = ?",
+                (VENDOR_LAG_VERSION,)):
+            self._lags[(source, dataset)] = lag
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.commit()
+        self.conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _insert(self, sql: str, params: tuple) -> bool:
+        before = self.conn.total_changes
+        self.conn.execute(sql, params)
+        return self.conn.total_changes > before
+
+    # ------------------------------------------------------------------ securities
+    def add_security(self, *, source: str, security_key: str, security_type: str, type_basis: str,
+                     fetched_at: str, knowable_at: str, cik=None, symbol=None, name=None, exchange=None,
+                     status=None, listed_on=None, delisted_on=None, attributes=None, run_id=None) -> bool:
+        _require_time("fetched_at", fetched_at)
+        _require_time("knowable_at", knowable_at)
+        listed_on = _optional_date("listed_on", listed_on)
+        delisted_on = _optional_date("delisted_on", delisted_on)
+        attrs = _json(attributes)
+        fields = dict(source=source, security_key=security_key, cik=cik, symbol=symbol, name=name,
+                      security_type=security_type, type_basis=type_basis, exchange=exchange, status=status,
+                      listed_on=listed_on, delisted_on=delisted_on, attributes=attrs)
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_securities (security_key, cik, symbol, name, security_type, type_basis, "
+            "exchange, status, listed_on, delisted_on, attributes, fact_hash, source, fetched_at, knowable_at, "
+            "run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (security_key, cik, symbol, name, security_type, type_basis, exchange, status, listed_on,
+             delisted_on, attrs, canonical_hash("rs_securities", fields), source, fetched_at, knowable_at,
+             run_id))
+
+    def add_symbol_interval(self, *, source: str, symbol: str, security_key: str, basis: str,
+                            fetched_at: str, knowable_at: str, cik=None, vendor_id=None, valid_from=None,
+                            valid_to=None, run_id=None) -> bool:
+        _require_time("fetched_at", fetched_at)
+        _require_time("knowable_at", knowable_at)
+        valid_from = _optional_date("valid_from", valid_from)
+        valid_to = _optional_date("valid_to", valid_to)
+        fields = dict(source=source, symbol=symbol, security_key=security_key, cik=cik, vendor_id=vendor_id,
+                      valid_from=valid_from, valid_to=valid_to, basis=basis)
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_symbol_history (symbol, security_key, cik, vendor_id, valid_from, "
+            "valid_to, basis, fact_hash, source, fetched_at, knowable_at, run_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (symbol, security_key, cik, vendor_id, valid_from, valid_to, basis,
+             canonical_hash("rs_symbol_history", fields), source, fetched_at, knowable_at, run_id))
+
+    # ------------------------------------------------------------------ bars
+    def bar_knowable_at(self, source: str, session_date: str) -> str:
+        lag = self._lags.get((source, "bars-daily"))
+        if lag is None:
+            raise ResearchStoreError("no documented vendor lag for this bar source")
+        day = parse_date(session_date)
+        if self.calendar.is_session(day):
+            base = self.calendar.close_utc(day)
+        else:  # stored, and counted by the quality report as a bar on a non-session day
+            base = end_of_day_utc(day)
+        return utc_iso(base + timedelta(seconds=lag))
+
+    def add_bars(self, *, source: str, feed: str, bars: Iterable[dict], fetched_at: str, vintage: str,
+                 run_id=None) -> dict:
+        """Raw daily bars (adjustment=raw only). Returns counts: inserted, duplicate, revisions."""
+        _require_time("fetched_at", fetched_at)
+        parse_date(vintage)
+        counts = {"inserted": 0, "duplicate": 0, "revisions": 0}
+        for bar in bars:
+            session_date = bar["session_date"]
+            fields = dict(source=source, feed=feed, symbol=bar["symbol"], session_date=session_date,
+                          open=bar["open"], high=bar["high"], low=bar["low"], close=bar["close"],
+                          volume=bar["volume"], trade_count=bar.get("trade_count"), vwap=bar.get("vwap"))
+            fact_hash = canonical_hash("rs_bars_daily", fields)
+            knowable_at = self.bar_knowable_at(source, session_date)
+            # A first observation is knowable by the documented rule (session close + lag). A
+            # REVISION (other values for a session already stored) was only observed at fetch
+            # time, so it is never knowable before `fetched_at`.
+            is_new = not self.conn.execute("SELECT 1 FROM rs_bars_daily WHERE fact_hash = ?", (fact_hash,)).fetchone()
+            if is_new and self.conn.execute(
+                        "SELECT 1 FROM rs_bars_daily WHERE source = ? AND feed = ? AND symbol = ? AND session_date = ? "
+                        "LIMIT 1", (source, feed, bar["symbol"], session_date)).fetchone():
+                knowable_at = max(knowable_at, fetched_at)
+                counts["revisions"] += 1
+            inserted = self._insert(
+                "INSERT OR IGNORE INTO rs_bars_daily (symbol, security_key, session_date, open, high, low, "
+                "close, volume, trade_count, vwap, feed, adjustment, vintage, fact_hash, source, fetched_at, "
+                "knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'raw', ?, ?, ?, ?, ?, ?)",
+                (bar["symbol"], bar.get("security_key"), session_date, bar["open"], bar["high"], bar["low"],
+                 bar["close"], bar["volume"], bar.get("trade_count"), bar.get("vwap"), feed, vintage,
+                 fact_hash, source, fetched_at, knowable_at, run_id))
+            counts["inserted" if inserted else "duplicate"] += 1
+        return counts
+
+    # ------------------------------------------------------------------ corporate actions
+    def add_corporate_action(self, *, source: str, action_type: str, symbol: str, ex_date: str,
+                             fetched_at: str, record_date=None, payable_date=None, process_date=None,
+                             old_rate=None, new_rate=None, cash_amount=None, vendor_action_id=None,
+                             security_key=None, run_id=None) -> bool:
+        _require_time("fetched_at", fetched_at)
+        parse_date(ex_date)
+        record_date = _optional_date("record_date", record_date)
+        payable_date = _optional_date("payable_date", payable_date)
+        process_date = _optional_date("process_date", process_date)
+        knowable_at = utc_iso(regular_open_utc(parse_date(ex_date)))
+        fields = dict(source=source, action_type=action_type, symbol=symbol, ex_date=ex_date,
+                      record_date=record_date, payable_date=payable_date, process_date=process_date,
+                      old_rate=old_rate, new_rate=new_rate, cash_amount=cash_amount,
+                      vendor_action_id=vendor_action_id)
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_corporate_actions (action_type, symbol, security_key, ex_date, record_date, "
+            "payable_date, process_date, old_rate, new_rate, cash_amount, vendor_action_id, knowable_basis, "
+            "fact_hash, source, fetched_at, knowable_at, run_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (action_type, symbol, security_key, ex_date, record_date, payable_date, process_date, old_rate,
+             new_rate, cash_amount, vendor_action_id, CORPORATE_ACTION_KNOWABLE_BASIS,
+             canonical_hash("rs_corporate_actions", fields), source, fetched_at, knowable_at, run_id))
+
+    # ------------------------------------------------------------------ SEC
+    def _amendment_link(self, cik: str, period_of_report, acceptance: str):
+        if not period_of_report:
+            return None, "unresolved:no-period-of-report"
+        rows = self.conn.execute(
+            "SELECT DISTINCT accession FROM rs_filings_8k WHERE cik = ? AND form = '8-K' "
+            "AND period_of_report = ? AND acceptance_datetime <= ?",
+            (cik, period_of_report, acceptance)).fetchall()
+        if len(rows) == 1:
+            return rows[0][0], f"linked:{AMENDMENT_LINK_RULE}"
+        if not rows:
+            return None, "unresolved:no-original-in-store"
+        return None, "unresolved:ambiguous"
+
+    def has_filing(self, accession: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM rs_filings_8k WHERE accession = ? LIMIT 1",
+                                 (accession,)).fetchone() is not None
+
+    def add_filing_8k(self, *, accession: str, cik: str, form: str, filed_date: str, acceptance_datetime: str,
+                      fetched_at: str, company_name=None, period_of_report=None, run_id=None,
+                      source: str = "sec-edgar") -> bool:
+        _require_time("acceptance_datetime", acceptance_datetime)
+        _require_time("fetched_at", fetched_at)
+        parse_date(filed_date)
+        period_of_report = _optional_date("period_of_report", period_of_report)
+        if form not in ("8-K", "8-K/A"):
+            raise ResearchStoreError("only 8-K and 8-K/A filings are stored")
+        if form == "8-K/A":
+            amends, link = self._amendment_link(cik, period_of_report, acceptance_datetime)
+        else:
+            amends, link = None, "not-an-amendment"
+        fields = dict(source=source, accession=accession, cik=cik, company_name=company_name, form=form,
+                      filed_date=filed_date, acceptance_datetime=acceptance_datetime,
+                      period_of_report=period_of_report)
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_filings_8k (accession, cik, company_name, form, filed_date, "
+            "acceptance_datetime, period_of_report, amends_accession, amendment_link, fact_hash, source, "
+            "fetched_at, knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (accession, cik, company_name, form, filed_date, acceptance_datetime, period_of_report, amends,
+             link, canonical_hash("rs_filings_8k", fields), source, fetched_at, acceptance_datetime, run_id))
+
+    def add_filing_items(self, *, accession: str, items: Iterable[tuple], map_version: str,
+                         acceptance_datetime: str, fetched_at: str, run_id=None,
+                         source: str = "sec-edgar") -> int:
+        _require_time("acceptance_datetime", acceptance_datetime)
+        _require_time("fetched_at", fetched_at)
+        inserted = 0
+        for item_code, event_type in items:
+            fields = dict(source=source, accession=accession, item_code=item_code, event_type=event_type,
+                          map_version=map_version)
+            inserted += self._insert(
+                "INSERT OR IGNORE INTO rs_filing_items (accession, item_code, event_type, map_version, "
+                "fact_hash, source, fetched_at, knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (accession, item_code, event_type, map_version, canonical_hash("rs_filing_items", fields),
+                 source, fetched_at, acceptance_datetime, run_id))
+        return inserted
+
+    def add_earnings_event(self, *, accession: str, cik: str, acceptance_datetime: str, local_date: str,
+                           timing: str, reaction_session: str, rule_version: str, fetched_at: str,
+                           run_id=None, source: str = "sec-edgar") -> bool:
+        _require_time("acceptance_datetime", acceptance_datetime)
+        _require_time("fetched_at", fetched_at)
+        fields = dict(source=source, accession=accession, cik=cik, acceptance_datetime=acceptance_datetime,
+                      local_date=local_date, timing=timing, reaction_session=reaction_session,
+                      rule_version=rule_version)
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_earnings_events (accession, cik, acceptance_datetime, local_date, timing, "
+            "reaction_session, rule_version, fact_hash, source, fetched_at, knowable_at, run_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (accession, cik, acceptance_datetime, local_date, timing, reaction_session, rule_version,
+             canonical_hash("rs_earnings_events", fields), source, fetched_at, acceptance_datetime, run_id))
+
+    # ------------------------------------------------------------------ news
+    def add_headline(self, *, benzinga_id: str, headline: str, symbols, created_at: str, updated_at: str,
+                     fetched_at: str, summary=None, author=None, url=None, news_source=None, run_id=None,
+                     source: str = "alpaca-benzinga") -> bool:
+        """A headline per D7 (no article body: there is no column for one)."""
+        for name, value in (("created_at", created_at), ("updated_at", updated_at), ("fetched_at", fetched_at)):
+            _require_time(name, value)
+        knowable_at = max(created_at, updated_at)
+        symbol_text = json.dumps(sorted({str(s) for s in (symbols or [])}), separators=(",", ":"))
+        fields = dict(source=source, benzinga_id=str(benzinga_id), headline=headline, summary=summary,
+                      author=author, url=url, symbols=symbol_text, created_at=created_at,
+                      updated_at=updated_at, news_source=news_source)
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_news_headlines (benzinga_id, headline, summary, author, url, symbols, "
+            "created_at, updated_at, news_source, fact_hash, source, fetched_at, knowable_at, run_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(benzinga_id), headline, summary, author, url, symbol_text, created_at, updated_at, news_source,
+             canonical_hash("rs_news_headlines", fields), source, fetched_at, knowable_at, run_id))
+
+    # ------------------------------------------------------------------ universe
+    def add_universe_membership(self, *, as_of_date: str, security_key: str, rule_version: str, member: bool,
+                                reason: str, inputs: dict, knowable_at: str, fetched_at: str, cik=None,
+                                symbol=None, run_id=None, source: str = "derived") -> bool:
+        parse_date(as_of_date)
+        _require_time("knowable_at", knowable_at)
+        _require_time("fetched_at", fetched_at)
+        inputs_text = _json(inputs)
+        fields = dict(source=source, as_of_date=as_of_date, security_key=security_key, cik=cik, symbol=symbol,
+                      rule_version=rule_version, member=int(bool(member)), reason=reason, inputs=inputs_text)
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_universe_membership (as_of_date, security_key, cik, symbol, rule_version, "
+            "member, reason, inputs, fact_hash, source, fetched_at, knowable_at, run_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (as_of_date, security_key, cik, symbol, rule_version, int(bool(member)), reason, inputs_text,
+             canonical_hash("rs_universe_membership", fields), source, fetched_at, knowable_at, run_id))
+
+    # ------------------------------------------------------------------ bookkeeping
+    def start_run(self, source: str, parameters: Optional[dict] = None) -> str:
+        run_id = uuid.uuid4().hex
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO rs_ingestion_runs (run_id, event, at, source, parameters) VALUES (?, 'started', ?, ?, ?)",
+                (run_id, now_utc(), source, _json(parameters)))
+        return run_id
+
+    def end_run(self, run_id: str, source: str, event: str, counts: Optional[dict] = None,
+                detail: Optional[str] = None) -> None:
+        if event not in ("finished", "stopped", "failed"):
+            raise ResearchStoreError("a run ends as finished, stopped or failed")
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO rs_ingestion_runs (run_id, event, at, source, counts, detail) "
+                "VALUES (?, ?, ?, ?, ?, ?)", (run_id, event, now_utc(), source, _json(counts), detail))
+
+    def checkpoint(self, *, source: str, scope_key: str, state: str, run_id: str, cursor=None,
+                   counts: Optional[dict] = None) -> None:
+        """Record a checkpoint AND commit every fact written before it (one transaction)."""
+        self.conn.execute(
+            "INSERT INTO rs_ingestion_checkpoints (source, scope_key, state, cursor, counts, at, run_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)", (source, scope_key, state, cursor, _json(counts), now_utc(), run_id))
+        self.conn.commit()
+
+    def latest_checkpoint(self, source: str, scope_key: str):
+        row = self.conn.execute(
+            "SELECT state, cursor, counts, at FROM rs_ingestion_checkpoints WHERE source = ? AND scope_key = ? "
+            "ORDER BY id DESC LIMIT 1", (source, scope_key)).fetchone()
+        if not row:
+            return None
+        return {"state": row[0], "cursor": row[1], "counts": json.loads(row[2]), "at": row[3]}
+
+    def unfinished_scopes(self, source_prefix: str) -> list:
+        """Scopes of sources starting with `source_prefix` whose LATEST checkpoint is not `done`."""
+        rows = self.conn.execute(
+            "SELECT c.source, c.scope_key, c.state FROM rs_ingestion_checkpoints c JOIN ("
+            "SELECT source, scope_key, MAX(id) AS id FROM rs_ingestion_checkpoints GROUP BY source, scope_key"
+            ") last ON last.id = c.id WHERE c.source LIKE ? AND c.state != 'done' ORDER BY c.source, c.scope_key",
+            (source_prefix.replace("%", "") + "%",)).fetchall()
+        return [{"source": r[0], "scope_key": r[1], "state": r[2]} for r in rows]
+
+    def add_quality_result(self, *, report_version: str, report_id: str, check_name: str, scope: str,
+                           value, detail: Optional[dict] = None) -> bool:
+        return self._insert(
+            "INSERT OR IGNORE INTO rs_data_quality (report_version, report_id, check_name, scope, value, detail, at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (report_version, report_id, check_name, scope, value, _json(detail), now_utc()))
+
+
+def open_writer(path) -> ResearchStoreWriter:
+    return ResearchStoreWriter(path)
+
+
+__all__ = ["ResearchStoreWriter", "ResearchStoreError", "open_writer", "canonical_hash",
+           "CORPORATE_ACTION_KNOWABLE_BASIS", "AMENDMENT_LINK_RULE"]

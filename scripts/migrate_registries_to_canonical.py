@@ -116,26 +116,28 @@ def run_migration(db_path: Optional[str] = None, *, conn: Optional[sqlite3.Conne
 
 
 if __name__ == "__main__":
-    import argparse
-    from src.safety.protected_paths import allow_from_args, resolve_db_path
-    parser = argparse.ArgumentParser(description="Migrate the registries into the canonical tables.")
-    # M02 (QB-194): the database is required (no default).
-    parser.add_argument("db_path", help="database to migrate (required, no default)")
-    parser.add_argument("--allow-protected-db", action="store_true",
-                        help="explicitly accept a protected database path (owner or CI only)")
-    args = parser.parse_args()
-    db_path = resolve_db_path(args.db_path, apply=True, allow_protected=allow_from_args(args),
-                              create=True)
-    print(f"Migrating existing registries into canonical tables at: {db_path}")
-    # M04 (QB-189): through the shared helper. Foreign keys stay OFF as before:
-    # the repositories upsert parents with INSERT OR REPLACE (QB-187 is the owner's).
-    from src.data_access.connection import open_pipeline_db
-    migration_conn = open_pipeline_db(db_path, apply=True, allow_protected=allow_from_args(args), create=True,
-                                      foreign_keys=False)
-    try:
-        summary = run_migration(conn=migration_conn)
-    finally:
-        migration_conn.close()
-    for key, count in summary.items():
-        print(f"  {key}: {count}")
-    print("Migration complete. Existing tables (articles, recommendations, portfolio_snapshots) were not touched.")
+    from src.safety.stage_output import public_stage_output  # M09 A9.5 (F11): printed output only
+    with public_stage_output():
+        import argparse
+        from src.safety.protected_paths import allow_from_args, resolve_db_path
+        parser = argparse.ArgumentParser(description="Migrate the registries into the canonical tables.")
+        # M02 (QB-194): the database is required (no default).
+        parser.add_argument("db_path", help="database to migrate (required, no default)")
+        parser.add_argument("--allow-protected-db", action="store_true",
+                            help="explicitly accept a protected database path (owner or CI only)")
+        args = parser.parse_args()
+        db_path = resolve_db_path(args.db_path, apply=True, allow_protected=allow_from_args(args),
+                                  create=True)
+        print(f"Migrating existing registries into canonical tables at: {db_path}")
+        # M04 (QB-189): through the shared helper. Foreign keys stay OFF as before:
+        # the repositories upsert parents with INSERT OR REPLACE (QB-187 is the owner's).
+        from src.data_access.connection import open_pipeline_db
+        migration_conn = open_pipeline_db(db_path, apply=True, allow_protected=allow_from_args(args), create=True,
+                                          foreign_keys=False)
+        try:
+            summary = run_migration(conn=migration_conn)
+        finally:
+            migration_conn.close()
+        for key, count in summary.items():
+            print(f"  {key}: {count}")
+        print("Migration complete. Existing tables (articles, recommendations, portfolio_snapshots) were not touched.")

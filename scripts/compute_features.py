@@ -683,6 +683,9 @@ def main() -> int:
     conn.close()
     print(f"\nSCRIS: {written:,} valori de caracteristici (sursa: {FEATURE_SOURCE})")
     print(f"Revizii de caracteristici inregistrate (M03, research_feature_revisions): {revised:,}")
+    # M09 (P15, run-metrics-v1): counts only, for the run health summary. No-op off a runner.
+    from src.pipeline.run_metrics import write_stage_counts
+    write_stage_counts("s07", {"feature_revisions": revised})
     return 0
 
 

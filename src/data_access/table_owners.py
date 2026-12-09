@@ -273,6 +273,22 @@ OWNERS = {
     'risk_decision_consumption': 'src/execution/approval_binding.py',
     'risk_decisions': 'src/data_access/portfolio_repository.py',
     'risk_violations': 'src/data_access/portfolio_repository.py',
+    # M09 (A1): the LOCAL research store (research-store-v1, a separate database outside the
+    # repository, never published). Its one append-only writer is src/research_store/writer.py.
+    'rs_bars_daily': 'src/research_store/writer.py',
+    'rs_corporate_actions': 'src/research_store/writer.py',
+    'rs_data_quality': 'src/research_store/writer.py',
+    'rs_earnings_events': 'src/research_store/writer.py',
+    'rs_filing_items': 'src/research_store/writer.py',
+    'rs_filings_8k': 'src/research_store/writer.py',
+    'rs_ingestion_checkpoints': 'src/research_store/writer.py',
+    'rs_ingestion_runs': 'src/research_store/writer.py',
+    'rs_news_headlines': 'src/research_store/writer.py',
+    'rs_securities': 'src/research_store/writer.py',
+    'rs_store_meta': 'src/research_store/writer.py',
+    'rs_symbol_history': 'src/research_store/writer.py',
+    'rs_universe_membership': 'src/research_store/writer.py',
+    'rs_vendor_lags': 'src/research_store/writer.py',
     'sectors': 'src/data_access/repositories.py',
     'session_day_state': 'src/data_access/governance_repository.py',
     'session_events': 'src/data_access/governance_repository.py',
@@ -280,7 +296,9 @@ OWNERS = {
     'signal_contributions': 'src/data_access/signal_repository.py',
     'signal_eligibility': 'src/trading/repository.py',
     'signal_evaluations': 'scripts/evaluate_signals.py',
+    'signal_evaluations_v2': 'scripts/evaluate_signals.py',  # M09 signal-eval-v2 (O-M08-14)
     'signal_outcomes': 'scripts/evaluate_signals.py',
+    'signal_outcomes_v2': 'scripts/evaluate_signals.py',  # M09 signal-eval-v2 (O-M08-14)
     'signal_provenance': 'src/signals/provenance.py',  # M04 (P2), append-only
     'signal_status_transitions': 'src/data_access/signal_repository.py',  # M04 (QB-112), append-only
     'signal_strategies': 'src/data_access/signal_repository.py',

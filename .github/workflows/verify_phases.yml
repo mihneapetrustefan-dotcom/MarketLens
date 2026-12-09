@@ -35,6 +35,7 @@ jobs:
       - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         # TD-35 scope B: the current database is the asset named by the latest
         # publication entry on branch `db-publication-ledger`. The whole hash
         # chain is validated and the downloaded file must match its SHA-256.
@@ -43,7 +44,7 @@ jobs:
         run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       # M02 (QB-013; D-NEW-VERIFY-PHASES): no unittest or pytest step runs in
       # this job. The production database was downloaded above, and a suite

@@ -7,6 +7,13 @@ Phase 3). It writes two files into `--out` and nothing anywhere else:
     data_health_<UTC timestamp>.json   every number, machine-readable
     data_health_<UTC timestamp>.md     the same, for a person
 
+M09 A9.5 (O-M08-6 (c), F11): `--out` is uploaded as a run artifact of a public
+repository, so both files hold the COUNTS-ONLY view `data-health-public-v1`
+by default (`public_report`, checked by `src/safety/public_report.py`): no
+sample, no example row, no identifier, no free error text, no database path.
+The full report is written only with `--owner-detail`, on a developer
+machine (refused on a GitHub runner).
+
 WHAT IT COVERS
 --------------
 * orphans for every parent/child relation listed in QB-188;
@@ -60,6 +67,7 @@ from src.data_access import unique_index_migrations as uim  # noqa: E402
 from src.safety.protected_content import (  # noqa: E402
     PROTECTED_CONTENT_VERSION, exclusion_predicate,
 )
+from src.safety import public_report as pr  # noqa: E402  (M09 A9.5)
 
 #: M05 (P4): v2 = v1 with the protected D20 study excluded IN THE SQL of every
 #: section that can hold its rows (labels, windows, horizons, the predictor
@@ -428,6 +436,182 @@ def build_report(conn: sqlite3.Connection, database_label: str, now: Optional[da
     return report
 
 
+# ----------------------------------------------------------------- public view
+
+#: M09 A9.5 (O-M08-6 (c), F11): the files written to `--out` are uploaded as a run artifact of a
+#: public repository, so by default they hold this COUNTS-ONLY view of the report: no sample,
+#: no example row, no identifier, no free error text, no database path (`public-report-v1`).
+PUBLIC_VERSION = "data-health-public-v1"
+
+
+def _public_absent(body: Dict[str, Any]) -> Dict[str, Any]:
+    if body.get("status") == "absent":
+        missing = body.get("missing")
+        return {"status": "absent", "missing": missing if isinstance(missing, str) else "unknown"}
+    return {"status": "error"}                 # the database error text is never published
+
+
+def _public_orphans(body):
+    out = {}
+    for name, item in body.items():
+        if not isinstance(item, dict):
+            continue
+        if item.get("status") != "ok":
+            out[name] = _public_absent(item)
+            continue
+        out[name] = {k: item.get(k) for k in ("status", "child", "parent", "rows", "null",
+                                              "dangling_rows", "dangling_ids")}
+    return out
+
+
+def _public_price_coverage(body):
+    gaps = body.get("gaps") or []
+    worst = [g.get("worst_calendar_days") for g in gaps if isinstance(g.get("worst_calendar_days"), (int, float))]
+    studied = {}
+    for table, item in (body.get("studied_without_daily_bars") or {}).items():
+        studied[table] = ({"status": "ok", "instruments": item.get("instruments")} if item.get("status") == "ok"
+                          else {"status": "absent"})
+    return {"status": "ok", "gap_threshold_calendar_days": body.get("gap_threshold_calendar_days"),
+            "daily_instruments": body.get("daily_instruments"),
+            "instruments_with_gaps": body.get("instruments_with_gaps"),
+            "gap_count": pr.total(g.get("gaps") for g in gaps),
+            "worst_gap_calendar_days": max(worst) if worst else None,
+            "studied_without_daily_bars": studied}
+
+
+def _public_open_vintages(body):
+    items = body.get("vintages") or []
+    return {"status": "ok", "open": body.get("open"), "benchmark_open": bool(body.get("benchmark_open")),
+            "inconsistent_checks": pr.total(x.get("inconsistent_checks") for x in items),
+            "bars_kept_aside": pr.total(x.get("bars_kept_aside") for x in items)}
+
+
+def _public_failed_fetches(body):
+    out = {}
+    prices = body.get("prices") or {}
+    if prices.get("status") == "ok":
+        by_outcome: Dict[str, int] = {}
+        for row in prices.get("rows") or []:
+            pr.add_count(by_outcome, row.get("outcome"), row.get("attempts"))
+        out["prices"] = {"status": "ok", "groups": prices.get("groups"), "attempts": prices.get("attempts"),
+                         "attempts_by_outcome": by_outcome}
+    else:
+        out["prices"] = _public_absent(prices)
+    news = body.get("news") or {}
+    if news.get("status") == "ok":
+        out["news"] = {"status": "ok", "runs": news.get("runs"), "failing_sources": news.get("failing_sources"),
+                       "failed_runs": pr.total(row.get("failed_runs") for row in news.get("rows") or [])}
+    else:
+        out["news"] = _public_absent(news)
+    return out
+
+
+def _public_review_cases(body):
+    by_reason: Dict[str, Dict[str, int]] = {}
+    for row in body.get("by_reason") or []:
+        bucket = by_reason.setdefault(pr.code(row.get("reason")), {"open": 0, "resolved": 0})
+        bucket["open"] += pr.total([row.get("open")])
+        bucket["resolved"] += pr.total([row.get("resolved")])
+    return {"status": "ok", "cases": body.get("cases"), "open": body.get("open"), "by_reason": by_reason,
+            "contradiction_resolutions": body.get("contradiction_resolutions")}
+
+
+def _public_pending_outcomes(body):
+    by_status: Dict[str, int] = {}
+    for status, n in (body.get("by_status") or {}).items():
+        pr.add_count(by_status, status, n)
+    by_method: Dict[str, int] = {}
+    for row in body.get("pending_by_method") or []:
+        name = f"{pr.code(row.get('method_version'))} {pr.code(row.get('subject_kind'))}"
+        pr.add_count(by_method, name, row.get("pending"))
+    return {"status": "ok", "pending": body.get("pending"), "by_status": by_status,
+            "pending_by_method_and_subject": by_method}
+
+
+def _public_unknown_attributions(body):
+    out = {"status": "ok", "unknown": body.get("unknown")}
+    if body.get("outcomes") == "absent":
+        out["outcomes"] = "absent"
+        return out
+    by_outcome: Dict[str, int] = {}
+    for status, n in (body.get("unknown_subjects_by_outcome_status") or {}).items():
+        pr.add_count(by_outcome, status, n)
+    out.update(unknown_subjects_by_outcome_status=by_outcome,
+               unknown_on_non_settled=body.get("unknown_on_non_settled"),
+               settled_statuses=list(SETTLED_OUTCOME_STATUSES))
+    return out
+
+
+def _public_mock_execution(body):
+    out = {"status": "ok", "mock_brokers": len(body.get("mock_brokers") or [])}
+    for table in ("execution_orders", "execution_fills", "broker_accounts"):
+        value = body.get(table)
+        out[table] = value if value == "absent" or (isinstance(value, int) and not isinstance(value, bool)) else None
+    return out
+
+
+def _public_unique_indexes(body):
+    keep = ("name", "table", "key", "state", "duplicate_groups", "duplicate_rows")
+    return {"status": "ok", "indexes": [{k: item[k] for k in keep if k in item} for item in body.get("indexes") or []]}
+
+
+def _public_articles(body):
+    out: Dict[str, Any] = {"status": "ok"}
+    for part in ("legacy_articles", "canonical_articles"):
+        item = body.get(part)
+        out[part] = ("absent" if not isinstance(item, dict)
+                     else {"total": item.get("total"), "sources": item.get("sources")})
+    refusals = body.get("refusals")
+    if isinstance(refusals, dict):
+        by_reason: Dict[str, int] = {}
+        for row in refusals.get("rows") or []:
+            pr.add_count(by_reason, row.get("reason"), row.get("refused"))
+        out["refusals"] = {"total": refusals.get("total"), "by_reason": by_reason}
+    else:
+        out["refusals"] = "absent"
+    return out
+
+
+def _passthrough(*keys):
+    return lambda body: {k: body.get(k) for k in ("status",) + keys}
+
+
+#: Section key -> its counts-only projection. A section without one is withheld (fail closed).
+PUBLIC_SECTIONS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
+    "orphans": _public_orphans,
+    "price_coverage": _public_price_coverage,
+    "open_vintages": _public_open_vintages,
+    "failed_fetches": _public_failed_fetches,
+    "ingestion_time": _passthrough("events", "null_ingestion_time"),
+    "duplicate_contradictions": _passthrough("rows", "duplicate_groups", "rows_in_duplicate_groups",
+                                             "dedup_view_present"),
+    "review_cases": _public_review_cases,
+    "pending_outcomes": _public_pending_outcomes,
+    "unknown_attributions": _public_unknown_attributions,
+    "mock_execution": _public_mock_execution,
+    "unique_index_readiness": _public_unique_indexes,
+    "articles": _public_articles,
+}
+
+
+def public_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    """The counts-only view of `build_report`'s result (what `--out` receives by default)."""
+    view: Dict[str, Any] = {"report_version": report["report_version"], "public_version": PUBLIC_VERSION,
+                            "public_rule": pr.PUBLIC_REPORT_VERSION, "generated_at": report["generated_at"],
+                            "tables_present": report["tables_present"],
+                            "protected_exclusion": report["protected_exclusion"],
+                            "sections": {}, "errors": [k for k in report["errors"] if k in PUBLIC_SECTIONS]}
+    for key, body in report["sections"].items():
+        project = PUBLIC_SECTIONS.get(key)
+        if project is None:
+            view["sections"][key] = {"status": "withheld"}
+        elif body.get("status") in ("absent", "error"):
+            view["sections"][key] = _public_absent(body)
+        else:
+            view["sections"][key] = project(body)
+    return view
+
+
 # ----------------------------------------------------------------- markdown
 
 def _md_value(value: Any) -> str:
@@ -435,10 +619,14 @@ def _md_value(value: Any) -> str:
 
 
 def to_markdown(report: Dict[str, Any]) -> str:
-    lines = [f"# Data-health report ({report['report_version']})", "",
-             f"- generated: {report['generated_at']}", f"- database: `{report['database']}`",
-             f"- tables and views present: {report['tables_present']}",
-             "- report only: no threshold fails the run; absent tables are reported, never created.", ""]
+    lines = [f"# Data-health report ({report['report_version']})", "", f"- generated: {report['generated_at']}"]
+    if report.get("public_version"):
+        lines.append(f"- public view: {report['public_version']} (counts only; the full report is written "
+                     "only on a developer machine with --owner-detail)")
+    if report.get("database"):
+        lines.append(f"- database: `{report['database']}`")
+    lines += [f"- tables and views present: {report['tables_present']}",
+              "- report only: no threshold fails the run; absent tables are reported, never created.", ""]
     titles = {key: title for key, title, _ in SECTIONS}
     for key, body in report["sections"].items():
         lines += [f"## {titles[key]}", ""]
@@ -447,26 +635,30 @@ def to_markdown(report: Dict[str, Any]) -> str:
             lines += [f"**{status.upper()}**: {body.get('missing') or body.get('detail')}", ""]
             continue
         if key == "orphans":
-            lines += ["| relation | child | rows | null | dangling rows | dangling ids | sample |",
-                      "|---|---|---|---|---|---|---|"]
+            # M09 A9.5: the sample column only in the owner-detail report (the public view has none).
+            sampled = any(isinstance(item, dict) and "sample" in item for item in body.values())
+            head = "| relation | child | rows | null | dangling rows | dangling ids |" + (" sample |" if sampled else "")
+            lines += [head, "|" + "---|" * (7 if sampled else 6)]
             for name, item in body.items():
                 if item.get("status") != "ok":
-                    lines.append(f"| {name} | absent: {item.get('missing')} | | | | | |")
+                    lines.append(f"| {name} | absent: {item.get('missing')} | | | | |" + (" |" if sampled else ""))
                 else:
                     lines.append(f"| {name} | {item['child']} | {item['rows']} | {item['null']} | "
-                                 f"{item['dangling_rows']} | {item['dangling_ids']} | "
-                                 f"{', '.join(map(str, item['sample']))} |")
+                                 f"{item['dangling_rows']} | {item['dangling_ids']} |"
+                                 + (f" {', '.join(map(str, item.get('sample', [])))} |" if sampled else ""))
         elif key == "articles":
             for part in ("legacy_articles", "canonical_articles"):
                 item = body[part]
                 if item == "absent":
                     lines.append(f"- {part}: absent")
                     continue
-                lines += [f"- {part}: {item['total']} article(s) from {item['sources']} source(s)", "",
-                          "| source | articles |", "|---|---|"]
-                lines += [f"| {x['source']} | {x['articles']} |" for x in item["by_source"][:MARKDOWN_SOURCE_ROWS]]
-                if len(item["by_source"]) > MARKDOWN_SOURCE_ROWS:
-                    lines.append(f"| ... {len(item['by_source']) - MARKDOWN_SOURCE_ROWS} more (see JSON) | |")
+                lines.append(f"- {part}: {item['total']} article(s) from {item['sources']} source(s)")
+                by_source = item.get("by_source")        # owner-detail report only
+                if by_source:
+                    lines += ["", "| source | articles |", "|---|---|"]
+                    lines += [f"| {x['source']} | {x['articles']} |" for x in by_source[:MARKDOWN_SOURCE_ROWS]]
+                    if len(by_source) > MARKDOWN_SOURCE_ROWS:
+                        lines.append(f"| ... {len(by_source) - MARKDOWN_SOURCE_ROWS} more (see JSON) | |")
                 lines.append("")
             refusals = body["refusals"]
             lines.append(f"- URL-less / refused articles: "
@@ -488,11 +680,19 @@ def parse_args(argv=None):
     add_db_arguments(parser, help_text="database to inspect (required; opened read-only). "
                                        "Use a disposable copy, never the protected database.")
     parser.add_argument("--out", required=True, help="directory for data_health_<UTC>.json and .md")
+    parser.add_argument("--owner-detail", action="store_true",
+                        help="M09: write the FULL report (samples, free error text, the database name) instead "
+                             "of the public counts-only view. Developer machine only: refused on a GitHub runner.")
     return parser.parse_args(argv)
 
 
-def main(argv=None) -> int:
+def main(argv=None, env=None) -> int:
     args = parse_args(argv)
+    if args.owner_detail:
+        refusal = pr.refuse_owner_detail_on_runner(os.environ if env is None else env)
+        if refusal:
+            print(f"data-health report {refusal}", file=sys.stderr)
+            return 2
     out_dir = os.path.abspath(args.out)
     if is_protected(os.path.join(out_dir, "data_health.json")):
         refuse(f"refusing to write the report into a protected location: {args.out}")
@@ -503,14 +703,28 @@ def main(argv=None) -> int:
         report = build_report(conn, os.path.basename(args.db), now)
     finally:
         conn.close()
+    # M09 A9.5 (O-M08-6 (c), F11): `--out` is uploaded as a run artifact of a public repository, so
+    # by default it receives the counts-only view, checked before anything is written (fail closed).
+    if args.owner_detail:
+        content, markdown, label = report, to_markdown(report), "owner detail, not for publication"
+    else:
+        content = public_report(report)
+        markdown = to_markdown(content)
+        problems = pr.public_report_problems(content, markdown)
+        if problems:
+            print(f"data-health report NOT written: the public view failed {pr.PUBLIC_REPORT_VERSION} "
+                  f"({len(problems)} problem(s): {'; '.join(problems[:5])})")
+            return 1
+        label = f"public view {PUBLIC_VERSION}"
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.join(out_dir, f"data_health_{now.strftime('%Y%m%dT%H%M%SZ')}")
     with open(stem + ".json", "w", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, sort_keys=True, default=str)
+        json.dump(content, handle, indent=2, sort_keys=True, default=str)
     with open(stem + ".md", "w", encoding="utf-8") as handle:
-        handle.write(to_markdown(report))
-    print(f"data-health report: {stem}.json / .md ({len(report['sections'])} sections, "
-          f"{len(report['errors'])} error(s))")
+        handle.write(markdown)
+    # The file NAME only: the step log is public and the folder is an absolute runner path.
+    print(f"data-health report: {os.path.basename(stem)}.json / .md ({label}; {len(report['sections'])} "
+          f"sections, {len(report['errors'])} error(s))")
     return 1 if report["errors"] else 0
 
 

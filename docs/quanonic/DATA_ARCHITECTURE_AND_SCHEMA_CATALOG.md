@@ -58,8 +58,10 @@ yet. [REPORTED: register 2026-11-04]
 
 * **Live table shrink.** `archive_old_articles.py --keep-days 60` moves old `articles` rows into
   monthly gzip JSONL archives; the 2026-11-12 fix makes the hand-off verified, idempotent and atomic,
-  and pushes archives before the database is published. `reduce_database_size.py --keep-days 14`
-  is a safety net (raw articles). [VERIFIED: `daily.yml`; REPORTED: 2026-11-12 report]
+  and pushes archives before the database is published. `reduce_database_size.py` (raw articles) is
+  no longer called by `daily.yml` (M09 A9.7: without `--archive-dir` the M03 guard pruned nothing, so
+  the step is now an explicit skip; `reduce_db_size.yml` still runs it on dispatch).
+  [VERIFIED: `daily.yml`; REPORTED: 2026-11-12 report]
 * **Archive-aware event scanning.** `populate_events.py` reads archives so history is not lost when
   rows leave the live table (TD-20 T5).
 * **Derived-row retention.** `src/events/retention.py` decides which derived event rows a rebuild may

@@ -55,6 +55,24 @@ LEDGER FORMAT `db-publication-ledger-v1`
     the same run and digest). Does NOT move the pointer.
   THE POINTER is the latest "publication" entry. An empty ledger has none,
   and readers fail closed on it.
+
+ENCRYPTED PUBLICATION `db-publication-v2` (M09, A8; owner decision D3)
+  The repository is public, so from M09 on the published asset is the
+  database ENCRYPTED with AES-256-GCM (src/pipeline/db_encryption.py), named
+  `marketlens-<plaintext sha256>.db.enc`. Its ledger entry is a publication
+  with schema `db-publication-ledger-v2` (v2 is defined for publications
+  only; verified_run / durability_revoked stay v1) and four more fields:
+  format (= "db-publication-v2"), ciphertext_sha256 (download integrity),
+  ciphertext_size_bytes (= size_bytes + 45 + 16) and key_id (a short hash
+  prefix of the key, never the key). new_sha256 / parent_sha256 keep their
+  meaning: the PLAINTEXT content identity, so a v1 parent chains to a v2 child.
+  After the first v2 publication a v1 (plaintext) publication is refused
+  (no downgrade). Publish and bootstrap REFUSE without a valid key: they
+  never upload plaintext. Download of a v2 pointer checks, in order, the
+  ciphertext digest, the authenticated decryption, the plaintext digest;
+  a v1 pointer (the last plaintext asset, parent of the first encrypted
+  publish) is still downloaded and verified as before. A research store
+  (M09 D2) is refused by path and by its marker, before anything is read.
 """
 
 from __future__ import annotations
@@ -73,6 +91,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 SCHEMA = "db-publication-ledger-v1"
+SCHEMA_V2 = "db-publication-ledger-v2"
+SCHEMAS = (SCHEMA, SCHEMA_V2)
+ENCRYPTED_FORMAT = "db-publication-v2"
+ENCRYPTION_OVERHEAD = 45 + 16      # db_encryption.HEADER_BYTES + TAG_BYTES
 STATE_SCHEMA = "db-publication-state-v1"
 LEDGER_BRANCH = "db-publication-ledger"
 LEDGER_PATH = "ledger/db-publications.jsonl"
@@ -81,6 +103,8 @@ LEGACY_ASSET = "marketlens.db"
 STAGE = "populate_events"
 ASSET_PATTERN = re.compile(r"^marketlens-([0-9a-f]{64})\.db$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+HEX32 = re.compile(r"^[0-9a-f]{32}$")
+ENC_ASSET_PATTERN = re.compile(r"^marketlens-([0-9a-f]{64})\.db\.enc$")
 STAGED_DIGEST_V2 = re.compile(r"^populate-output-digest-v2:sha256:[0-9a-f]{64}$")
 BOT_NAME = "marketlens-publication"
 BOT_EMAIL = "actions@github.com"
@@ -93,6 +117,9 @@ TYPE_FIELDS = {
     "durability_revoked": frozenset({"asset_sha256", "stage", "run_id", "staged_digest", "reason",
                                      "revokes_entry_hash"}),
 }
+#: A v2 (encrypted) publication: the v1 publication fields plus the encryption record.
+V2_PUBLICATION_FIELDS = TYPE_FIELDS["publication"] | frozenset({"format", "ciphertext_sha256",
+                                                                 "ciphertext_size_bytes", "key_id"})
 
 #: CLI exit codes
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_FAIL_CLOSED, EXIT_CAS_REJECTED = 0, 1, 2, 3, 4
@@ -127,10 +154,10 @@ def sha256_file(path: str) -> str:
     return digest.hexdigest()
 
 
-def asset_name(sha256: str) -> str:
+def asset_name(sha256: str, encrypted: bool = False) -> str:
     if not HEX64.match(sha256 or ""):
         raise PublicationError("bad_digest", f"not a SHA-256 hex digest: {sha256!r}")
-    return f"marketlens-{sha256}.db"
+    return f"marketlens-{sha256}.db.enc" if encrypted else f"marketlens-{sha256}.db"
 
 
 def now_utc() -> str:
@@ -212,6 +239,7 @@ class Ledger:
     published: Dict[str, Dict[str, Any]] = field(default_factory=dict)       # sha -> entry
     verified: Dict[Tuple[str, str], Dict[str, Any]] = field(default_factory=dict)  # (run, digest) -> entry
     revoked: Dict[str, Dict[str, Any]] = field(default_factory=dict)          # verified entry_hash -> entry
+    encrypted: bool = False                       # True once a v2 (encrypted) publication is admitted
 
     @property
     def head_hash(self) -> Optional[str]:
@@ -231,11 +259,17 @@ def _require(cond: bool, reason: str, detail: str) -> None:
 
 def _validate_entry(ledger: Ledger, entry: Any, seq: int) -> None:
     _require(isinstance(entry, dict), "ledger_corrupt", f"entry {seq} is not an object")
-    _require(entry.get("schema") == SCHEMA, "unsupported_version",
-             f"entry {seq} has schema {entry.get('schema')!r}; supported: {SCHEMA}")
+    schema = entry.get("schema")
+    _require(schema in SCHEMAS, "unsupported_version",
+             f"entry {seq} has schema {schema!r}; supported: {', '.join(SCHEMAS)}")
     kind = entry.get("type")
     _require(kind in TYPE_FIELDS, "ledger_corrupt", f"entry {seq} has unknown type {kind!r}")
-    _require(set(entry) == COMMON_FIELDS | TYPE_FIELDS[kind], "ledger_corrupt",
+    if schema == SCHEMA_V2:
+        _require(kind == "publication", "ledger_corrupt", f"entry {seq}: schema {SCHEMA_V2} is for publications only")
+        expected_fields = COMMON_FIELDS | V2_PUBLICATION_FIELDS
+    else:
+        expected_fields = COMMON_FIELDS | TYPE_FIELDS[kind]
+    _require(set(entry) == expected_fields, "ledger_corrupt",
              f"entry {seq} ({kind}) has missing or unexpected fields")
     _require(entry["seq"] == seq and type(entry["seq"]) is int, "ledger_corrupt",
              f"entry {seq} has seq {entry['seq']!r} (ordering broken)")
@@ -259,8 +293,22 @@ def _validate_entry(ledger: Ledger, entry: Any, seq: int) -> None:
         new = entry["new_sha256"]
         _require(isinstance(new, str) and HEX64.match(new) is not None, "ledger_corrupt",
                  f"entry {seq} new_sha256 is malformed")
-        _require(entry["asset"] == f"marketlens-{new}.db", "ledger_corrupt",
-                 f"entry {seq} asset name {entry['asset']!r} does not match new_sha256")
+        if schema == SCHEMA_V2:
+            _require(entry["asset"] == f"marketlens-{new}.db.enc", "ledger_corrupt",
+                     f"entry {seq} asset name {entry['asset']!r} does not match new_sha256")
+            _require(entry["format"] == ENCRYPTED_FORMAT, "ledger_corrupt", f"entry {seq} format is unexpected")
+            _require(isinstance(entry["ciphertext_sha256"], str) and HEX64.match(entry["ciphertext_sha256"]) is not None,
+                     "ledger_corrupt", f"entry {seq} ciphertext_sha256 is malformed")
+            _require(isinstance(entry["key_id"], str) and HEX32.match(entry["key_id"]) is not None,
+                     "ledger_corrupt", f"entry {seq} key_id is malformed")
+            _require(type(entry["size_bytes"]) is int and type(entry["ciphertext_size_bytes"]) is int
+                     and entry["ciphertext_size_bytes"] == entry["size_bytes"] + ENCRYPTION_OVERHEAD,
+                     "ledger_corrupt", f"entry {seq} ciphertext_size_bytes does not match size_bytes")
+        else:
+            _require(entry["asset"] == f"marketlens-{new}.db", "ledger_corrupt",
+                     f"entry {seq} asset name {entry['asset']!r} does not match new_sha256")
+            _require(not ledger.encrypted, "ledger_corrupt",
+                     f"entry {seq} is a plaintext publication after an encrypted one (downgrade refused)")
         _require(entry["release_tag"] == RELEASE_TAG, "ledger_corrupt", f"entry {seq} release_tag is unexpected")
         _require(type(entry["size_bytes"]) is int and entry["size_bytes"] > 0, "ledger_corrupt",
                  f"entry {seq} size_bytes is invalid")
@@ -310,6 +358,8 @@ def _admit(ledger: Ledger, entry: Dict[str, Any]) -> None:
     if entry["type"] == "publication":
         ledger.pointer = entry
         ledger.published[entry["new_sha256"]] = entry
+        if entry["schema"] == SCHEMA_V2:
+            ledger.encrypted = True
 
 
 def parse_ledger(text: Optional[str]) -> Ledger:
@@ -331,9 +381,9 @@ def parse_ledger(text: Optional[str]) -> Ledger:
 
 
 def new_entry(ledger: Ledger, kind: str, identity: Identity, recorded_at: Optional[str] = None,
-              **fields: Any) -> Dict[str, Any]:
+              schema: str = SCHEMA, **fields: Any) -> Dict[str, Any]:
     """Build the next entry (seq, chain link, hash) and admit it into `ledger` (validated)."""
-    entry = {"schema": SCHEMA, "seq": len(ledger.entries), "type": kind, "prev_entry_hash": ledger.head_hash,
+    entry = {"schema": schema, "seq": len(ledger.entries), "type": kind, "prev_entry_hash": ledger.head_hash,
              "recorded_at": recorded_at or now_utc(), "workflow": identity.workflow,
              "workflow_run": identity.workflow_run, **fields}
     entry["entry_hash"] = compute_entry_hash(entry)
@@ -580,6 +630,10 @@ class Resolved:
     def asset(self) -> str:
         return self.ledger.pointer["asset"]
 
+    @property
+    def encrypted(self) -> bool:
+        return self.ledger.pointer["schema"] == SCHEMA_V2
+
 
 def resolve(git: GitLedger) -> Resolved:
     """Fetch, validate the whole chain, return the pointer. Fails closed; never falls back."""
@@ -617,9 +671,83 @@ def _download_verified(store: AssetStore, name: str, sha256: str, dest: str, att
             os.remove(tmp)
 
 
-def download(git: GitLedger, store: AssetStore, dest: str, state_path: Optional[str]) -> Dict[str, Any]:
+def _encryption():
+    from src.pipeline import db_encryption       # deferred: the cryptography package is needed only here
+    return db_encryption
+
+
+def _default_key():
+    """The key from the environment (`DB_ENCRYPTION_KEY`); tests replace this function."""
+    return _encryption().load_key()
+
+
+def _resolve_key(key):
+    enc = _encryption()
+    try:
+        return key if key is not None else _default_key()
+    except enc.EncryptionError as exc:
+        raise PublicationError(exc.reason, exc.detail) from None
+
+
+def refuse_research_store(path: str) -> None:
+    """M09 (D2): a research store is never published -- by path, or by its marker (byte scan, never opened)."""
+    from src.research_store import location as research_location
+    if research_location.is_research_store_path(path):
+        raise PublicationError("research_store_refused", "a path under _research_store is never published")
+    if os.path.isfile(path) and research_location.carries_research_store_marker(path):
+        raise PublicationError("research_store_refused", "the file carries the research-store marker; never published")
+
+
+def _fetch_with_retries(store: AssetStore, name: str, dest: str, attempts: int = 3) -> None:
+    for attempt in range(attempts):
+        try:
+            store.download(name, dest)
+            return
+        except PublicationError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(store.retry_delay * (attempt + 1))
+
+
+def _download_encrypted(store: AssetStore, entry: Dict[str, Any], key, dest: str) -> None:
+    """
+    A v2 asset to `dest`, atomically, only if (1) its ciphertext SHA-256 is the
+    recorded one, (2) it decrypts and authenticates under `key` with the recorded
+    key id, and (3) the plaintext SHA-256 is new_sha256. Any failure: nothing at dest.
+    """
+    enc = _encryption()
+    directory = os.path.dirname(os.path.abspath(dest)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_cipher = tempfile.mkstemp(prefix=".download-enc-", dir=directory)
+    os.close(fd)
+    fd, tmp_plain = tempfile.mkstemp(prefix=".download-plain-", dir=directory)
+    os.close(fd)
+    try:
+        _fetch_with_retries(store, entry["asset"], tmp_cipher)
+        actual = sha256_file(tmp_cipher)
+        if actual != entry["ciphertext_sha256"]:
+            raise PublicationError("digest_mismatch", f"asset {entry['asset']} has ciphertext SHA-256 {actual}, "
+                                                      f"expected {entry['ciphertext_sha256']}")
+        try:
+            plain = enc.decrypt_file(tmp_cipher, tmp_plain, key, expected_key_id=entry["key_id"])
+        except enc.EncryptionError as exc:
+            raise PublicationError(exc.reason, f"asset {entry['asset']}: {exc.detail}") from None
+        if plain["plaintext_sha256"] != entry["new_sha256"]:
+            raise PublicationError("digest_mismatch", f"asset {entry['asset']} decrypts to SHA-256 "
+                                                      f"{plain['plaintext_sha256']}, expected {entry['new_sha256']}")
+        os.replace(tmp_plain, dest)
+    finally:
+        for path in (tmp_cipher, tmp_plain):
+            if os.path.exists(path):
+                os.remove(path)
+
+
+def download(git: GitLedger, store: AssetStore, dest: str, state_path: Optional[str], key=None) -> Dict[str, Any]:
     resolved = resolve(git)
-    _download_verified(store, resolved.asset, resolved.sha256, dest)
+    if resolved.encrypted:
+        _download_encrypted(store, resolved.ledger.pointer, _resolve_key(key), dest)
+    else:
+        _download_verified(store, resolved.asset, resolved.sha256, dest)
     state = {"schema": STATE_SCHEMA, "ledger_commit": resolved.commit,
              "pointer_entry_hash": resolved.ledger.pointer["entry_hash"], "sha256": resolved.sha256,
              "asset": resolved.asset, "downloaded_at": now_utc(), "pending": []}
@@ -628,25 +756,57 @@ def download(git: GitLedger, store: AssetStore, dest: str, state_path: Optional[
     return state
 
 
-def ensure_asset(store: AssetStore, path: str, sha256: str, work_dir: str) -> str:
-    """Upload `path` as its content-addressed asset (or accept an identical existing one), then verify it."""
-    name = asset_name(sha256)
-    if not store.exists(name):
-        try:
-            store.upload(path, name)
-        except (PublicationError, OSError) as exc:
-            if not store.exists(name):
-                raise PublicationError("upload_failed", f"asset {name} could not be uploaded: {exc}") from exc
-    check = os.path.join(work_dir, f".verify-{sha256[:16]}.db")
+def ensure_encrypted_asset(store: AssetStore, path: str, sha256: str, key, work_dir: str) -> Dict[str, Any]:
+    """
+    Encrypt `path` (plaintext SHA-256 `sha256`) and upload it as
+    `marketlens-<sha256>.db.enc`, or accept an existing asset of that name; then
+    download it back and prove it: it must decrypt and authenticate under `key`
+    to exactly `sha256`. Assets are immutable: an existing name is never replaced;
+    one that does not prove out is an `asset_conflict`. Plaintext is never uploaded.
+    Returns the encryption record for the ledger entry.
+    """
+    enc = _encryption()
+    name = asset_name(sha256, encrypted=True)
+    local = os.path.join(work_dir, f".encrypt-{sha256[:16]}.db.enc")
+    back = os.path.join(work_dir, f".verify-{sha256[:16]}.db.enc")
+    plain = os.path.join(work_dir, f".verify-{sha256[:16]}.db")
     try:
-        _download_verified(store, name, sha256, check)
-    except PublicationError as exc:
-        reason = "asset_conflict" if exc.reason == "digest_mismatch" else exc.reason
-        raise PublicationError(reason, f"asset {name} does not hold the expected bytes: {exc.detail}") from exc
+        if not store.exists(name):
+            try:
+                info = enc.encrypt_file(path, local, key)
+                _require(info["plaintext_sha256"] == sha256, "source_changed",
+                         "the database changed between hashing and encryption")
+                check = enc.decrypt_file(local, plain, key)            # self-check before anything leaves
+                _require(check["plaintext_sha256"] == sha256, "encryption_failed",
+                         "the encrypted container does not decrypt to the database")
+            except enc.EncryptionError as exc:
+                raise PublicationError(exc.reason, exc.detail) from None
+            finally:
+                if os.path.exists(plain):
+                    os.remove(plain)
+            try:
+                store.upload(local, name)
+            except (PublicationError, OSError) as exc:
+                if not store.exists(name):
+                    raise PublicationError("upload_failed", f"asset {name} could not be uploaded: {exc}") from exc
+        try:
+            _fetch_with_retries(store, name, back)
+        except PublicationError as exc:
+            raise PublicationError(exc.reason, f"asset {name} could not be read back: {exc.detail}") from exc
+        cipher_sha = sha256_file(back)
+        try:
+            header = enc.read_header(back)
+            proof = enc.decrypt_file(back, plain, key)
+        except enc.EncryptionError as exc:
+            raise PublicationError("asset_conflict", f"asset {name} does not decrypt under this key: {exc.detail}") from None
+        if proof["plaintext_sha256"] != sha256:
+            raise PublicationError("asset_conflict", f"asset {name} does not hold the expected bytes")
+        return {"asset": name, "ciphertext_sha256": cipher_sha, "ciphertext_size_bytes": os.path.getsize(back),
+                "key_id": header["key_id"], "format": ENCRYPTED_FORMAT}
     finally:
-        if os.path.exists(check):
-            os.remove(check)
-    return name
+        for leftover in (local, back, plain):
+            if os.path.exists(leftover):
+                os.remove(leftover)
 
 
 def _base_ledger(git: GitLedger, state: Dict[str, Any]) -> Ledger:
@@ -658,8 +818,15 @@ def _base_ledger(git: GitLedger, state: Dict[str, Any]) -> Ledger:
     return ledger
 
 
-def publish(git: GitLedger, store: AssetStore, db_path: str, state_path: str, identity: Identity) -> Dict[str, Any]:
-    """Steps 4-8. Returns {"status": "published"|"unchanged", ...}; raises on any failure (never success)."""
+def publish(git: GitLedger, store: AssetStore, db_path: str, state_path: str, identity: Identity,
+            key=None) -> Dict[str, Any]:
+    """
+    Steps 4-8. Returns {"status": "published"|"unchanged", ...}; raises on any failure (never success).
+    M09: refuses a research store, and refuses without a valid encryption key BEFORE anything else
+    (`key`, or `DB_ENCRYPTION_KEY`): the database is published only as a db-publication-v2 asset.
+    """
+    refuse_research_store(db_path)
+    key = _resolve_key(key)
     state = read_state(state_path)
     sha = sha256_file(db_path)
     if sha == state["sha256"] and not state["pending"]:
@@ -667,13 +834,17 @@ def publish(git: GitLedger, store: AssetStore, db_path: str, state_path: str, id
     ledger = _base_ledger(git, state)
     _check_durability_evidence(db_path, state, ledger)     # B-4: before any upload or push
     events_only = sha == state["sha256"]          # e.g. only a revocation found, database untouched
-    name = None if events_only else ensure_asset(store, db_path, sha, os.path.dirname(os.path.abspath(db_path)))
+    record = None if events_only else ensure_encrypted_asset(store, db_path, sha, key,
+                                                            os.path.dirname(os.path.abspath(db_path)))
+    name = record["asset"] if record else None
     for pending in state["pending"]:
         fields = {k: v for k, v in pending.items() if k not in ("type", "recorded_at")}
         new_entry(ledger, pending["type"], identity, recorded_at=pending["recorded_at"], **fields)
     entry = None if events_only else new_entry(
-        ledger, "publication", identity, parent_sha256=state["sha256"], new_sha256=sha, asset=name,
-        release_tag=RELEASE_TAG, size_bytes=os.path.getsize(db_path), bootstrap=False)
+        ledger, "publication", identity, schema=SCHEMA_V2, parent_sha256=state["sha256"], new_sha256=sha,
+        asset=name, release_tag=RELEASE_TAG, size_bytes=os.path.getsize(db_path), bootstrap=False,
+        format=record["format"], ciphertext_sha256=record["ciphertext_sha256"],
+        ciphertext_size_bytes=record["ciphertext_size_bytes"], key_id=record["key_id"])
     parse_ledger(ledger.text())                                       # self-check of what is pushed
     commit = git.commit(state["ledger_commit"], ledger.text(),
                         (f"record {len(state['pending'])} verification event(s), pointer unchanged"
@@ -705,23 +876,30 @@ def _current_pointer(git: GitLedger) -> str:
         return f"unresolvable ({exc.reason})"
 
 
-def bootstrap(git: GitLedger, store: AssetStore, db_path: str, expected_sha256: str, identity: Identity) -> Dict:
+def bootstrap(git: GitLedger, store: AssetStore, db_path: str, expected_sha256: str, identity: Identity,
+              key=None) -> Dict:
     """
     Operator-controlled, one-time initialization: create the ledger branch with
     the bootstrap publication of `db_path`. Refuses if the branch exists.
     Two concurrent bootstraps cannot both succeed: each pushes a root commit;
     the second is not a fast-forward of the first and is rejected.
+    M09: encrypted (db-publication-v2) or refused, like publish.
     """
+    refuse_research_store(db_path)
+    key = _resolve_key(key)
     _require(HEX64.match(expected_sha256 or "") is not None, "bad_digest", "expected SHA-256 is malformed")
     if git.remote_head() is not None:
         raise PublicationError("bootstrap_unavailable", f"branch {git.branch} already exists; bootstrap refused")
     sha = sha256_file(db_path)
     _require(sha == expected_sha256, "digest_mismatch",
              f"database SHA-256 {sha} is not the operator-confirmed {expected_sha256}")
-    name = ensure_asset(store, db_path, sha, os.path.dirname(os.path.abspath(db_path)))
+    record = ensure_encrypted_asset(store, db_path, sha, key, os.path.dirname(os.path.abspath(db_path)))
+    name = record["asset"]
     ledger = Ledger()
-    entry = new_entry(ledger, "publication", identity, parent_sha256=None, new_sha256=sha, asset=name,
-                      release_tag=RELEASE_TAG, size_bytes=os.path.getsize(db_path), bootstrap=True)
+    entry = new_entry(ledger, "publication", identity, schema=SCHEMA_V2, parent_sha256=None, new_sha256=sha,
+                      asset=name, release_tag=RELEASE_TAG, size_bytes=os.path.getsize(db_path), bootstrap=True,
+                      format=record["format"], ciphertext_sha256=record["ciphertext_sha256"],
+                      ciphertext_size_bytes=record["ciphertext_size_bytes"], key_id=record["key_id"])
     commit = git.commit(None, ledger.text(), f"bootstrap {sha[:12]} by {identity.workflow} {identity.workflow_run}")
     git.push(commit, None)
     return {"status": "bootstrapped", "sha256": sha, "asset": name, "ledger_commit": commit,

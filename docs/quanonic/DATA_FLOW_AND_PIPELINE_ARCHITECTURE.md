@@ -104,7 +104,9 @@ Secrets: `ALPHA_VANTAGE_API_KEY`, `FINNHUB_API_KEY`, `FRED_API_KEY`, `SMTP_*`, `
    (`docs/index.html`). Secondary stages are wrapped in `_safe_stage` and degrade to fallbacks.
 3. `migrate_news_to_canonical.py` (sync `news_articles`, TD-02) — `continue-on-error`.
 4. `archive_old_articles.py --keep-days 60` → `data/archives/articles_YYYY-MM.jsonl.gz`.
-5. `reduce_database_size.py --keep-days 14` (safety net for the size limit).
+5. Since M09 (A9.7) an explicit, logged skip. The former `reduce_database_size.py --keep-days 14` call had no
+   `--archive-dir`, so the M03 guard (QB-025) pruned nothing and the step only ran `VACUUM`; no row changes
+   either way. The script and its guard are unchanged and still run from `reduce_db_size.yml` on dispatch.
 6. Commit and push the archives **before** the database is published (2026-11-12 fix).
 7. Publish the database; then commit the report.
 

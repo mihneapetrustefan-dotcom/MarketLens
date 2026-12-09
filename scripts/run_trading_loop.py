@@ -487,4 +487,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from src.safety.stage_output import public_stage_output  # M09 A9.5 (F11): printed output only
+    with public_stage_output():
+        raise SystemExit(main())

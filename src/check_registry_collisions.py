@@ -134,5 +134,11 @@ def run_all_checks(verbose: bool = True) -> bool:
 
 
 if __name__ == "__main__":
-    success = run_all_checks(verbose=True)
+    # M09 A9.5 (F11): printed output through stage-output-filter-v1. The workflow runs this file with
+    # PYTHONPATH=src, so the repository root is APPENDED for the `src.` package (it never shadows a module).
+    import os
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from src.safety.stage_output import public_stage_output
+    with public_stage_output():
+        success = run_all_checks(verbose=True)
     sys.exit(0 if success else 1)

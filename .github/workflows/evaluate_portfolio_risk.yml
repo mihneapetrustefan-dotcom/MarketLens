@@ -71,6 +71,7 @@ jobs:
       - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         # TD-35 scope B: the current database is the asset named by the latest
         # publication entry on branch `db-publication-ledger`. The whole hash
         # chain is validated and the downloaded file must match its SHA-256.
@@ -80,7 +81,7 @@ jobs:
 
       # M04 (QB-014): project code runs below; its requirements are installed.
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       - name: Evaluate portfolio risk
         env:

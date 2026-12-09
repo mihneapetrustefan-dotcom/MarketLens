@@ -392,6 +392,48 @@ def public_projection(full: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     return data, removed
 
 
+class UnprojectedPayload(ValueError):
+    """M09 A9.6 (M08 review F12): a payload `public_projection` has not produced. Names keys, never values."""
+
+
+def _without_view_marker(payload: Dict[str, Any]) -> Dict[str, Any]:
+    out = json.loads(strict_json(payload))
+    if isinstance(out.get("meta"), dict):
+        out["meta"].pop("public_view", None)
+    return out
+
+
+def public_view_problems(data: Any) -> List[str]:
+    """
+    M09 A9.6 (M08 review F12): why `data` is not a `public-view-v1` payload; empty when it is.
+
+      * the marker `meta.public_view.version` that `public_projection` writes;
+      * no OWNER-ONLY section or field present;
+      * projecting it again changes nothing (no owner-only content, no instrument-named memory
+        pattern, no rating-change sentence, no person name left to replace).
+    """
+    if not isinstance(data, dict):
+        return ["the payload is not an object"]
+    meta = data.get("meta")
+    view = meta.get("public_view") if isinstance(meta, dict) else None
+    problems: List[str] = []
+    if not isinstance(view, dict) or view.get("version") != PUBLIC_VIEW_VERSION:
+        problems.append(f"no {PUBLIC_VIEW_VERSION} marker (meta.public_view.version)")
+    present = [key for key in OWNER_ONLY_SECTIONS if key in data]
+    present += [f"{section}.{field}" for (section, field) in OWNER_ONLY_FIELDS
+                if isinstance(data.get(section), dict) and field in data[section]]
+    if present:
+        problems.append(f"owner-only content present: {', '.join(sorted(present))}")
+    try:
+        again, removed = public_projection(data)
+        changed = bool(removed) or _without_view_marker(again) != _without_view_marker(data)
+    except (TypeError, ValueError):
+        changed = True
+    if changed:
+        problems.append(f"{PUBLIC_VIEW_VERSION} would still change this payload")
+    return problems
+
+
 class DashboardGenerator:
     """
     Builds the MarketLens Terminal: a single-page application (client
@@ -2901,7 +2943,24 @@ class DashboardGenerator:
         return self.render_page(self.build_payload(*args, **kwargs))
 
     def render_page(self, data: Dict[str, Any], template: str = "terminal") -> str:
-        """Render a public-safe payload (`build_payload`) into one of `PAGE_TEMPLATES`."""
+        """
+        Render a public-safe payload (`build_payload`) into one of `PAGE_TEMPLATES`.
+
+        M09 A9.6 (M08 review F12): the page is public, so a payload that `public-view-v1`
+        has not projected is REFUSED here (`UnprojectedPayload`), whoever calls this method.
+        """
+        problems = public_view_problems(data)
+        if problems:
+            raise UnprojectedPayload("; ".join(problems))
+        return self._render_unchecked(data, template)
+
+    @staticmethod
+    def _render_unchecked(data: Dict[str, Any], template: str = "terminal") -> str:
+        """
+        The template fill alone, WITHOUT the public-view check. In code only `render_page`
+        calls it (tested); tests use it to show that the template still copes with historic
+        payload formats. It never writes a file.
+        """
         # M04 (QB-248): strict JSON (no NaN/Infinity), see strict_json().
         json_blob = strict_json(data).replace("</", "<\\/")
         return PAGE_TEMPLATES[template].replace("__DATA_JSON__", json_blob)

@@ -33,6 +33,14 @@ A point-in-time model (`label_version` pit-session-v1) has its labels in
 SAFETY. `--db` is required and opened through the M02 guard read-only
 (`open_pipeline_db(..., apply=False)`: `mode=ro`) with `PRAGMA query_only`.
 Nothing is written to the database; two files (JSON + Markdown) go to `--out`.
+
+M09 A9.5 (O-M08-6 (c), F11): `--out` is uploaded as a run artifact of a public
+repository, and the Markdown is printed to the public step log. Both hold the
+COUNTS-ONLY view `model-monitoring-public-v1` by default (`public_report`,
+checked by `src/safety/public_report.py`): model identity, status and counts;
+no accuracy, MAE, Brier or calibration figure, no feature name, no drift value,
+no training window. The full report is written only with `--owner-detail`, on a
+developer machine (refused on a GitHub runner).
 Report only: no threshold fails the run (exit 0), 1 = the report could not be
 produced, 2 = the guard refused.
 """
@@ -42,6 +50,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import statistics
 import sys
@@ -60,6 +69,8 @@ from src.safety.protected_content import (  # noqa: E402
     PROTECTED_CONTENT_VERSION, PROTECTED_PREDICTORS, exclusion_predicate, sqlite_columns_of,
 )
 from src.safety.protected_paths import add_db_arguments, allow_from_args  # noqa: E402
+from src.safety import public_exposure as pe  # noqa: E402
+from src.safety import public_report as pr  # noqa: E402  (M09 A9.5)
 
 #: M06 (B, O-M05-11b): v2 = v1 with protection rule v2 (src/safety/protected_content.py)
 #: ANDed into every SQL read, on top of v1's own exclusions (never weaker). Models whose
@@ -232,6 +243,68 @@ def build_report(conn: sqlite3.Connection) -> Dict[str, Any]:
     return report
 
 
+# ----------------------------------------------------------------- public view
+
+PUBLIC_VERSION = "model-monitoring-public-v1"
+_MODEL_ID = re.compile(r"^[A-Za-z0-9._:@+\-]{1,120}$")
+
+
+def _performance_scope(model: Dict[str, Any]) -> str:
+    if "after_training" in model:
+        return "monitored"
+    if str(model.get("label", "")).endswith(f"({PIT_LABEL_VERSION})"):
+        return "drift_only_point_in_time"
+    return "insufficient_sample"
+
+
+def _public_model(model: Dict[str, Any]) -> Dict[str, Any]:
+    qid = model.get("qualified_id")
+    return {"qualified_id": qid if isinstance(qid, str) and _MODEL_ID.match(qid) and not pe.never_hits(qid)
+            else "(withheld)",
+            "status": pr.code(model.get("status")),
+            "training_observations": model.get("training_observations"),
+            "scored_after_training": model.get("scored_after_training"),
+            "resolved_after_training": model.get("resolved_after_training"),
+            "features_monitored": len(model.get("feature_drift") or ()),
+            "drifted_feature_count": len(model.get("drifted_features") or ()),
+            "performance": _performance_scope(model)}
+
+
+def public_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    """The counts-only view of `build_report`'s result (what `--out` and the log receive by default)."""
+    view: Dict[str, Any] = {"report_version": report["report_version"], "public_version": PUBLIC_VERSION,
+                            "public_rule": pr.PUBLIC_REPORT_VERSION,
+                            "protected_exclusion": report["protected_exclusion"],
+                            "generated_at": report["generated_at"], "status": report.get("status"),
+                            "min_sample": MIN_SAMPLE, "drift_threshold": DriftReport.DRIFT_THRESHOLD,
+                            "models": [_public_model(m) for m in report.get("models", [])]}
+    if report.get("status") != "ok":
+        view["missing_tables"] = list(report.get("missing_tables", []))
+    if not view["models"] and report.get("status") == "ok":
+        view["note"] = "no model has scored an observation after its training window"
+    return view
+
+
+def public_markdown(view: Dict[str, Any]) -> str:
+    lines = [f"## Model monitoring ({view['report_version']}, report-only)", "",
+             f"Public view {view['public_version']}: counts only. Accuracy and calibration figures, feature "
+             "names and drift values are written only on a developer machine with --owner-detail.", ""]
+    if view.get("status") != "ok":
+        lines.append(f"Not available: missing tables {', '.join(view.get('missing_tables', []))}.")
+        return "\n".join(lines) + "\n"
+    if not view["models"]:
+        lines.append(view.get("note", "no model"))
+        return "\n".join(lines) + "\n"
+    lines += ["| Model | Status | Training observations | Scored after training | Resolved | Features monitored "
+              "| Drifted features | Performance |", "|---|---|---|---|---|---|---|---|"]
+    for m in view["models"]:
+        resolved = m["resolved_after_training"] if m["resolved_after_training"] is not None else "-"
+        lines.append(f"| `{m['qualified_id']}` | {m['status']} | {m['training_observations']} | "
+                     f"{m['scored_after_training']} | {resolved} | {m['features_monitored']} | "
+                     f"{m['drifted_feature_count']} | {m['performance']} |")
+    return "\n".join(lines) + "\n"
+
+
 def to_markdown(report: Dict[str, Any]) -> str:
     lines = [f"## Model monitoring ({report['report_version']}, report-only)", ""]
     if report.get("status") != "ok":
@@ -256,11 +329,20 @@ def to_markdown(report: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(argv=None) -> int:
+def main(argv=None, env=None) -> int:
     parser = argparse.ArgumentParser(description="Read-only model calibration and drift report (M04, QB-097).")
     add_db_arguments(parser, help_text="database to read (required; opened read-only)")
     parser.add_argument("--out", required=True, help="directory for model_monitoring_<UTC>.json and .md")
+    parser.add_argument("--owner-detail", action="store_true",
+                        help="M09: write and print the FULL report (accuracy, calibration, feature names, drift) "
+                             "instead of the public counts-only view. Developer machine only: refused on a "
+                             "GitHub runner.")
     args = parser.parse_args(argv)
+    if args.owner_detail:
+        refusal = pr.refuse_owner_detail_on_runner(os.environ if env is None else env)
+        if refusal:
+            print(f"model monitoring report {refusal}", file=sys.stderr)
+            return 2
     conn = open_pipeline_db(args.db, apply=False, allow_protected=allow_from_args(args))
     try:
         conn.execute("PRAGMA query_only = ON")
@@ -270,13 +352,25 @@ def main(argv=None) -> int:
         return 1
     finally:
         conn.close()
+    # M09 A9.5 (O-M08-6 (c), F11): the files are a public run artifact and the printed text is the
+    # public step log, so by default both get the counts-only view, checked first (fail closed).
+    if args.owner_detail:
+        content, markdown = report, to_markdown(report)
+    else:
+        content = public_report(report)
+        markdown = public_markdown(content)
+        problems = pr.public_report_problems(content, markdown)
+        if problems:
+            print(f"model monitoring report NOT written: the public view failed {pr.PUBLIC_REPORT_VERSION} "
+                  f"({len(problems)} problem(s): {'; '.join(problems[:5])})")
+            return 1
     os.makedirs(args.out, exist_ok=True)
     stem = os.path.join(args.out, "model_monitoring_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
     with open(stem + ".json", "w", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, default=str, allow_nan=False)
+        json.dump(content, handle, indent=2, default=str, allow_nan=False)
     with open(stem + ".md", "w", encoding="utf-8") as handle:
-        handle.write(to_markdown(report))
-    print(to_markdown(report))
+        handle.write(markdown)
+    print(markdown)
     return 0
 
 

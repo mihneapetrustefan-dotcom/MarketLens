@@ -32,6 +32,18 @@ SAFETY
 - Signals and labels are read-only inputs; outcomes are written once
   per (signal, horizon) and never rewritten with a different result.
 - --dry-run computes and reports without writing or rendering.
+
+EVALUATION VERSIONS (M09, O-M08-14, owner decision (a))
+---------------------------------------------------------
+- `signal-eval-v2` (the default): never scores a protected horizon. The
+  protected horizons come from the code's own protection definitions
+  (`src/safety/protected_content.py`: EXCLUDED_WINDOWS and
+  EXCLUDED_LABEL_PREFIXES). It writes BESIDE v1, to `signal_outcomes_v2`
+  and `signal_evaluations_v2`.
+- `signal-eval-v1`: unchanged meaning, and its stored rows are never
+  rewritten by v2. It REFUSES to run while it would score a protected
+  horizon, unless the owner's MARKETLENS_ALLOW_PROTECTED_TESTS opt-in is
+  set (and the hermetic test flag is not).
 """
 
 from __future__ import annotations
@@ -53,8 +65,13 @@ SRC = os.path.join(REPO_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-from src.safety.protected_paths import add_db_arguments, allow_from_args, resolve_db
-from src.data_access.signal_outcome_schema import initialize_signal_outcome_schema
+from src.safety.protected_paths import (
+    EXIT_REFUSED, add_db_arguments, allow_from_args, protected_tests_allowed, resolve_db,
+)
+from src.data_access.signal_outcome_schema import (
+    SIGNAL_EVAL_V2_EVALUATIONS, SIGNAL_EVAL_V2_OUTCOMES, initialize_signal_outcome_schema,
+    initialize_signal_outcome_schema_v2,
+)
 from src.data_access.signal_repository import SignalRepository
 from src.data_access.signal_schema import initialize_signal_schema
 from src.safety import protected_content as pc  # M08 Part B: public page, rule v2
@@ -96,15 +113,23 @@ def load_labels(conn: sqlite3.Connection, observation_ids: List[str],
     return labels
 
 
-def persist_outcome(conn: sqlite3.Connection, outcome: SignalOutcome) -> None:
-    conn.execute("""
-        INSERT OR REPLACE INTO signal_outcomes (
+_OUTCOME_COLUMNS = """ (
             signal_id, horizon, realized_return, realized_direction, signal_direction,
             expected_return, strength, confidence, direction_correct, error,
             absolute_error, strategy_id, strategy_version, market_regime, event_type,
             confidence_bucket, label_name, measured_at, scored_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    """, (
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+#: One literal statement per table (M09): the table-owner scan sees every write.
+_OUTCOME_SQL = {
+    "signal_outcomes": "INSERT OR REPLACE INTO signal_outcomes" + _OUTCOME_COLUMNS,
+    "signal_outcomes_v2": "INSERT OR REPLACE INTO signal_outcomes_v2" + _OUTCOME_COLUMNS,
+}
+
+
+def persist_outcome(conn: sqlite3.Connection, outcome: SignalOutcome, table: str = "signal_outcomes") -> None:
+    if table not in _OUTCOME_SQL:
+        raise ValueError("not a signal outcome table")
+    conn.execute(_OUTCOME_SQL[table], (
         outcome.signal_id, outcome.horizon, outcome.realized_return,
         outcome.realized_direction, outcome.signal_direction, outcome.expected_return,
         outcome.strength, outcome.confidence,
@@ -117,15 +142,22 @@ def persist_outcome(conn: sqlite3.Connection, outcome: SignalOutcome) -> None:
     ))
 
 
-def persist_evaluation(conn: sqlite3.Connection, evaluation) -> None:
-    conn.execute("""
-        INSERT OR REPLACE INTO signal_evaluations (
+_EVALUATION_COLUMNS = """ (
             evaluation_id, cohort_kind, cohort_value, horizon, sample_size,
             instrument_count, hit_rate, mean_return, median_return,
             mean_absolute_error, mean_expected_return, return_stdev,
             baseline_hit_rate, beats_baseline, small_sample, notes_json, evaluated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    """, (
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+_EVALUATION_SQL = {
+    "signal_evaluations": "INSERT OR REPLACE INTO signal_evaluations" + _EVALUATION_COLUMNS,
+    "signal_evaluations_v2": "INSERT OR REPLACE INTO signal_evaluations_v2" + _EVALUATION_COLUMNS,
+}
+
+
+def persist_evaluation(conn: sqlite3.Connection, evaluation, table: str = "signal_evaluations") -> None:
+    if table not in _EVALUATION_SQL:
+        raise ValueError("not a signal evaluation table")
+    conn.execute(_EVALUATION_SQL[table], (
         evaluation.evaluation_id, evaluation.cohort_kind, evaluation.cohort_value,
         evaluation.horizon, evaluation.sample_size, evaluation.instrument_count,
         evaluation.hit_rate, evaluation.mean_return, evaluation.median_return,
@@ -147,14 +179,52 @@ def _fmt(value, digits=4, suffix=""):
 #: decision P5). Scoring and stored rows are unchanged.
 _PROTECTED_HORIZONS = {w.lower() for w in pc.EXCLUDED_WINDOWS}
 
+#: M09 (O-M08-14): evaluation versions and the tables each one writes.
+EVAL_V1 = "signal-eval-v1"
+EVAL_V2 = "signal-eval-v2"
+EVALUATION_VERSIONS = (EVAL_V1, EVAL_V2)
+DEFAULT_EVALUATION_VERSION = EVAL_V2
+TABLES_BY_VERSION = {EVAL_V1: ("signal_outcomes", "signal_evaluations"),
+                     EVAL_V2: (SIGNAL_EVAL_V2_OUTCOMES, SIGNAL_EVAL_V2_EVALUATIONS)}
 
-def render_page(conn: sqlite3.Connection, path: str) -> None:
+
+class ProtectedHorizonRefused(Exception):
+    """signal-eval-v1 would score a protected horizon without the owner's opt-in."""
+
+
+def is_protected_horizon(horizon: str, label_name: str) -> bool:
+    """A protected window (rule v2's EXCLUDED_WINDOWS) or a protected label prefix."""
+    return (str(horizon).lower() in _PROTECTED_HORIZONS
+            or any(str(label_name).lower().startswith(prefix) for prefix in pc.EXCLUDED_LABEL_PREFIXES))
+
+
+def horizons_for(version: str) -> Dict[str, str]:
+    """
+    The horizons a version scores. v2 drops every protected horizon. v1 keeps
+    HORIZONS unchanged but refuses while one of them is protected, unless the
+    owner opt-in is set (`protected_tests_allowed`, which the hermetic flag overrides).
+    """
+    if version == EVAL_V2:
+        return {h: label for h, label in HORIZONS.items() if not is_protected_horizon(h, label)}
+    if version != EVAL_V1:
+        raise ValueError(f"unknown evaluation version: {version}")
+    protected = sorted(h for h, label in HORIZONS.items() if is_protected_horizon(h, label))
+    if protected and not protected_tests_allowed():
+        raise ProtectedHorizonRefused(
+            f"REFUSED: {EVAL_V1} would score protected horizon(s) {', '.join(protected)}; "
+            f"use --evaluation-version {EVAL_V2} (the default). Nothing was read or written.")
+    return dict(HORIZONS)
+
+
+def render_page(conn: sqlite3.Connection, path: str, evaluations_table: str = "signal_evaluations") -> None:
     """Render the public inspection page (aggregates only). Read-only."""
+    if evaluations_table not in (TABLES_BY_VERSION[EVAL_V1][1], TABLES_BY_VERSION[EVAL_V2][1]):
+        raise ValueError("not a signal evaluation table")
     # B9 review (F6): protection rule v2 in every query, as on the main page
     # (src/dashboard.py `_collect_signals`), plus the protected-horizon filter.
     columns_of = pc.sqlite_columns_of(conn)
     keep_suppressions = pc.exclusion_predicate("signal_suppressions", columns_of)
-    keep_evaluations = pc.exclusion_predicate("signal_evaluations", columns_of)
+    keep_evaluations = pc.exclusion_predicate(evaluations_table, columns_of)
     keep_signals = pc.exclusion_predicate("signals", columns_of)
 
     suppression_counts = conn.execute(f"""
@@ -162,11 +232,11 @@ def render_page(conn: sqlite3.Connection, path: str) -> None:
         GROUP BY reason ORDER BY 2 DESC
     """).fetchall()
 
-    evaluations_total = conn.execute("SELECT COUNT(*) FROM signal_evaluations").fetchone()[0]
+    evaluations_total = conn.execute(f"SELECT COUNT(*) FROM {evaluations_table}").fetchone()[0]
     evaluations = conn.execute(f"""
         SELECT cohort_kind, cohort_value, horizon, sample_size, hit_rate,
                baseline_hit_rate, beats_baseline, mean_return, small_sample
-        FROM signal_evaluations WHERE {keep_evaluations} ORDER BY cohort_kind, cohort_value
+        FROM {evaluations_table} WHERE {keep_evaluations} ORDER BY cohort_kind, cohort_value
     """).fetchall()
     evaluations = [row for row in evaluations if str(row[2]).lower() not in _PROTECTED_HORIZONS]
     withheld_evaluations = evaluations_total - len(evaluations)
@@ -285,13 +355,25 @@ locala a proprietarului. Aceasta pagina arata numai agregate.{withheld_note}</p>
         handle.write(page)
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_db_arguments(parser)
     parser.add_argument("--page", default=DEFAULT_PAGE)
     parser.add_argument("--apply", action="store_true",
                         help="Write outcomes, evaluations and the page.")
-    args = parser.parse_args()
+    parser.add_argument("--evaluation-version", choices=EVALUATION_VERSIONS, default=DEFAULT_EVALUATION_VERSION,
+                        help=f"{EVAL_V2} (default; never scores a protected horizon) or {EVAL_V1} "
+                             "(refused while it would score a protected horizon)")
+    args = parser.parse_args(argv)
+
+    # M09 (O-M08-14): decided before the database is opened, so a refusal reads nothing.
+    try:
+        horizons = horizons_for(args.evaluation_version)
+    except ProtectedHorizonRefused as exc:
+        print(str(exc))
+        return EXIT_REFUSED
+    outcomes_table, evaluations_table = TABLES_BY_VERSION[args.evaluation_version]
+    print(f"Versiune evaluare: {args.evaluation_version} (orizonturi: {', '.join(horizons) or 'niciunul'})")
 
     if not os.path.exists(args.db):
         print(f"EROARE: baza nu exista: {args.db}")
@@ -300,6 +382,7 @@ def main() -> int:
     conn = resolve_db(args.db, apply=args.apply, allow_protected=allow_from_args(args), scratch=True)
     initialize_signal_schema(conn)
     initialize_signal_outcome_schema(conn)
+    initialize_signal_outcome_schema_v2(conn)
     repository = SignalRepository(conn)
 
     signal_rows = conn.execute(
@@ -309,7 +392,7 @@ def main() -> int:
     if not signal_rows:
         print("Niciun semnal de evaluat. Ruleaza intai 'Generate Signals (Phase 10)'.")
         if args.apply:
-            render_page(conn, args.page)
+            render_page(conn, args.page, evaluations_table)
             print(f"Pagina generata (goala): {args.page}")
         conn.close()
         return 0
@@ -319,7 +402,7 @@ def main() -> int:
     skipped_lookahead = 0
     skipped_unresolved = 0
 
-    for horizon, label_name in HORIZONS.items():
+    for horizon, label_name in horizons.items():
         labels = load_labels(conn, observation_ids, label_name)
         if not labels:
             continue
@@ -368,12 +451,12 @@ def main() -> int:
 
     for outcomes in all_outcomes.values():
         for outcome in outcomes:
-            persist_outcome(conn, outcome)
+            persist_outcome(conn, outcome, outcomes_table)
     for evaluation in evaluations:
-        persist_evaluation(conn, evaluation)
+        persist_evaluation(conn, evaluation, evaluations_table)
     conn.commit()
 
-    render_page(conn, args.page)
+    render_page(conn, args.page, evaluations_table)
     print(f"\nSCRIS: {total:,} rezultate, {len(evaluations):,} evaluari")
     print(f"Pagina generata: {args.page}")
     conn.close()

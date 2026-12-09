@@ -143,6 +143,14 @@ archive-aware shadow rehearsal, and an updated [release and rollback plan](RELEA
 locally; the branch is pushed only if the M06 push preconditions held; **not merged, not deployed**. Mission record:
 [`missions/M06_release_readiness_2026_12_02/`](missions/M06_release_readiness_2026_12_02/).
 
+## Mission M09 (2026-12-08)
+
+Data expansion: a local research store that is never published, SEC EDGAR and Alpaca connectors built against
+documented fixtures, the `universe-v1` rule, and an encrypted production-database publication (`db-publication-v2`).
+Part A is implemented and tested locally; **not deployed**. Design:
+[research/RESEARCH_STORE_DESIGN.md](research/RESEARCH_STORE_DESIGN.md). Mission record:
+[`missions/M09_data_expansion_2026_12_08/`](missions/M09_data_expansion_2026_12_08/).
+
 ## Maintaining this suite
 
 * Each topic has one canonical page; other pages link to it rather than repeating it.

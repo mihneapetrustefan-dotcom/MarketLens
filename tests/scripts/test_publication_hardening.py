@@ -26,11 +26,29 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from scripts import db_publication as cli  # noqa: E402
 from src.pipeline import db_publication as pub  # noqa: E402
+
+
+# M09 (A8): publish and bootstrap now refuse without an encryption key and publish only
+# db-publication-v2 assets. These tests exercise the publication protocol with a FIXED,
+# TEST-ONLY key supplied through the module's key hook; no environment variable is set.
+from src.pipeline import db_encryption as _db_encryption  # noqa: E402
+
+TEST_KEY = _db_encryption.EncryptionKey(bytes(range(32)))
+_KEY_HOOK = mock.patch.object(pub, "_default_key", lambda: TEST_KEY)
+
+
+def setUpModule():
+    _KEY_HOOK.start()
+
+
+def tearDownModule():
+    _KEY_HOOK.stop()
 from tests.scripts.test_td35_scope_b_publication import LocalRemote, git, load, make_db  # noqa: E402
 
 VERIFIER = pub.Identity("Research Pipeline", "91.1")

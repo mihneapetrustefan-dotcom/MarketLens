@@ -39,11 +39,13 @@ A venv contains absolute paths; never copy one between machines — rebuild it.
 ```powershell
 cd "<project>"
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -c constraints.txt
 ```
 
-`requirements.txt` pins the top-level packages only: `feedparser==6.0.14`, `pandas==3.0.5`,
-`yfinance==1.7.0`, `requests==2.34.2`. The full transitive set of the reference environment (33
+`requirements.txt` pins the packages the code imports. Since M09 (P14), `constraints.txt` pins the whole
+resolved set (transitive packages included, `certifi` and `tzdata` deliberately left current), and every
+workflow installs with `-c constraints.txt`. Earlier text, kept for history: `requirements.txt` pinned the
+top-level packages only: `feedparser==6.0.14`, `pandas==3.0.5`, `yfinance==1.7.0`, `requests==2.34.2`. The full transitive set of the reference environment (33
 packages) was recorded in the migration handover's `environment_pip_freeze.txt`. Installing packages
 contacts PyPI; do it only when intended. `src/modeling` and the point-in-time modules use only the
 standard library. [VERIFIED: `requirements.txt`]

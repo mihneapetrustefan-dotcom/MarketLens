@@ -229,6 +229,18 @@ class TestFullRun(_Fixture):
         rest = text.replace(line, "")
         self.assertNotRegex(rest, r"[0-9a-f]{40}")
 
+    def test_an_encrypted_v2_asset_is_named_like_a_v1_asset(self):
+        # M09 (A8): from the first db-publication-v2 publish the state names `marketlens-<sha>.db.enc`.
+        self.full(state=_state(asset=f"marketlens-{CHILD}.db.enc"))
+        _, text = self.run_main(_env())
+        self.assertIn(f"| Published asset | marketlens-{CHILD}.db.enc |", text)
+        self.assertIn(f"| Child pointer (sha256 prefix) | {CHILD[:12]} |", text)
+        for bad in (f"marketlens-{CHILD}.db.enc.exe", f"marketlens-{CHILD}.enc", f"marketlens-{CHILD}.db.ENC"):
+            with self.subTest(bad):
+                self.full(state=_state(asset=bad))
+                _, text = self.run_main(_env())
+                self.assertIn("| Published asset | n/a |", text)
+
     def test_an_unpublished_run_names_the_parent_only(self):
         self.full(state=_state(sha=PARENT))
         _, text = self.run_main(_env(publish="failure"))

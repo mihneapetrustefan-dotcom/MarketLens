@@ -78,11 +78,12 @@ jobs:
 
       # M04 (QB-014): project code runs below; its requirements are installed.
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       - name: Bootstrap the publication ledger
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
           EXPECTED_SHA256: ${{ github.event.inputs.expected_sha256 }}
         run: >
           python3 scripts/db_publication.py bootstrap --confirm BOOTSTRAP

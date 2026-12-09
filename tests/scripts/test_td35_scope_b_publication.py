@@ -30,6 +30,23 @@ import yaml  # noqa: E402
 
 from scripts import db_publication as cli  # noqa: E402
 from src.pipeline import db_publication as pub  # noqa: E402
+
+
+# M09 (A8): publish and bootstrap now refuse without an encryption key and publish only
+# db-publication-v2 assets. These tests exercise the publication protocol with a FIXED,
+# TEST-ONLY key supplied through the module's key hook; no environment variable is set.
+from src.pipeline import db_encryption as _db_encryption  # noqa: E402
+
+TEST_KEY = _db_encryption.EncryptionKey(bytes(range(32)))
+_KEY_HOOK = mock.patch.object(pub, "_default_key", lambda: TEST_KEY)
+
+
+def setUpModule():
+    _KEY_HOOK.start()
+
+
+def tearDownModule():
+    _KEY_HOOK.stop()
 from src.pipeline import run_ledger  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -56,6 +73,13 @@ def make_db(path, rows=(1,)):
 def load(path):
     with open(path, encoding="utf-8") as handle:
         return handle.read()
+
+
+def decrypted(asset_path, directory):
+    """M09 (A8): the plaintext of a published db-publication-v2 asset, decrypted with the TEST key."""
+    out = os.path.join(directory, os.path.basename(asset_path) + ".plain")
+    _db_encryption.decrypt_file(asset_path, out, TEST_KEY)
+    return out
 
 
 def git(*args, cwd=None):
@@ -171,9 +195,11 @@ class TestLedgerValidation(unittest.TestCase):
         self.corrupt(line + "\n\n")                          # empty line
 
     def test_unsupported_version_is_rejected(self):
+        # M09 (A8): v2 is now a supported schema (encrypted publications), so the
+        # unknown version used here is v3; v1 and v2 are the only accepted ones.
         entry = json.loads(self.lines(ledger_with(boot()))[0])
-        entry["schema"] = "db-publication-ledger-v2"
-        self.corrupt(self.rehash(entry) + "\n", "unsupported_version")
+        entry["schema"] = "db-publication-ledger-v3"
+        self.assertIn("db-publication-ledger-v2", self.corrupt(self.rehash(entry) + "\n", "unsupported_version"))
 
     def test_duplicate_entry_is_rejected(self):
         lines = self.lines(ledger_with(boot()))
@@ -271,29 +297,56 @@ class LocalRemote(unittest.TestCase):
 
 class TestAssets(LocalRemote):
     def test_asset_name_is_the_exact_sha256_of_the_file(self):
+        # M09 (A8): the asset is the ENCRYPTED container, named by the exact SHA-256 of
+        # the plaintext database; the ledger records the exact SHA-256 of the ciphertext.
         result = self.bootstrap()
         name = result["asset"]
+        with open(os.path.join(self.root, "operator", "seed.db"), "rb") as handle:
+            plaintext = handle.read()
+        self.assertEqual(name, f"marketlens-{sha(plaintext)}.db.enc")
+        self.assertTrue(pub.ENC_ASSET_PATTERN.match(name))
+        self.assertIsNone(pub.ASSET_PATTERN.match(name))
         with open(os.path.join(self.store.directory, name), "rb") as handle:
-            self.assertEqual(name, f"marketlens-{sha(handle.read())}.db")
-        self.assertTrue(pub.ASSET_PATTERN.match(name))
+            stored = handle.read()
+        self.assertNotIn(b"SQLite format 3", stored)                      # never plaintext
+        self.assertEqual(self.remote_ledger()[1].pointer["ciphertext_sha256"], sha(stored))
+        with open(decrypted(os.path.join(self.store.directory, name), self.root), "rb") as handle:
+            self.assertEqual(handle.read(), plaintext)
 
     def test_existing_identical_asset_is_accepted_not_replaced(self):
         db = make_db(os.path.join(self.root, "x.db"))
         digest = pub.sha256_file(db)
-        pub.ensure_asset(self.store, db, digest, self.root)
-        target = os.path.join(self.store.directory, pub.asset_name(digest))
+        first = pub.ensure_encrypted_asset(self.store, db, digest, TEST_KEY, self.root)
+        target = os.path.join(self.store.directory, pub.asset_name(digest, encrypted=True))
         before = os.stat(target).st_mtime_ns
-        self.assertEqual(pub.ensure_asset(self.store, db, digest, self.root), pub.asset_name(digest))
+        again = pub.ensure_encrypted_asset(self.store, db, digest, TEST_KEY, self.root)
+        self.assertEqual(again, first)                     # same name, same ciphertext digest: accepted
+        self.assertEqual(again["asset"], pub.asset_name(digest, encrypted=True))
         self.assertEqual(os.stat(target).st_mtime_ns, before)
 
     def test_same_name_with_different_bytes_is_rejected(self):
         db = make_db(os.path.join(self.root, "x.db"))
         digest = pub.sha256_file(db)
-        with open(os.path.join(self.store.directory, pub.asset_name(digest)), "wb") as handle:
-            handle.write(b"other bytes")
-        with self.assertRaises(pub.PublicationError) as ctx:
-            pub.ensure_asset(self.store, db, digest, self.root)
-        self.assertEqual(ctx.exception.reason, "asset_conflict")
+        target = os.path.join(self.store.directory, pub.asset_name(digest, encrypted=True))
+        other = make_db(os.path.join(self.root, "other.db"), (7,))
+        other_key = _db_encryption.EncryptionKey(bytes(range(1, 33)))
+        def write_other_bytes():
+            with open(target, "wb") as handle:
+                handle.write(b"other bytes")
+        cases = {
+            "not a container": write_other_bytes,
+            "a valid container of other content": lambda: _db_encryption.encrypt_file(other, target, TEST_KEY),
+            "the same content under another key": lambda: _db_encryption.encrypt_file(db, target, other_key),
+        }
+        for label, plant in cases.items():
+            with self.subTest(label):
+                plant()
+                planted = pub.sha256_file(target)
+                with self.assertRaises(pub.PublicationError) as ctx:
+                    pub.ensure_encrypted_asset(self.store, db, digest, TEST_KEY, self.root)
+                self.assertEqual(ctx.exception.reason, "asset_conflict")
+                self.assertEqual(pub.sha256_file(target), planted)       # never replaced
+                os.remove(target)
 
     def test_upload_verification_detects_corrupt_or_incomplete_content(self):
         class Truncating(pub.LocalDirStore):
@@ -302,7 +355,8 @@ class TestAssets(LocalRemote):
                     out.write(src.read()[:100])
         db = make_db(os.path.join(self.root, "x.db"))
         with self.assertRaises(pub.PublicationError) as ctx:
-            pub.ensure_asset(Truncating(os.path.join(self.root, "r2")), db, pub.sha256_file(db), self.root)
+            pub.ensure_encrypted_asset(Truncating(os.path.join(self.root, "r2")), db, pub.sha256_file(db),
+                                       TEST_KEY, self.root)
         self.assertEqual(ctx.exception.reason, "asset_conflict")
 
     def test_missing_asset_fails_closed(self):
@@ -374,7 +428,7 @@ class TestCompareAndSwap(LocalRemote):
         self.assertEqual(head, result_a["ledger_commit"])
         self.assertEqual(len(ledger.entries), 2)
         b_sha = pub.sha256_file(db_b)
-        self.assertTrue(self.store.exists(pub.asset_name(b_sha)))        # uploaded, harmlessly unreferenced
+        self.assertTrue(self.store.exists(pub.asset_name(b_sha, encrypted=True)))   # uploaded, harmlessly unreferenced
         self.assertNotIn(b_sha, ledger.published)
         self.assertEqual(load(state_b), state_b_before)           # B's state never claims publication
         # A reader now gets A's database, never B's.
@@ -574,7 +628,7 @@ class TestDurability(LocalRemote):
 
     def test_upload_alone_does_not_make_a_run_durable(self):
         boot = self.bootstrap_with(self.populated_db())
-        asset = os.path.join(self.store.directory, boot["asset"])
+        asset = decrypted(os.path.join(self.store.directory, boot["asset"]), self.root)   # M09: encrypted asset
         self.assertEqual(self.run_state(asset)[1], "confirmed")
         self.assertEqual(self.remote_ledger()[1].verified, {})
 

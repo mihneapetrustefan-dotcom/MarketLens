@@ -38,7 +38,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       # -t . fixează directorul top-level la rădăcina repo-ului.
       # Fără el, tests/scripts/ ar fi importat ca pachetul top-level

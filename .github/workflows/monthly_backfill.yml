@@ -36,6 +36,7 @@ jobs:
       - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         # TD-35 scope B: the current database is the asset named by the latest
         # publication entry on branch `db-publication-ledger`. The whole hash
         # chain is validated and the downloaded file must match its SHA-256.
@@ -45,7 +46,7 @@ jobs:
 
       # M04 (QB-014): project code runs below; its requirements are installed.
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       - name: Run Phase 1 migration
         run: python scripts/migrate_registries_to_canonical.py "$ML_DB"
@@ -54,6 +55,7 @@ jobs:
         id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
         # --clobber), verifies it, then moves the pointer with a NON-FORCE push
         # based on the ledger commit read at download. If another workflow

@@ -5870,3 +5870,41 @@ PR 6's `Tests` run 47687784557 failed: 7,380 tests, 1 failure, 187 skipped. The 
 - **Open, candidate for M09:** commits pushed by workflows (`daily.yml`, `pipeline.yml`, the rebuild) never run
   `Tests`, so the published-page test only runs when a person pushes or opens a pull request.
 
+
+## 2026-12-08 — M09 Part A: research store, encrypted publication, M08 carry-overs (local commit only; not pushed, not deployed)
+
+Mission records: `docs/quanonic/missions/M09_data_expansion_2026_12_08/` (`CHANGE_MANIFEST.md`, `OWNER_QUESTIONS.md`,
+`LEGACY_HEALTH.md`, `PART_A_REPORT.md`). Nothing below is deployed.
+
+- **Blocks the merge (O-M09-2).** In the workflows, the database download step runs before `pip install`. Under
+  `db-publication-v2` the download decrypts with `cryptography`, which is installed only by the later step. §2.6 allows
+  no step reordering in M09. Recommendation: move the install step before the download.
+- **Workflow comments (O-M09-7).** The publish steps' comments still say the asset is `.db`. From the first v2 publish
+  it is `.db.enc`. Not edited (§2.6).
+- **A9.2 (O-M08-15, D12 (a)), `feature-source-owner-v1`.** Stage 7 owns `event.independent_source_count`. Stage 7 was
+  chosen because its value is the one stored after a run today, so the stored state does not change. Existing
+  revision rows stay. TESTED.
+- **A9.1 (O-M08-14), `signal-eval-v2`.** It is the default and writes new v2 tables; the v1 rows are untouched. The
+  dashboard still reads v1 `signal_evaluations` (O-M09-8). TESTED.
+- **A9.5 (O-M08-6 (c), F11).** The two uploaded report files are counts only (`public-report-v1`). The 18 workflow
+  scripts that were not wrapped now print through `stage-output-filter-v1`. Open: the version-comparison report is
+  still appended to the public run summary and can hold up to 300 characters of database error text for a failed
+  section (O-M09-10). NOT VERIFIED whether a real run ever produced one.
+- **A9.6 (F12).** `render_page` refuses an unprojected payload. TESTED.
+- **A9.7.** `daily.yml`'s `reduce_database_size` step is an explicit skip (no row changes). `archive_articles.yml`
+  (dispatch only) still calls the script without an archive directory (O-M09-9).
+- **A9.8.** 7 local user paths in 5 M03–M05 records were replaced with `<user>`. None of those records is marked
+  append-only, so no append-only record still holds one. The M02–M07 `*_hashes.txt` lists are historical snapshots:
+  their digests of those 5 files no longer match the current files. This is expected and is not an integrity failure.
+- **A10 (D13, report only; `LEGACY_HEALTH.md`).** Evidence: the 10 most recent `daily.yml` runs (read-only logs).
+  - Yahoo Finance and CoinDesk fail as XML in 10 / 10 runs.
+  - The backtest queries yfinance with the stored ticker (no `-USD`, no BVB handling).
+  - The old backtest checked 0 of 1,437 due rows and still marked every one checked with no outcome, so those rows
+    are never retried (code reading).
+  - The legacy alert e-mail is rejected with SMTP 535 in 7 / 10 runs.
+  - `FINNHUB_API_KEY` and `ALPHA_VANTAGE_API_KEY` are not set.
+  - Owner decisions L1–L6 are listed, not taken.
+- **Pre-existing, seen while testing:** on a Windows console with code page 1252, `src/check_registry_collisions.py`
+  raises `UnicodeEncodeError` when its output is redirected (registry names with Romanian letters). UTF-8 output and
+  the Linux CI are unaffected. The output is byte-identical before and after the A9.5 wrap. TESTED.
+- **Still open from M08:** commits pushed by workflows never start `Tests`.

@@ -67,7 +67,7 @@ with `MANIFEST.sha256` (written and verified 1/1). Older snapshots untouched.
 
 | Item | Value |
 |---|---|
-| `_m05_realdata\<ts>` | `C:\Users\mihne\Documents\marketlens\_m05_realdata\20261201T115216Z\` |
+| `_m05_realdata\<ts>` | `C:\Users\<user>\Documents\marketlens\_m05_realdata\20261201T115216Z\` |
 | Code copies | `code_new` = `git archive 50e0517` (769 files); `code_old` = `git archive f224abc5689a…` (653 files); `code_reports` = `git archive 50e0517` + the six P4 exclusion files overlaid from the working tree (SHA-256 prefixes: `protected_content.py` f4a950f1de239893, `data_health_report.py` 4d303443a90c857a, `unique_index_migrations.py` 088435c1d184a003, `version_comparison_report.py` 4a7c576a192cac7d, `experience.py` 9b63b5b2b7eb409e, `audit_duplicate_comparisons.py` 433afb7829a6a2d8). No `data/`, `research/` or `docs/` in any copy |
 | Database copies that exist | **none** (all three deleted at post-flight; a resumed session has nothing to re-verify and must not re-download) |
 | Helpers (stdlib, `python -I`, session scratch directory; deleted after the commit) — SHA-256 prefixes | `regress.py` a335a8c4037d28d6, `shadow.py` 06c257f3e793010b, `reports.py` 6510d01d9c7b11c5, `compare.py` 2f24b9a91258858d, `colstats.py` 54a19ba451e036cf, `featdiff.py` 206b11da3d8a4c5a, `rerun_cmp.py` 1aa96d84a8f05ca0, `static.py` e378d6773459caf8, `pin.py` b1f159cdf1c316f0, `trig.py` 3d4e71a926d296c2, `remote_slug.py` 550d68d398ebe6f3, `dh_counts.py` 4f36dc55e6776a8d, `docapply.py` 11c520a1b0c03ce0, `regfix.py` d7b468819dbf9e1a |

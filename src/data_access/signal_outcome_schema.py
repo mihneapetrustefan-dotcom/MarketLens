@@ -108,3 +108,64 @@ def initialize_signal_outcome_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_cohort ON signal_evaluations(cohort_kind, cohort_value)")
 
     conn.commit()
+
+
+#: M09 (O-M08-14, owner decision (a)): `signal-eval-v2` writes BESIDE v1, never over it.
+#: Same columns as v1 plus `evaluation_version`; v1's tables and stored rows are untouched.
+SIGNAL_EVAL_V2_OUTCOMES = "signal_outcomes_v2"
+SIGNAL_EVAL_V2_EVALUATIONS = "signal_evaluations_v2"
+
+
+def initialize_signal_outcome_schema_v2(conn: sqlite3.Connection) -> None:
+    """Create the `signal-eval-v2` outcome and evaluation tables. Idempotent."""
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS {SIGNAL_EVAL_V2_OUTCOMES} (
+            signal_id           TEXT NOT NULL,
+            horizon             TEXT NOT NULL,   -- never a protected horizon (v2)
+            realized_return     REAL,
+            realized_direction  TEXT,
+            signal_direction    TEXT NOT NULL,
+            expected_return     REAL,
+            strength            REAL,
+            confidence          REAL,
+            direction_correct   INTEGER,
+            error               REAL,
+            absolute_error      REAL,
+            strategy_id         TEXT,
+            strategy_version    TEXT,
+            market_regime       TEXT,
+            event_type          TEXT,
+            confidence_bucket   TEXT,
+            label_name          TEXT,
+            measured_at         TEXT,
+            scored_at           TEXT NOT NULL,
+            evaluation_version  TEXT NOT NULL DEFAULT 'signal-eval-v2',
+            PRIMARY KEY (signal_id, horizon)
+        )
+    """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS {SIGNAL_EVAL_V2_EVALUATIONS} (
+            evaluation_id       TEXT PRIMARY KEY,
+            cohort_kind         TEXT NOT NULL,
+            cohort_value        TEXT NOT NULL,
+            horizon             TEXT NOT NULL,   -- never a protected horizon (v2)
+            sample_size         INTEGER NOT NULL DEFAULT 0,
+            instrument_count    INTEGER,
+            hit_rate            REAL,
+            mean_return         REAL,
+            median_return       REAL,
+            mean_absolute_error REAL,
+            mean_expected_return REAL,
+            return_stdev        REAL,
+            baseline_hit_rate   REAL,
+            beats_baseline      INTEGER,
+            small_sample        INTEGER NOT NULL DEFAULT 0,
+            notes_json          TEXT NOT NULL DEFAULT '[]',
+            evaluated_at        TEXT NOT NULL,
+            evaluation_version  TEXT NOT NULL DEFAULT 'signal-eval-v2'
+        )
+    """)
+    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_outcomes_v2_horizon ON {SIGNAL_EVAL_V2_OUTCOMES}(horizon)")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_evaluations_v2_cohort "
+                 f"ON {SIGNAL_EVAL_V2_EVALUATIONS}(cohort_kind, cohort_value)")
+    conn.commit()

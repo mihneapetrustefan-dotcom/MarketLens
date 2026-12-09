@@ -12,15 +12,23 @@ protocol, the ledger format and the hash recipe.
     verify-durability   right after `download`, before any other write:
                         Stage 2 durability verification of the latest
                         populate run; queues ledger events.
-    publish             upload the database as marketlens-<sha256>.db,
-                        verify it, then compare-and-swap the pointer with a
-                        NON-FORCE push based on the ledger commit recorded
-                        at download.  (writers)
+    publish             encrypt the database (db-publication-v2, AES-256-GCM),
+                        upload it as marketlens-<sha256>.db.enc, verify it,
+                        then compare-and-swap the pointer with a NON-FORCE
+                        push based on the ledger commit recorded at download.
+                        (writers)  REFUSES without a valid key.
     status              resolve and print the pointer (read-only).
     bootstrap           OPERATOR ONLY, once: create the ledger branch.
 
+Encryption key (M09, D3): `--key-file <file>` (local tools; the owner's
+`_secrets/db_encryption.key`) or the environment variable DB_ENCRYPTION_KEY
+(workflows, from the GitHub secret). publish and bootstrap refuse without a
+valid key; download needs it only when the pointer is an encrypted (v2)
+asset. The key is never printed.
+
 Exit codes: 0 success / nothing to publish; 2 usage; 3 refused (fail
-closed: missing or corrupt ledger, missing asset, digest mismatch, ...);
+closed: missing or corrupt ledger, missing asset, digest mismatch, missing
+or malformed key, a research store, ...);
 4 compare-and-swap rejected (stale: NOT published); 1 unexpected error.
 There is no flag that skips verification, falls back to the legacy
 `db-latest/marketlens.db`, forces a push or retries with a new parent.
@@ -49,6 +57,17 @@ def _store(args) -> pub.AssetStore:
     return pub.GhReleaseStore(args.repo or os.environ.get("GITHUB_REPOSITORY", ""), args.release_tag)
 
 
+def _key(args, required: bool):
+    """The encryption key, or None when it is optional and absent. Malformed: refused (fail closed)."""
+    from src.pipeline import db_encryption as enc
+    if not required and not args.key_file and not os.environ.get(enc.KEY_ENV, "").strip():
+        return None                              # download: needed only if the pointer is encrypted
+    try:
+        return enc.load_key(key_file=args.key_file) if args.key_file else pub._default_key()
+    except enc.EncryptionError as exc:
+        raise pub.PublicationError(exc.reason, exc.detail) from None
+
+
 def _state_path(args) -> str:
     return args.state or (os.path.abspath(args.db) + ".publication-state.json")
 
@@ -71,6 +90,8 @@ def main(argv=None) -> int:
     parser.add_argument("--workflow-run", default=None)
     parser.add_argument("--expected-sha256", default=None, help="bootstrap: operator-confirmed digest")
     parser.add_argument("--confirm", default="", help="bootstrap: must be exactly BOOTSTRAP")
+    parser.add_argument("--key-file", default=None,
+                        help="encryption key file (base64, 32 bytes); default: $DB_ENCRYPTION_KEY")
     args = parser.parse_args(argv)
     if args.command != "status":
         # Checked, not rewritten: the path the caller gave stays the path used.
@@ -79,18 +100,21 @@ def main(argv=None) -> int:
 
     git = pub.GitLedger(args.git_dir, args.remote)
     try:
+        if args.command in ("publish", "bootstrap"):
+            pub.refuse_research_store(args.db)       # M09 D2: before the database is opened at all
         if args.command == "status":
             resolved = pub.resolve(git)
             print(json.dumps({"ledger_commit": resolved.commit, "sha256": resolved.sha256, "asset": resolved.asset,
-                              "entries": len(resolved.ledger.entries)}))
+                              "encrypted": resolved.encrypted, "entries": len(resolved.ledger.entries)}))
         elif args.command == "download":
-            state = pub.download(git, _store(args), args.db, _state_path(args))
+            state = pub.download(git, _store(args), args.db, _state_path(args), key=_key(args, required=False))
             print(f"DOWNLOADED verified {state['asset']} (sha256 {state['sha256']}) at ledger {state['ledger_commit']}")
         elif args.command == "verify-durability":
             outcome = pub.verify_durability(git, args.db, _state_path(args),
                                             pub.Identity.from_env(args.workflow, args.workflow_run))
             print(f"DURABILITY: {json.dumps(outcome, sort_keys=True)}")
         elif args.command == "publish":
+            key = _key(args, required=True)          # M09 A8.5: no key, no publish (before anything else)
             # M02 (QB-168): a database carrying orders placed through the MOCK
             # transport is never published: a later real run would restore them
             # as IBKR orders and query, reconcile and resolve them at the venue.
@@ -106,7 +130,7 @@ def main(argv=None) -> int:
                       f"it is not published", file=sys.stderr)
                 return pub.EXIT_FAIL_CLOSED
             result = pub.publish(git, _store(args), args.db, _state_path(args),
-                                 pub.Identity.from_env(args.workflow, args.workflow_run))
+                                 pub.Identity.from_env(args.workflow, args.workflow_run), key=key)
             if result["status"] == "unchanged":
                 print(f"NOTHING TO PUBLISH: database unchanged since download (sha256 {result['sha256']})")
             elif result["status"] == "events_recorded":
@@ -117,7 +141,8 @@ def main(argv=None) -> int:
             if args.confirm != "BOOTSTRAP":
                 raise pub.PublicationError("usage", "bootstrap requires --confirm BOOTSTRAP")
             result = pub.bootstrap(git, _store(args), args.db, args.expected_sha256 or "",
-                                   pub.Identity.from_env(args.workflow, args.workflow_run))
+                                   pub.Identity.from_env(args.workflow, args.workflow_run),
+                                   key=_key(args, required=True))
             print(f"BOOTSTRAPPED {result['asset']} at ledger {result['ledger_commit']}")
         return pub.EXIT_OK
     except pub.PublicationError as exc:
@@ -127,4 +152,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from src.safety.stage_output import public_stage_output  # M09 A9.5 (F11): printed output only
+    with public_stage_output():
+        raise SystemExit(main())

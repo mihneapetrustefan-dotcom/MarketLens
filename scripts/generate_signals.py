@@ -351,6 +351,12 @@ def main() -> int:
 
     active = len(repository.active_signals())
     print(f"\nSCRIS. Semnale active in baza: {active:,}")
+    # M09 (P15, run-metrics-v1): counts only, for the run health summary. No-op off a runner.
+    from src.pipeline.run_metrics import write_stage_counts
+    write_stage_counts("s10", {"signal_candidates": report.candidates_generated,
+                               "signals_created": report.signals_created,
+                               "signal_duplicates": report.duplicates_skipped,
+                               "signals_suppressed": report.signals_suppressed})
     conn.close()
     return 0
 

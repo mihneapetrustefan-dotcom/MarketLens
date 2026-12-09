@@ -82,6 +82,7 @@ jobs:
       - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         # TD-35 scope B: the current database is the asset named by the latest
         # publication entry on branch `db-publication-ledger`. The whole hash
         # chain is validated and the downloaded file must match its SHA-256.
@@ -90,7 +91,7 @@ jobs:
         run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       - name: Run daily pipeline
         env:
@@ -136,8 +137,13 @@ jobs:
           echo "Archiving SKIPPED: the canonical news sync did not succeed (QB-018)." >> "$GITHUB_STEP_SUMMARY"
           echo "The rows stay in articles; the next run syncs and archives them." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Keep database size under control (safety net)
-        run: python scripts/reduce_database_size.py --keep-days 14 "$ML_DB"
+      # M09 A9.7: this step ran scripts/reduce_database_size.py WITHOUT --archive-dir. The M03
+      # guard (QB-025, O-M03-5) never prunes raw_articles without an archive directory, so every
+      # run deleted nothing and only ran VACUUM (no row changed). It is now an explicit skip, and
+      # still no row changes. The archive step above runs VACUUM itself when it moves rows. The
+      # script and its guard are unchanged (reduce_db_size.yml still runs it on dispatch).
+      - name: Keep database size under control (explicit skip, M09 A9.7)
+        run: echo "reduce_database_size skipped by design (M09 A9.7); raw_articles is never pruned without an archive directory (M03 QB-025), so this step changed no row."
 
       - name: Commit and push article archives (BEFORE the database is published)
         # The archive step moved old articles out of the database into
@@ -171,6 +177,7 @@ jobs:
         id: publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ENCRYPTION_KEY: ${{ secrets.DB_ENCRYPTION_KEY }}
         # TD-35 scope B: uploads marketlens-<sha256>.db (never overwrites, never
         # --clobber), verifies it, then moves the pointer with a NON-FORCE push
         # based on the ledger commit read at download. If another workflow

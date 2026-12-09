@@ -238,7 +238,11 @@ class TestBothDataFormatsRender(unittest.TestCase):
         self.assertIsNotNone(navigation)
         referenced = set(re.findall(r"D\.([A-Za-z_][A-Za-z0-9_]*)", navigation.group(1)))
         for payload in (self.old, self.new):
-            html = DashboardGenerator().render_page(payload)
+            # M09 A9.6 (F12): render_page refuses these historic, unprojected payloads; the
+            # template fill itself must still cope with both formats.
+            with self.assertRaises(dash.UnprojectedPayload):
+                DashboardGenerator().render_page(payload)
+            html = DashboardGenerator._render_unchecked(payload)
             self.assertEqual(_data_of(html), json.loads(dash.strict_json(payload)))
             self.assertEqual(sorted(k for k in referenced if k not in payload), [])
 

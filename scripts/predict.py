@@ -202,6 +202,10 @@ def main() -> int:
               f"  ({age}d old)")
 
     if not predictions:
+        if args.apply:
+            # M09 (P15, run-metrics-v1): a run that wrote nothing records 0. No-op off a runner.
+            from src.pipeline.run_metrics import write_stage_counts
+            write_stage_counts("s09", {"predictions_written": 0})
         line("NOTHING TO SCORE")
         print("  Every eligible observation already carries a prediction from")
         print("  this model. Use --rescore to redo them, or run the upstream")
@@ -215,6 +219,9 @@ def main() -> int:
         return 0
 
     written = save_predictions(conn, predictions)
+    # M09 (P15, run-metrics-v1): counts only, for the run health summary. No-op off a runner.
+    from src.pipeline.run_metrics import write_stage_counts
+    write_stage_counts("s09", {"predictions_written": written})
     line("WRITTEN")
     print(f"  {written:,} prediction(s)")
     print()
