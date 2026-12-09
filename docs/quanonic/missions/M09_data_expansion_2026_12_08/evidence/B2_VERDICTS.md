@@ -21,9 +21,15 @@ current day).
 | WIN | 816 | 797 | 19 (the last 19 before the Form 25) | 0 |
 | TWTR | 1,718 | 1,718 | 0 | 0 |
 | CTXS | 1,698 | 1,698 | 0 | 0 |
-| **Total** | **11,151** | **11,131** | 20 | |
+| RAD (Rite Aid) | 1,970 | 1,885 | 85: 75 from 2019-01-02 to 2019-04-18, and the 10 after the trading suspension (2023-10-17 → 2023-10-30) | 0 |
+| **Total** | **13,121** | **13,016** | 105 | |
 
-Coverage **99.82%**, above the D6 threshold (95%). By the D6 rule, **EODHD is not recommended for bars.** The 15 active
+RAD's reference is its Form 25-NSE of 2023-10-31 (the public submissions JSON fetched in B1; the 2018 Form 25-NSE of the
+same CIK concerns another listing, since the common stock traded until 2023-10-16). As for the other bankruptcy
+suspensions, the last session before the Form 25 is an upper bound. *B5 correction (independent review): the first
+version of this table left RAD out without a reason and gave 99.82% over 9 names.*
+
+Coverage **99.20%** over the 10 delisted or reorganised names, above the D6 threshold (95%). By the D6 rule, **EODHD is not recommended for bars.** The 15 active
 names and the two controls have a bar on all 2,749 sessions 2016-01-04 … 2026-12-08, every bar from feed `sip`, none on
 a non-session day.
 
@@ -32,8 +38,8 @@ before the FB → META (2022) and PCLN → BKNG (2018) renames. The vendor maps 
 
 Two gaps in the sample's other series:
 
-- **RAD:** 75 sessions without a bar from 2019-01-02. The quality report counts them as missing sessions (never
-  imputed). The cause is NOT VERIFIED (registered as a debt item).
+- **RAD:** 75 sessions without a bar from 2019-01-02 (in the D6 table above). The quality report counts them as
+  missing sessions (never imputed). The cause is NOT VERIFIED (registered as a debt item).
 - **S:** 123 sessions without a bar in the first half of 2021, between Sprint's last trade and SentinelOne's first.
   The two are different companies spliced under one symbol (§3).
 
@@ -84,10 +90,16 @@ symbols (`docs.alpaca.markets/reference/stockbars`, read 2026-12-09).
 | `FB`, `asof=-` | 1,986 | 0 | 2016-01-04 → 2026-12-08 | Meta to 2022-06, then another security using `FB` from 2025 |
 
 The sample bars run sent no `asof`, so the vendor used the current day. The stored series for `S` and `SHLD` still mix
-two companies. `universe-v1` never
-uses them: two vendor securities hold `S`, so it is `ambiguous-symbol` (2026-12-08) or `uncertain-security-type`, and
-both `SHLD` records are the ETF. A research reader must not use those series. Per-security `asof` is owner question
-O-M09-15.
+two companies. In the sample `universe-v1` does not use them: two vendor securities hold `S`, so it is
+`ambiguous-symbol` (2026-12-08) or `uncertain-security-type`, and both `SHLD` records are the ETF. A research reader
+must not use those series. Per-security `asof` is owner question O-M09-15.
+
+**This protection is not general (B5 correction, independent review).** `ambiguous-symbol` needs two vendor
+securities holding the symbol. The vendor's symbol intervals carry no dates (`vendor-asset-master-current`), and the
+asset master lacks 8 of the 10 delisted sample names (§2). When a ticker's earlier company is absent and one current
+security holds it, a bars request without `asof` can return the earlier company's bars under that symbol (measured
+for `S`), and `universe-v1` attributes them to the current holder, which can then be a member on dates before it
+existed. Not guarded in `universe-v1`; O-M09-15 now covers the universe as well as bar-based features.
 
 **Zero-volume bars.** After trading stops the vendor returns carry-forward bars (volume 0, the previous close).
 `universe-v1` now ignores them (`zero-volume-not-a-trade`, Part B fix, TESTED); before the fix they kept a delisted
@@ -95,9 +107,11 @@ name eligible for up to the stale-price limit.
 
 ## 4. Corporate actions (VERIFIED, 11 requests)
 
-793 actions for the 31 symbols, 2016–2026: 776 cash dividends, 7 forward splits, 3 reverse splits, 4 name changes. The
+793 stored action rows for the 31 symbols, 2016–2026: 790 distinct actions (776 cash dividends, 7 forward splits,
+3 reverse splits, 4 name changes) and 3 repeated records of actions already stored (the reader's `as_of` view keeps
+each action once). The
 name changes are METV and META (2022), RADCQ (2023) and XOM (2026-07-02). The XOM record is consistent with the SEC
-finding in §6: CIK 34088 lists no ticker today. There are 3 repeated actions and no duplicates.
+finding in §6: CIK 34088 lists no ticker today. The quality report finds no other duplicate.
 
 - **Spin-offs and mergers are not requested.** `alpaca.ACTION_TYPES` asks for splits, dividends and name changes only
   (A3 scope). For example, GE's 2023 and 2024 spin-offs are not in the store. Whether the vendor returns them is NOT
@@ -112,7 +126,7 @@ finding in §6: CIK 34088 lists no ticker today. There are 3 repeated actions an
 | Earliest headline the source returns (any window from 2015) | **2026-04-29T02:31:18Z**. Every yearly window 2015–2025, and 2016-03, returned 0 items |
 | Market-wide rate, 2026-11-09 … 2026-11-15 (213 pages) | 10,610 headlines, all with symbols: **1,516 a day** on average; weekdays 1,842–2,134, weekend 368–465 |
 | The 31 sample symbols, per month | 2016-03: 0 · 2026-07: 803 · 2026-08: 614 · 2026-09: 627 · 2026-11: 666 |
-| Per sample symbol, 2026 (quality report) | 22 of 31 symbols have headlines (minimum 3, median 84.5, maximum 369). The 9 without: CELG, TWX, XLNX, ATVI, JCP, TWTR, CTXS, SHLD and SPY. RAD (6) and WIN (3) have 2026 headlines although those companies were delisted years earlier. Headlines are tagged by symbol, so a reused ticker attracts another issuer's news (which issuer: NOT VERIFIED), the same hazard as §3 |
+| Per sample symbol, 2026 (quality report) | 22 of 31 symbols have headlines (minimum 3, median 84.5, maximum 369). The 9 without: CELG, TWX, XLNX, ATVI, JCP, TWTR, CTXS, SHLD and SPY. RAD (6) and WIN (3) have 2026 headlines although those companies were delisted years earlier and no security in the vendor asset master holds those symbols today. Headlines are tagged by symbol; which issuer they concern is NOT VERIFIED (the same symbol hazard as §3) |
 
 **D7 cannot be met from this source on this plan.** A headline backfill from 2016 returns nothing before 2026-04-29.
 The cause (plan limit or source depth) is NOT VERIFIED. Owner question O-M09-14.

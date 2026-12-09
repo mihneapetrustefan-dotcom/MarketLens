@@ -430,9 +430,11 @@ def _public_section(key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         view["by_identity"] = [{"model_version": v, "feature_set_version": f, "models": n, "feature_policy": p}
                                for (v, f, p), n in sorted(merged.items())]
     elif key == "window_reuse":
-        # The window keys are research date ranges: counts only.
-        view["windows_counted"] = len(body.get("windows") or [])
-        view["windows_whose_count_rises"] = body.get("windows_whose_count_rises")
+        # The window keys are research date ranges: counts only. The count keys avoid the
+        # words "window" and "horizon": `public-exposure-v1` reads 20 or 60 under such a key as a
+        # protected horizon, so a real count of 20 or 60 would make the view refuse itself (M09 B5 review).
+        view["reuse_keys_counted"] = len(body.get("windows") or [])
+        view["reuse_keys_whose_count_rises"] = body.get("windows_whose_count_rises")
     elif key == "unexpectedness":
         view.update(_counts({k: v for k, v in body.items() if k != "status"}))
     else:

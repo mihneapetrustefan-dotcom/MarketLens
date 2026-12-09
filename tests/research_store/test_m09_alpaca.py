@@ -118,6 +118,31 @@ class TestAlpaca(unittest.TestCase):
         self.assertEqual(resumed.calls[0]["params"]["page_token"], "token-page-2")
         self.assertEqual(counts["items"], 1)
 
+    def test_a_window_done_before_news_window_v2_is_fetched_again(self):
+        # M09 B5 review: the v1 window lost its last day, so its "done" checkpoint (and any page
+        # token it left) must not stop or steer a v2 fetch of the same dates.
+        from src.research_store.alpaca import NEWS_WINDOW_RULE, _scope
+        self.assertEqual(NEWS_WINDOW_RULE, "news-window-v2")
+        old_scope = _scope("alpaca-news", ["ALPH"], "2016-01-01", "2016-01-31")
+        with ResearchStoreWriter(self.path) as writer:
+            writer.checkpoint(source="alpaca-news", scope_key=old_scope, state="done", run_id="r0",
+                              counts={"items": 1})
+        transport = FakeTransport({NEWS_PATH: [ok_json(NEWS_PAGE_1), ok_json(NEWS_PAGE_2)]})
+        with ResearchStoreWriter(self.path) as writer:
+            counts = ingest_news(_client(transport), writer, symbols=["ALPH"], start="2016-01-01",
+                                 end="2016-01-31", run_id="r1")
+        self.assertNotIn("skipped", counts)
+        self.assertEqual(counts["pages"], 2)
+        self.assertNotIn("page_token", transport.calls[0]["params"])
+        self.assertEqual(transport.calls[0]["params"]["end"], "2016-02-01T00:00:00Z")
+        # ...and a v2 window that is done is skipped as before.
+        again = FakeTransport({NEWS_PATH: []})
+        with ResearchStoreWriter(self.path) as writer:
+            counts = ingest_news(_client(again), writer, symbols=["ALPH"], start="2016-01-01",
+                                 end="2016-01-31", run_id="r2")
+        self.assertEqual(counts.get("skipped"), "window already done")
+        self.assertEqual(again.calls, [])
+
     def test_bars_raw_with_feed_and_session_dates(self):
         transport = FakeTransport({BARS_PATH: [ok_json(BARS_PAGE)]})
         source = AlpacaPriceSource(_client(transport), feed="sip")

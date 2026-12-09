@@ -141,8 +141,8 @@ class TestPublicView(Case):
                          sum(f["outcomes"]["rows_by_version"].values()))
         self.assertEqual(s["outcomes"]["direction_result_v1_vs_v2"], f["outcomes"]["direction_result_v1_vs_v2"])
         self.assertEqual(s["outcomes"]["direction_result_v1_vs_v2"]["disagree"], 1)
-        self.assertEqual(s["window_reuse"], {"status": "ok", "windows_counted": 2,
-                                             "windows_whose_count_rises": f["window_reuse"]["windows_whose_count_rises"]})
+        self.assertEqual(s["window_reuse"], {"status": "ok", "reuse_keys_counted": 2,
+                                             "reuse_keys_whose_count_rises": f["window_reuse"]["windows_whose_count_rises"]})
         self.assertEqual(s["unexpectedness"], f["unexpectedness"])
         self.assertEqual(s["corroboration"], {"status": "absent", "missing": f["corroboration"]["missing"]})
         self.assertEqual(view["excluded"], {"rule": full["excluded"]["rule"],
@@ -186,6 +186,25 @@ class TestPublicView(Case):
         markdown = vcr.to_markdown(view)
         self.assertEqual(pr.public_report_problems(view, markdown), [])
         self.assertNotIn(PLANT, (json.dumps(view) + markdown).lower())
+
+    def test_window_counts_of_20_or_60_are_published(self):
+        # M09 B5 review: 20 and 60 are protected horizons under a "window" or "horizon" key, so
+        # the window-reuse counts use other key names; a real count of 20 or 60 must not stop the report.
+        for windows, rising in ((20, 60), (60, 20)):
+            report = self.full_report()
+            report["sections"]["window_reuse"] = {
+                "status": "ok", "windows": [{"window": f"{PLANTED_WINDOW}-{i}"} for i in range(windows)],
+                "windows_whose_count_rises": rising}
+            view = vcr.public_report(report)
+            self.assertEqual(view["sections"]["window_reuse"], {
+                "status": "ok", "reuse_keys_counted": windows, "reuse_keys_whose_count_rises": rising})
+            self.assertEqual(pr.public_report_problems(view, vcr.to_markdown(view)), [])
+        with mock.patch.object(vcr, "build_report", return_value=report):
+            code, printed = self.run_main(["--db", self.db, "--out", self.out])
+        self.assertEqual(code, 0, printed)
+        view, json_text, markdown = self.files(self.out)
+        self.assertEqual(view["sections"]["window_reuse"]["reuse_keys_counted"], 60)
+        self.assert_public(json_text, markdown, printed)
 
     def test_the_full_report_would_fail_the_rule(self):
         # Why O-M09-10 was needed: the pre-M09 output carries the protected names and free text.

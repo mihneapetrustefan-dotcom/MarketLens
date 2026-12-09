@@ -114,6 +114,13 @@ class TestUniverse(unittest.TestCase):
         bars("AMBX", "2015-09-01", "2016-07-29", 15.0, 1_000_000)
         sec_ticker("AMBX", "0000888888")
         sec_ticker("AMBX", "0000999999")
+        # renamed after an earlier asset-master fetch: its old symbol now belongs to another SEC issuer
+        security("alpaca:RNL", "NEWL", "Newlink Holdings")
+        interval("OLDL", "alpaca:RNL")
+        bars("NEWL", "2015-09-01", "2016-07-29", 15.0, 1_000_000)
+        sec_ticker("OLDL", "0000555555")
+        w.add_filing_8k(accession="0000555555-16-000001", cik="0000555555", form="8-K", filed_date="2016-01-15",
+                        acceptance_datetime="2016-01-15T21:30:00Z", fetched_at=FETCHED)
         # zero-volume carry-forward bars after the last trade (2016-03-15), as the vendor returns them
         security("alpaca:ZVL", "ZVL", "Zero Volume Corp. Common Stock", status="inactive")
         bars("ZVL", "2015-09-01", "2016-03-15", 25.0, 400_000)
@@ -210,6 +217,13 @@ class TestUniverse(unittest.TestCase):
         ambiguous = self.reasons("2016-02-01")["alpaca:AMB"]
         self.assertEqual(ambiguous["reason"], "uncertain-security-type")    # two CIKs hold the ticker
         self.assertEqual(ambiguous["inputs"]["ciks"], [])
+
+    def test_the_cik_link_uses_the_current_ticker_only(self):
+        # M09 B5 review: a former symbol of the security never links it to the CIK now holding that symbol.
+        row = self.reasons("2016-02-01")["alpaca:RNL"]
+        self.assertEqual(row["reason"], "uncertain-security-type")
+        self.assertNotIn("cik_link", row["inputs"])
+        self.assertEqual(row["inputs"]["ciks"], [])
 
     def test_zero_volume_carry_forward_bars_are_not_trades(self):
         self.assertTrue(self.reasons("2016-03-14")["alpaca:ZVL"]["member"])

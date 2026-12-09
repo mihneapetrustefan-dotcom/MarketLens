@@ -162,6 +162,7 @@ entirely.
 | O-M09-15 | Reused tickers: bars without `asof` splice two companies | M10 bar-based features | per-security `asof` requests in M10 |
 | O-M09-16 | Corporate actions: spin-offs and mergers are not requested | M10 adjusted returns | add the types in a new connector version in M10 |
 | O-M09-17 | Universe membership storage: every evaluated security, every session | nothing (no runbook step builds it) | store members plus per-reason counts per session |
+| O-M09-18 | The `sec-current-ticker-v1` CIK link (added in Part B, after G1) and what SEC confirmation proves | M10 use of the universe | accept the link as a bounded relaxation; count members admitted through SEC confirmation in the quality report |
 
 ## O-M09-12 — SEC path for the full history
 
@@ -191,8 +192,8 @@ enumeration. **Recommendation:** (a) now and (b) in M10.
   TWTR, CTXS, RAD and Sears' SHLD. Today `SHLD` is an ETF.
 - Of 10,925 inactive common stocks, 10,503 carry the current exchange label `OTC`. Under `static-reference` they are
   excluded as `exchange-not-allowed`, even on dates when they were listed on NYSE or Nasdaq.
-- Bar coverage itself is good: 99.82% of the delisted names' listed sessions, by symbol. D6 therefore does not
-  recommend EODHD for bars.
+- Bar coverage itself is good: 99.20% of the 10 delisted names' listed sessions, by symbol (corrected in B5 from
+  99.82%, which left RAD out). D6 therefore does not recommend EODHD for bars.
 
 Consequence: `universe-v1` in `static-reference` mode is survivorship-biased. It keeps delisted names only when the
 vendor still lists them with their old exchange (in the sample, CELG and XLNX).
@@ -232,12 +233,22 @@ and a new owner approval). **Recommendation:** (a).
 - `FB` returns another security from 2025.
 
 With an `asof` date inside the company's own life, each request returns exactly one company. The M09 bars run
-requests by symbol without `asof`. `universe-v1` never uses an
-ambiguous symbol (it is excluded), but the stored series exist, and a reader could use them.
+requests by symbol without `asof`. `universe-v1` excludes a symbol that two vendor securities hold
+(`ambiguous-symbol`), but the stored series exist, and a reader could use them.
+
+**The universe is affected too (B5 correction, independent review).** `ambiguous-symbol` needs two vendor holders.
+The vendor's symbol intervals carry no dates, and the asset master lacks most delisted companies (O-M09-13). When a
+ticker's earlier company is absent and one current security holds the ticker, a request without `asof` can return
+the earlier company's bars, and `universe-v1` attributes them to the current holder: it can be a member on dates
+before it existed. The earlier text said that `universe-v1` never mixes two companies' bars; that holds only when
+both are vendor securities. Nothing in M09 uses the universe, so no stored result depends on it except the 8 sample
+sessions (where the sample's 31 symbols show no such case: `S` is ambiguous, `SHLD` is an ETF).
 
 **Recommendation:** in M10, request bars per security with an explicit `asof` inside the security's symbol interval
 (a new connector version beside v1), and mark the M09 symbol-level series of reused tickers as unusable in the quality
-report.
+report. Until then, add a guard in a new universe version (for example, no membership before the first SEC filing of
+the linked CIK, or before the first bar fetched with a per-security `asof`); `universe-v1` stays as it is beside it.
+**Blocks:** M10 bar-based features **and** M10 use of the universe.
 
 ## O-M09-16 — Spin-offs and mergers are not requested
 
@@ -261,3 +272,32 @@ runbook step builds the universe today.
 **Options.** (a) Members only, plus per-session counts by reason. (b) Every row, but monthly rebalance sessions only.
 (c) Keep as is. **Recommendation:** (a) in M10, as a storage rule beside `universe-v1` (the membership rule itself
 does not change).
+
+## O-M09-18 — The `sec-current-ticker-v1` CIK link and what SEC confirmation proves (B5, independent review)
+
+**What it is.** `universe-v1` admits an `uncertain` vendor security only when its CIK filed an 8-K before the cutoff.
+Vendor securities carry no CIK. Part B (C-34) added `sec-current-ticker-v1`: an **active** vendor security takes the
+CIK of an exact match of its **current** ticker in SEC's current ticker list, when exactly one CIK holds that ticker.
+Inactive securities are never linked. After the B5 review the link uses the current ticker only, never an older symbol
+of the same security (TESTED).
+
+**Why it is a question.** The link uses today's SEC ticker list for past dates: a second use of current-state data
+beside the three attributes of the O-M09-1 decision (security type, exchange, symbol intervals). The G1 decision
+covered those three only. `RESEARCH_STORE_DESIGN.md` §2.3 first listed the link under the OWNER DECISION label; it is
+now marked as pending this question.
+
+**What confirmation proves.** An 8-K filer is a domestic SEC registrant. Most registered funds and foreign private
+issuers do not file 8-K, but some royalty trusts, partnerships and commodity trusts do. A confirmed `uncertain` name
+is therefore a registrant, not proven common stock. In B2, 2,099 active `uncertain` securities on NYSE, Nasdaq or NYSE
+American could be confirmed this way; how many of them are not common stock is NOT VERIFIED.
+
+**Related (fails closed).** With zero-volume bars ignored, a full-day halt that the vendor reports as a zero-volume
+bar makes the name `insufficient-history` until the 60-session window passes it.
+
+**Options.** (a) Accept the link as a bounded relaxation of `static-reference` (fourth attribute), labelled in every
+membership row (`inputs.cik_link`, already stored). (b) Drop the link: `uncertain` names then enter only with a CIK
+from another source, so most NYSE common stocks stay out (B2 §2). (c) Replace it in M10 with point-in-time ticker
+history from SEC filings.
+
+**Recommendation:** (a) for M09, with a count in the quality report of members admitted through SEC confirmation, and
+(c) in M10. **Blocks:** M10 use of the universe.

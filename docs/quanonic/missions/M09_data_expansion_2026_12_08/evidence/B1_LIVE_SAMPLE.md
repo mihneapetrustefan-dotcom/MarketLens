@@ -38,7 +38,7 @@ every hard case:
 
 ## Request ledger (B1.2): every request, every status class
 
-Caps: SEC 2,000, Alpaca 1,500 (§2.4). SEC ran at ≤ 8 requests/s with the declared User-Agent (loaded at run time
+Caps: SEC 2,000, Alpaca 1,500 (mission prompt B1, request budget). SEC ran at ≤ 8 requests/s with the declared User-Agent (loaded at run time
 from `sec_contact.env`); Alpaca ran at ≤ 150 requests/min with the **paper** keys.
 
 | Vendor | Run | Requests | 2xx | 403 | 404 | 429 | 5xx | network |

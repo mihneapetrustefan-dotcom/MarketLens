@@ -8,9 +8,11 @@ the previous session plus the documented bar lag (`knowable_at <= T-1 session`):
 
 1. security type `common_stock` (rules `security-type-rules-v1` on the vendor asset
    name and symbol), or `uncertain` CONFIRMED by SEC data: the linked CIK filed an 8-K
-   accepted before the cutoff (domestic registrants file 8-K; foreign private issuers
-   and funds do not). ETFs/ETNs, funds, ADRs, preferreds, warrants, units, rights and
-   debt are excluded; an unconfirmed `uncertain` is excluded with its reason;
+   accepted before the cutoff. An 8-K filer is a domestic SEC registrant: foreign private
+   issuers and most registered funds file none, but some trusts and partnerships do, so a
+   confirmed name is a registrant, not proven common stock (owner question O-M09-18).
+   ETFs/ETNs, funds, ADRs, preferreds, warrants, units, rights and debt are excluded;
+   an unconfirmed `uncertain` is excluded with its reason;
 2. listed on NYSE, Nasdaq or NYSE American (Alpaca `NYSE`, `NASDAQ`, `AMEX`);
 3. prior raw close >= $5 (the last bar, at most 5 sessions old);
 4. median raw dollar volume (close x volume, both raw) over the prior 60 sessions >= $5M,
@@ -22,9 +24,13 @@ the previous session plus the documented bar lag (`knowable_at <= T-1 session`):
    dates they qualified (the input is the store, which keeps inactive assets).
 
 Symbols map to securities through `rs_symbol_history` intervals; a symbol held by two
-securities on the same date is `ambiguous-symbol` (excluded), so a reused ticker never
-mixes two companies' bars. Only the evaluated vendor's own securities can hold a symbol:
-SEC symbology rows (`cik:` keys) never count as a second holder (M09 B2 fix).
+securities on the same date is `ambiguous-symbol` (excluded). Only the evaluated vendor's
+own securities can hold a symbol: SEC symbology rows (`cik:` keys) never count as a second
+holder (M09 B2 fix). LIMIT (M09 B5 review): this keeps two companies' bars apart only when
+both are vendor securities. The vendor's intervals carry no dates and its asset master
+lacks most delisted companies, so when one current security holds a reused ticker, bars
+of the ticker's earlier company (returned by a request without `asof`) are attributed to
+it. Not guarded here; owner question O-M09-15.
 
 Zero-volume bars are not trades. The vendor returns carry-forward bars (volume 0, the
 previous close) after trading stops, for example after a delisting (measured in M09 B1).
@@ -32,10 +38,11 @@ They are ignored: they never count as a session with a price, a prior close or a
 (`zero-volume-not-a-trade`, fail closed).
 
 SEC confirmation of an `uncertain` type needs a CIK. An ACTIVE vendor security takes the CIK
-of an exact current-ticker match in SEC symbology (`sec-current-ticker-v1`) when exactly one
-CIK holds that ticker; inactive securities are never linked this way (their ticker may since
-have been reused). Static-reference only (O-M09-1); a missing or ambiguous link stays
-unconfirmed and excluded.
+of an exact match of its CURRENT ticker in SEC symbology (`sec-current-ticker-v1`) when exactly
+one CIK holds that ticker; an older symbol of the security is never used, and inactive
+securities are never linked this way (a ticker may since have been reused). Static-reference
+only; added after the O-M09-1 decision, so it is owner question O-M09-18. A missing or
+ambiguous link stays unconfirmed and excluded.
 
 CLASSIFICATION MODE. Security type, listing exchange and symbol intervals come from
 vendor/SEC reference files fetched today, so they are not knowable in the past. Mode
@@ -196,14 +203,12 @@ def build_membership(reader: ResearchStoreReader, as_of_date: str, *, source: st
         own = intervals_by_key.get(key, [])
         symbols = sorted({row["symbol"] for row in own} | ({sec["symbol"]} if sec.get("symbol") else set()))
         ciks = sorted({row["cik"] for row in own if row.get("cik")} | ({sec["cik"]} if sec.get("cik") else set()))
-        if not ciks and sec.get("status") == "active":
-            linked = set()
-            for symbol in symbols:
-                found = sec_ciks_by_symbol.get(symbol, set())
-                if len(found) == 1:
-                    linked |= found
-            if len(linked) == 1:
-                ciks = sorted(linked)
+        if not ciks and sec.get("status") == "active" and sec.get("symbol"):
+            # The exact CURRENT ticker only (M09 B5 review): an older symbol of this security, kept
+            # from an earlier asset-master fetch, may since belong to another issuer in SEC data.
+            found = sec_ciks_by_symbol.get(sec["symbol"], set())
+            if len(found) == 1:
+                ciks = sorted(found)
                 inputs["cik_link"] = SEC_LINK_RULE
         inputs["ciks"] = ciks
 

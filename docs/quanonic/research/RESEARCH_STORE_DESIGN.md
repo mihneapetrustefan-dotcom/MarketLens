@@ -86,9 +86,12 @@ Three rules added in Part B, from the live sample:
   day's midnight UTC; a date-only `start` becomes that day's midnight UTC (TESTED). Before the fix, every month window
   lost its last day.
 - **Symbol mapping (`asof`).** The bars connector sends no `asof`, so the vendor maps the symbol as of the current day.
-  For a reused ticker that splices two companies (measured for `S` and `SHLD`). `universe-v1` excludes such a symbol as
-  `ambiguous-symbol`, but the stored series exist, and research code must not use the series of a reused ticker.
-  Per-security `asof` requests are owner question O-M09-15.
+  For a reused ticker the series can splice two companies (measured for `S` and `SHLD`). `universe-v1` excludes a
+  symbol only when two vendor securities hold it (`ambiguous-symbol`). The vendor's symbol intervals carry no dates and
+  the asset master lacks most delisted companies, so when one current security holds a reused ticker, the earlier
+  company's bars are attributed to it (NOT guarded in `universe-v1`; B5 correction after the independent review).
+  Research code must not use the series of a reused ticker. Per-security `asof` requests and a universe guard are owner
+  question O-M09-15.
 
 ### 2.3 The one named relaxation: static reference data (O-M09-1, OWNER DECISION: `static-reference`)
 
@@ -102,14 +105,17 @@ At gate G1 the owner chose `static-reference`. Every membership row records its 
 `ResearchStoreReader.static_reference()` is the only read that ignores `knowable_at`, and it is documented as reference
 data, not point-in-time.
 
-**The bounds of the relaxation.** It covers exactly four attributes, and only these:
+**The bounds of the relaxation.** The owner's G1 decision covers the first three attributes below. The fourth was added
+in Part B, after G1 (C-34), and is **pending owner question O-M09-18** (B5 correction after the independent review). The
+relaxation covers these four attributes and nothing else:
 
 1. the security type and its basis (`security-type-rules-v1`);
 2. the listing exchange;
 3. the symbol ↔ security intervals;
-4. the CIK link of an **active** security by its exact current ticker in SEC symbology (`sec-current-ticker-v1`), and
-   only when one CIK holds that ticker. An inactive security is never linked this way, because its ticker may since
-   have been reused.
+4. *(pending O-M09-18)* the CIK link of an **active** security by its exact **current** ticker in SEC symbology
+   (`sec-current-ticker-v1`), and only when one CIK holds that ticker. An older symbol of the same security is never
+   used, and an inactive security is never linked this way, because a ticker may since have been reused. An SEC 8-K
+   confirms a registrant, not common stock (O-M09-18).
 
 Those attributes may only **exclude** a security or **link** it to a CIK. They never supply a price, a volume, a date
 or an event:
@@ -229,8 +235,10 @@ JSON) are listed in `sec_edgar.py` (8 requests a second, declared User-Agent).
 - O-M09-12: SEC submissions for incremental updates (M10).
 - O-M09-13: survivorship in the security master (§2.3).
 - O-M09-14: news history from 2026-04-29 only (D7 not achievable from this source).
-- O-M09-15: per-security `asof` requests for reused tickers.
+- O-M09-15: per-security `asof` requests for reused tickers, and a universe guard against attributing an earlier
+  company's bars to a ticker's current holder.
 - O-M09-16: spin-offs and mergers in the corporate actions.
 - O-M09-17: how universe membership is stored (every evaluated security per session today).
+- O-M09-18: the `sec-current-ticker-v1` CIK link (added after G1) and what SEC confirmation proves.
 
 See `missions/M09_data_expansion_2026_12_08/OWNER_QUESTIONS.md`.

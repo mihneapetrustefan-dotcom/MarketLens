@@ -22,8 +22,11 @@ What the check refuses:
   * a value that is not a number, a boolean, None, plain text, a list or a dict.
 
 Categorical values read from a database (an outcome word, a status, a reason
-code) go through `code()`: a value outside `CODE` becomes "(other)", so free
-text can never pass as a category.
+code) go through `code()`: a value outside `CODE` becomes "(other)". `CODE`
+admits short lowercase text (up to 40 characters, with spaces, dots and
+parentheses), so `code()` keeps out long, mixed-case, path-like and NEVER-class
+text, but not every free text: use it only on columns that hold codes
+(M09 B5 review).
 
 The full report stays available on a developer machine only, behind the
 scripts' explicit `--owner-detail` flag, which `refuse_owner_detail_on_runner`

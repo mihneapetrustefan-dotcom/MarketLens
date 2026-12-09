@@ -145,6 +145,9 @@ def parse_asset(row: dict) -> ListedAsset:
 
 
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+#: What a date-only news window means (`news_window_end`). It is part of the news checkpoint scope,
+#: so a window marked done under an earlier meaning is fetched again (M09 B5 review).
+NEWS_WINDOW_RULE = "news-window-v2"
 
 
 def news_window_start(value) -> str:
@@ -296,7 +299,10 @@ def _scope(prefix: str, symbols: Optional[List[str]], start: str, end: str) -> s
 
 def ingest_news(client: AlpacaClient, writer, *, symbols: Optional[List[str]], start: str, end: str,
                 run_id: str) -> dict:
-    scope = _scope("alpaca-news", symbols, start, end)
+    # The scope names the window rule: a checkpoint written before `news-window-v2` (scope
+    # "alpaca-news:...") lost the last day of its window, so it never skips or resumes a v2 window.
+    # Re-fetched items are stored once (same fact hash).
+    scope = _scope(f"alpaca-news-{NEWS_WINDOW_RULE}", symbols, start, end)
     counts = {"pages": 0, "items": 0, "inserted": 0, "duplicate": 0}
     latest = writer.latest_checkpoint("alpaca-news", scope)
     if latest and latest["state"] == "done":
@@ -413,6 +419,6 @@ def ingest_assets(source: PriceSource, writer, *, run_id: str) -> dict:
 
 
 __all__ = ["AlpacaClient", "AlpacaPriceSource", "AlpacaFormatError", "parse_news_item", "parse_bars_page",
-           "news_window_start", "news_window_end",
+           "news_window_start", "news_window_end", "NEWS_WINDOW_RULE",
            "parse_actions_page", "parse_asset", "bar_session_date", "ingest_news", "ingest_bars",
            "ingest_actions", "ingest_assets"]

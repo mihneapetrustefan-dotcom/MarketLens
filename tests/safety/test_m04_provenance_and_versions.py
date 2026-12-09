@@ -233,7 +233,8 @@ class TestVersionComparisonReport(unittest.TestCase):
         self.assertEqual(outcomes["rows_by_version"], {"v1": 2, "v2": 2})       # the 20d rows never read
         self.assertEqual(outcomes["direction_result_v1_vs_v2"]["disagree"], 1)
         reuse = report["sections"]["window_reuse"]
-        self.assertEqual(reuse["windows_whose_count_rises"], 2)
+        # M09 (O-M09-10): `--out` receives the counts-only public view; its count keys avoid "window".
+        self.assertEqual(reuse["reuse_keys_whose_count_rises"], 2)
         self.assertIn("resolver-context-v2", report["not_computable_here"])
         self.assertEqual(report["sections"]["unexpectedness"]["outcomes"], 2)  # the 20d row never read
         self.assertEqual(report["sections"]["signal_identity"]["status"], "ok")

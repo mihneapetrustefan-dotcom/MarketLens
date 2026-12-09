@@ -5953,3 +5953,36 @@ Nothing below is deployed.
   Both paths agree on 249 of 249 filings. Full-history trade-off: O-M09-12.
 - **Pre-existing, seen while measuring.** Two Alpaca documentation pages disagree on whether historical SIP data needs
   a subscription. On the account used, SIP daily bars from 2016 were returned.
+
+## 2026-12-09 (second entry today) — M09 B5: independent review, fixes and record corrections (local work; not pushed, not deployed)
+
+Mission records: `docs/quanonic/missions/M09_data_expansion_2026_12_08/` (`evidence/B5_VERIFICATION.md`,
+`CHANGE_MANIFEST.md` C-46..C-52, `OWNER_QUESTIONS.md` O-M09-15 and O-M09-18). The entry above stays as written; this
+entry corrects it where the review found it wrong.
+
+- **Review.** A fresh read-only reviewer checked `origin/main`..HEAD (`dd62954`..`e319523`): APPROVE WITH FINDINGS,
+  nothing blocking. No guard weakened; the workflow diff is exactly §2.6 items 1–6; publish cannot upload plaintext;
+  the store cannot be published or committed; production ingests no M09 data; no secret, e-mail or user path.
+- **Corrections to the Part B records:**
+  - D6 bar coverage is **99.20% over 10 delisted names**. The earlier 99.82% covered 9 and left RAD out without a
+    reason. The verdict (EODHD not recommended for bars) is unchanged.
+  - **Reused tickers.** The entry above says `universe-v1` excludes the spliced symbols. That holds for `S` and `SHLD`
+    only. `ambiguous-symbol` needs two vendor holders; the vendor intervals carry no dates and the asset master lacks
+    most delisted companies. When one current security holds a reused ticker, the earlier company's bars are
+    attributed to it, and it can be a member before it existed. Not guarded in `universe-v1`; O-M09-15 now covers the
+    universe.
+  - The `sec-current-ticker-v1` CIK link was listed under the O-M09-1 OWNER DECISION label, but it was added after
+    G1. It is new owner question O-M09-18.
+  - Corporate actions: 790 distinct actions in 793 stored rows (3 repeated records).
+- **Fixed in B5 (TESTED):**
+  - the version-comparison public view refused itself when a window-reuse count was 20 or 60;
+  - the news checkpoint scope did not name the window rule, so a window done before `news-window-v2` would be skipped;
+  - the CIK link matched any symbol of a security, not only its current ticker.
+- **Recorded, not fixed:**
+  - `public_report.code()` admits short lowercase free text (docstring corrected; use it only on code columns);
+  - an SEC 8-K confirms a registrant, not common stock: some trusts and partnerships file 8-Ks (O-M09-18);
+  - a full-day halt reported as a zero-volume bar makes a name `insufficient-history` until the 60-session window
+    passes it (fails closed);
+  - `.gitignore` has no rule for a renamed copy of the research store (`*.db`) or SQLite sidecar files inside the
+    working tree. The store lives outside the repository by design and publication refuses it, but nothing scans
+    tracked files for the store marker.
