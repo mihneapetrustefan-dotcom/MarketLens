@@ -170,3 +170,86 @@ filters). This file is the one path not listed, because it cannot hold its own i
 | `tests/scripts/test_publication_hardening.py` | `1fd27db96cc7ad32a522a1f328e5b4de0130ffd4` |
 | `tests/scripts/test_td35_b4_b5_remediation.py` | `bd416181bcb670c9f4169b0916d605c700b3f779` |
 | `tests/scripts/test_td35_scope_b_publication.py` | `e0a086bb94ae9ad314f431515520f44f39c7206b` |
+
+# Part B (B5, recorded 2026-12-09 19:20 UTC)
+
+Recorded just before the B5 records commit with the same helpers (`baseline_m09.py`, `changeset_blobs_m09.py`; stdlib
+only, `python -I`, outside the repository). Protected paths: `os.stat` only, as in Part A.
+
+## B.1 Code
+
+| Ref | Commit | Tree |
+|---|---|---|
+| `origin/main` (`git ls-remote` after CI-parity run 2: the same) | `dd629540ead61a8e81708f6102c0c73ff8b2923c` | `cecd4311e3bb5a488087abd30e4d9e85e05b61f2` |
+| `HEAD` before the records commit (the review fixes) | `d7f1f1ed8ba7b7bfdbe077557f1ca0b1772b6244` | `2ef9cbdfad8fa05c36a066dd23b66c2b0396233a` (= the CI-parity run 2 tree) |
+| The B5 merge | `e3195237bc745277d28f51ba532f26c33005acda` | `312a70bf59077c9ed09aeadb271e9d9499b5f6d1` (= the CI-parity run 1 tree) |
+
+## B.2 Protected paths — metadata only
+
+**Identical to `BASELINE_HASHES.md` §2** (VERIFIED, entry by entry, at 18:21 UTC and again at 19:20 UTC): the same existence,
+kind, size or direct-entry count, and mtime for all 15 entries. The 5 untracked protected files unchanged and never
+staged.
+
+## B.3 The Part B change set
+
+The git blob id of every path changed from `f462a73` (Part A) to the records commit, as git stores it, except the two
+files the B5 merge brought from `origin/main` (`docs/index.html`, `data/archives/articles_2026-10.jsonl.gz`) and this
+file. The check after the commit is in `COMMIT_RECORD.md`.
+
+53 paths:
+
+| Path | Git blob id |
+|---|---|
+| `.github/workflows/archive_articles.yml` | `f4aa04ba903c49d73a3dc676285ef120ebbd3859` |
+| `.github/workflows/backfill_article_entities.yml` | `eb89406ad1b7b2fd7f44073325f23fa8feaf7fb1` |
+| `.github/workflows/bootstrap_db_publication.yml` | `f504c5d7967969eb183d44db77cc2401754c29fe` |
+| `.github/workflows/build_event_studies.yml` | `afd9a14c52bf5eff77723591fa8036393e548fe3` |
+| `.github/workflows/build_research_observations.yml` | `d1bafd9904a337ec9cde79a5dc550e49d0667400` |
+| `.github/workflows/cache_price_candles.yml` | `59237135acde3d9a72e5db0c04da1336528d3cd9` |
+| `.github/workflows/compute_features.yml` | `055acacfcc92c54a5194e636ebb694d8d323addf` |
+| `.github/workflows/daily.yml` | `55261c23dddac3e2326206c741aac2f088774a81` |
+| `.github/workflows/evaluate_portfolio_risk.yml` | `f977b2c345aec2e84535acc07a11ff084cb7aee7` |
+| `.github/workflows/evaluate_signals.yml` | `a3ade1638e4091f6b0e095f0724562a652ce7cda` |
+| `.github/workflows/fuse_events.yml` | `dcf91337772fc10aafebd951ed5999f9a991769b` |
+| `.github/workflows/generate_signals.yml` | `99ffabd6f2a95667a8f742b1568f0ae1b2a2d577` |
+| `.github/workflows/migrate_phase1.yml` | `bd5e9febfdca3a1d861a9e9082967b87d97c23e0` |
+| `.github/workflows/monthly_backfill.yml` | `bd5e9febfdca3a1d861a9e9082967b87d97c23e0` |
+| `.github/workflows/pipeline.yml` | `d457c7902f86836e7036db796a0ebbc0d88b93ab` |
+| `.github/workflows/populate_events.yml` | `9b6e344f5c1df3947b4a1d1d6694b848919ce512` |
+| `.github/workflows/predict.yml` | `049b4ddc3fb48a4af8c7fe6da34f71f5a171afb5` |
+| `.github/workflows/rebuild_dashboard.yml` | `3f7faf8213f50824280d4fe548a43584fcdc3b59` |
+| `.github/workflows/reduce_db_size.yml` | `eeef73fbf4fa419786de1fda51115a662479802b` |
+| `.github/workflows/run_backtest.yml` | `1d671c84ae6e4c8f7208fa3ba9091593e254af2a` |
+| `.github/workflows/run_paper_session.yml` | `866f2e7d79565bb0d08544666c70efca03a8b090` |
+| `.github/workflows/run_trading_loop.yml` | `9aa48f69dad134fc023f91e4611579d22d1586a4` |
+| `.github/workflows/train_models.yml` | `4171b3fc33e0844567b94218ae4f1d5f31fd165c` |
+| `.github/workflows/verify_phases.yml` | `1cf480ab00d055db42c59cd8e1c189aeb563f4e9` |
+| `.github/workflows/version_comparison.yml` | `509f13908e70ae113a6d950fec1cffaab00e244f` |
+| `docs/TECHNICAL_DEBT_REGISTER.md` | `3e1498db4e3b8deb41b1e605f62cb8aef6dcacab` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/00_MISSION_REPORT.md` | `17f0212501b7d746618f745470a050786be0de89` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/CHANGE_MANIFEST.md` | `6d752f882294cf0ea110de29bcc3e4a69635f7fb` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/CHECKPOINT.md` | `193fade3523a0d3db6de027657c03975417d2ea9` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/COMMIT_RECORD.md` | `4f3f578a29980c5035d05d9332c64d47bb403fae` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/OWNER_QUESTIONS.md` | `1237a20b6f7b4e427ff2222646f4a481fda95c51` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/PART_A_REPORT.md` | `65a869445656a388e1673ea7c5d8328ef096a0cc` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/RUNBOOK_RESEARCH_BACKFILL.md` | `a6ba488d248457f01e5af6d9fcb8c5f3f38c704a` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/evidence/A1_SIZING.md` | `db2666b4b4d84c44ec8a3400ca06e71b8fb79161` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/evidence/B1_LIVE_SAMPLE.md` | `f9bed1763eb943756485df3c3ff332669eb74a75` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/evidence/B2_VERDICTS.md` | `2fc01af9816008793ae53366116257c4adff7cef` |
+| `docs/quanonic/missions/M09_data_expansion_2026_12_08/evidence/B5_VERIFICATION.md` | `7a0686f4d6344fa660ee0ba12e92ea7ace13d94a` |
+| `docs/quanonic/research/RESEARCH_STORE_DESIGN.md` | `a0c6d5a8e83c886b8d0ddb811ee7732b8c423ef9` |
+| `scripts/research_backfill.py` | `ea97e1b9b0f9e61e3bf318c455de679e606a9527` |
+| `scripts/version_comparison_report.py` | `cb790364d732947b06ab6ab1a52ddcc77c01de72` |
+| `src/research_store/alpaca.py` | `587d7151405c4e041658a8dc714451c86d6f0d6f` |
+| `src/research_store/sizing.py` | `dd9f5902d20d7d7d7e815625f6cc1904f88aa69a` |
+| `src/research_store/universe.py` | `809801de490a31a9562b3451226365bc79fa0c24` |
+| `src/safety/public_report.py` | `f37b855da4a6823e04931ef54f0cd63c8bb5151b` |
+| `tests/research_store/test_m09_alpaca.py` | `60472fbd911ec8efd58cf42b1b5bb9a6adb483f7` |
+| `tests/research_store/test_m09_backfill_cli.py` | `7da0c44584325ef163d66dbf44cf13f22d49a4f5` |
+| `tests/research_store/test_m09_sizing.py` | `2ce0a06ad059e670771775840465e4d31e4d28f2` |
+| `tests/research_store/test_m09_universe.py` | `95779ec1edcd40133a4c9c22ee05d1702c1b4c4f` |
+| `tests/safety/test_m04_provenance_and_versions.py` | `5c3c62aad2f36115690f8561bb6989ad4a5acdcb` |
+| `tests/safety/test_m09_reduce_step.py` | `113b41ecb78172b8feec159e318db32831a3f16b` |
+| `tests/safety/test_m09_version_comparison_public.py` | `de56f1a940a52380627af5486537da9762681155` |
+| `tests/scripts/test_m09_db_encryption.py` | `d6d72c7dd5f5623a51376810a82d72b603d1dd44` |
+| `tests/scripts/test_td35_scope_b_publication.py` | `493034c33e4568813e12d7b0166a89d12f86d1ae` |

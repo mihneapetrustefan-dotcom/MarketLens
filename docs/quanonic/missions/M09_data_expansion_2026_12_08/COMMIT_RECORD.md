@@ -31,3 +31,35 @@ Nothing here is pushed unless a section says so.
 | `main` | moved from `3887c45` to `8ba69b9` before the commit: 6 bot commits changing only `data/archives/articles_2026-10.jsonl.gz` and `docs/index.html`. The remote-tracking ref was updated by a background fetch at 2026-12-09 09:51 UTC, not by a mission command. The branch is ahead 2 / behind 6 against `origin/main`; the merge is B5 |
 | Not done | **nothing pushed** (`git ls-remote` shows no remote branch); no pull request |
 | Uncommitted after the commit | this section, `PART_A_REPORT.md` and the G1 rows of `CHECKPOINT.md` (C-30). They record the commit id, so they go into the next commit |
+
+## B5 — the Part B commit (VERIFIED, 2026-12-09)
+
+| Item | Value |
+|---|---|
+| Instruction | Mission prompt B5 and §2.7 (local commits on the M09 branch); the owner's resume phrase and addendum of 2026-12-09 |
+| Commit | `ec4f6b0f3836aa2e5294f783fe9b9a54504cb779` `M09 Part B: live sample verdicts, measured sizing, G1 owner decisions`; tree `ff07c466c23e9e625b594ea3a7e52ccbb001dae3`; parent `f462a73`; committed 2026-12-09 18:18 UTC. 49 files (4 added, 45 modified), +1,696 / −202 lines, including the Part A records written after `f462a73` (C-30). Author and committer noreply |
+| Staging | explicit paths only (49, `git add --pathspec-from-file`); nothing else staged; the 5 untracked protected files never staged |
+| Scan (the staged set) | first pass 2 hits: a protected predictor name written as a literal in the new O-M09-10 test. Fixed by taking the names from the script; second pass 49 files, 1,696 added lines, **0 hits** |
+| Tests before it | targeted: `tests/research_store/` 115 OK; the M09 safety set 56 OK; the new test module 9 OK after the scan fix |
+| Noreply | PASS (values not printed) |
+
+## B5.1 — the merge of `origin/main` (VERIFIED, 2026-12-09)
+
+| Item | Value |
+|---|---|
+| Instruction | Mission prompt B5.1 (`git fetch`, `git merge origin/main`, a merge commit) |
+| Fetch | `origin/main` = `dd629540ead61a8e81708f6102c0c73ff8b2923c`, unchanged since B0 |
+| Merge | `git merge --no-ff origin/main`: `e3195237bc745277d28f51ba532f26c33005acda` `Merge origin/main into quanonic-m09-data-expansion (M09 B5)`, parents `ec4f6b0` and `dd62954`; tree `312a70bf59077c9ed09aeadb271e9d9499b5f6d1`. It brought 2 files (`docs/index.html`, `data/archives/articles_2026-10.jsonl.gz`); neither is on the branch, so **no conflict**. Ahead 4, behind 0 |
+| Noreply | PASS |
+
+## B5.4 — the review-fix commit (VERIFIED, 2026-12-09)
+
+| Item | Value |
+|---|---|
+| Instruction | Mission prompt B5.4 ("fix the confirmed findings with tests, then re-run step 2") |
+| Commit | `d7f1f1ed8ba7b7bfdbe077557f1ca0b1772b6244` `M09 B5: independent review fixes and record corrections`; tree `2ef9cbdfad8fa05c36a066dd23b66c2b0396233a`; parent `e319523`; committed 2026-12-09 18:46 UTC. 15 files, +240 / −55 lines (C-46..C-51) |
+| Staging | explicit paths only (15); the staged list equalled the modified files; the 5 untracked protected files never staged |
+| Scan (the staged set) | 15 files, 240 added lines, **0 hits** |
+| Tests before it | targeted: `tests/research_store/` 117 OK; the M09 safety set with `test_m04_provenance_and_versions` 69 OK; the new CIK-link test fails on the previous `universe.py` and passes on the fix |
+| Noreply | PASS |
+| Not done | nothing pushed; no pull request |

@@ -6,7 +6,7 @@
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m09-data-expansion` (from `origin/main` `3887c45`; tracks `origin/main`, see `COMMIT_RECORD.md`) |
-| Status | Part A committed (`f462a73`). G1 passed (owner addendum, 2026-12-09). Part B committed (`ec4f6b0`), merged with `origin/main` (`e319523`); B5 review fixes next in a local commit, then CI parity on it, records, pre-push summary. Nothing pushed |
+| Status | Part A committed (`f462a73`). G1 passed (owner addendum, 2026-12-09). Part B committed (`ec4f6b0`), merged with `origin/main` (`e319523`), review fixes committed (`d7f1f1e`), CI parity run 2 passed (the known non-ok only), records committed. **Waiting for exactly `APPROVE M09 PUSH`.** Nothing pushed |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m09_helpers\` (`ci_parity_m09.py`, `baseline_m09.py`; Part B scripts and outputs in `partB\`); CI-parity workspaces in `_m09_ci_parity\`; sample store `_research_store\sample\` |
 | Next step | see the last row below |
 
@@ -55,11 +55,14 @@
 | B3a workflows and reports | DONE (TESTED) | O-M09-2 reorder in 24 jobs + `TestInstallBeforeDownload`; O-M09-7 comments (20 lines; the `daily.yml` concurrency-block comment kept, frozen fingerprint); O-M09-9 archive skip; O-M09-10 `version-comparison-public-v1` (9 new tests, 215 OK over 10 modules); workflow tests 69 OK; A8 set 243 OK (803 s); diff classifier merge base → working tree: items 1–6 only, 0 unexplained, 0 YAML problems (Part B alone: items 4–6) |
 | B3 records | DONE | `CHANGE_MANIFEST.md` C-32..C-45, `OWNER_QUESTIONS.md` (G1 decisions, O-M09-12..17), `RESEARCH_STORE_DESIGN.md` (O-M09-1 relaxation, Part B rules, documentation read), `TECHNICAL_DEBT_REGISTER.md` (appended) |
 | B4 optional cross-check | NOT DONE (optional, "only if useful") | not performed: it needs a §2.1(c) copy of the production database, and no Part B verdict depends on it. Agreement of the sample with the production events and price cache: NOT VERIFIED |
-| B5 | IN PROGRESS | see the B5 rows below |
+| B5 | DONE up to the push | see the B5 rows below |
 | B5 commit | DONE (VERIFIED) | `ec4f6b0` `M09 Part B: live sample verdicts, measured sizing, G1 owner decisions` (49 files, parent `f462a73`); staged scan 0 hits after one fix (a test literal of a protected predictor name, now taken from the script); noreply PASS. `COMMIT_RECORD.md` |
 | B5.1 merge | DONE (VERIFIED) | `git fetch origin`: `origin/main` `dd62954` (unchanged since B0). `git merge --no-ff origin/main`: `e319523`, no conflict (`origin/main` changed only `docs/index.html` and one article archive, no overlap with the branch); ahead 4, behind 0 |
 | B5.2 checks | DONE on `e319523` (VERIFIED) | actionlint 1.7.12: only the pre-existing `pipeline.yml:75:19`; Pages guard 5 OK; exposure audit of a public page built outside the repository from an empty synthetic database: 0 NEVER-class hits; CI parity run 1 on `e319523`. `evidence/B5_VERIFICATION.md` |
 | B5.3 scan | DONE (VERIFIED) | `origin/main..HEAD`: 143 files, 14 hits, all false positives (the 11 of Part A, 3 × the public noreply attribution address in the M08 commit record); noreply PASS on all 4 commits |
 | B5.4 review | DONE: APPROVE WITH FINDINGS | fresh read-only reviewer; checks 1–6 PASS; 3 should-fix record findings and 5 code notes; dispositions in `evidence/B5_VERIFICATION.md`; fixes C-46..C-51 (3 code fixes TESTED, record corrections, new O-M09-18) |
-| B5 fixes commit, CI parity run 2 | NEXT | local commit of the review fixes (scan, noreply), then CI parity on it, records commit, pre-push summary; wait for exactly `APPROVE M09 PUSH` |
+| B5 fixes commit | DONE (VERIFIED) | `d7f1f1e` `M09 B5: independent review fixes and record corrections` (15 files, parent `e319523`); staged scan 0 hits; noreply PASS. `COMMIT_RECORD.md` |
+| B5.2 CI parity run 2 | DONE (VERIFIED) | on `d7f1f1e` (its own tree `2ef9cbdf` = merged with `origin/main` `dd62954`): **7,476 tests, 1 non-ok = the known Windows capture-lock test, 155 skipped; registry collisions exit 0**; +3 = the three new tests. Run 1 on `e319523`: 7,473, the same non-ok. `evidence/B5_VERIFICATION.md` |
+| B5.8 report and records | DONE | `00_MISSION_REPORT.md`, `evidence/B5_VERIFICATION.md`, `COMMIT_RECORD.md`, `POSTFLIGHT_HASHES.md` (Part B), this file; in the records commit (id in `COMMIT_RECORD.md`) |
+| B5.5 pre-push summary | NEXT | shown to the owner; then wait for exactly `APPROVE M09 PUSH`. After it: `git push -u origin quanonic-m09-data-expansion`, `gh pr create` with the B5.7 checklist (item 0 first); never merge |
 | D15 | POST-MERGE OWNER CHECK | the 2026-12-13 `pipeline.yml` run has not happened (today 2026-12-09). Read-only: the latest scheduled run (2026-12-09 14:30 UTC, success) has no HTTP 403 in its log |

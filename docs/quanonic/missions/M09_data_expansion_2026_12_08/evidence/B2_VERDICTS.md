@@ -21,7 +21,7 @@ current day).
 | WIN | 816 | 797 | 19 (the last 19 before the Form 25) | 0 |
 | TWTR | 1,718 | 1,718 | 0 | 0 |
 | CTXS | 1,698 | 1,698 | 0 | 0 |
-| RAD (Rite Aid) | 1,970 | 1,885 | 85: 75 from 2019-01-02 to 2019-04-18, and the 10 after the trading suspension (2023-10-17 → 2023-10-30) | 0 |
+| RAD (Rite Aid) | 1,970 | 1,885 | 85: 75 from 2019-01-02 to 2019-04-18, and the 10 after its last bar of 2023-10-16 and before the Form 25 (2023-10-17 → 2023-10-30) | 0 |
 | **Total** | **13,121** | **13,016** | 105 | |
 
 RAD's reference is its Form 25-NSE of 2023-10-31 (the public submissions JSON fetched in B1; the 2018 Form 25-NSE of the
