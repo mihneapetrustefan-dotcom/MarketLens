@@ -25,8 +25,9 @@ reads what it writes (D2, A7).
 Behaviour: idempotent (facts are content-hashed, INSERT OR IGNORE); checkpoints per source,
 symbol batch and period, committed with the facts before them, so the run is safe to
 interrupt at any moment; the SEC (8/s) and Alpaca (150/min) rate limits are process-global;
-every run is recorded in rs_ingestion_runs; the log lines are COUNTS ONLY (no secret, no
-header, no headline or other content).
+every run is recorded in rs_ingestion_runs, with its responses counted by status class
+(`http_2xx`, `http_404`, `http_403`, `http_429`, `http_5xx`, `http_network-error`); the log
+lines are COUNTS ONLY (no secret, no header, no headline or other content).
 
 Exit codes: 0 finished; 2 usage or refused (store location, unfinished run without --resume,
 missing prerequisite); 3 a secret file is missing (the message names the variable);
@@ -154,7 +155,7 @@ def run_plan(args, sample) -> int:
             sec_universe_share=min(1.0, n / 7000), bar_symbols=n,
             news_items_per_day=max(1, round(defaults.news_items_per_day * n / defaults.bar_symbols)),
             corporate_actions_per_year=max(1, round(defaults.corporate_actions_per_year * n / defaults.bar_symbols)),
-            universe_members_per_session=n)
+            universe_rows_per_session=n)
     else:
         assumptions = defaults
     result = sizing.plan(start.year, end.year, assumptions)
@@ -195,7 +196,9 @@ def _sec_client(ctx, budget):
         kwargs["limiter"] = ctx["sec_limiter"]
     if ctx.get("sleep"):
         kwargs["sleep"] = ctx["sleep"]
-    return SecEdgarClient(**kwargs)
+    client = SecEdgarClient(**kwargs)
+    ctx.setdefault("http", []).append(client.http)
+    return client
 
 
 def _alpaca_source(ctx, budget):
@@ -206,6 +209,7 @@ def _alpaca_source(ctx, budget):
     if ctx.get("sleep"):
         kwargs["sleep"] = ctx["sleep"]
     client = AlpacaClient(**kwargs)
+    ctx.setdefault("http", []).append(client.http)
     return client, AlpacaPriceSource(client)
 
 
@@ -222,13 +226,21 @@ def _sample_ciks(client, sample, totals) -> set:
     return ciks
 
 
+#: M09 Part B fix: the security types a full bars/actions run fetches. `uncertain` is included because
+#: `universe-v1` admits an `uncertain` security once SEC data confirms it (an 8-K by its linked CIK).
+#: Measured on the live asset master (B2): most NYSE common stocks carry no type keyword in the vendor
+#: name, so they are `uncertain`; without their bars the universe would exclude them as `no-bars`.
+FULL_RUN_TYPES = ("common_stock", "uncertain")
+
+
 def _universe_symbols(store) -> List[str]:
-    """Bar/action symbols for a full run: allowed-exchange common stocks of the asset master, inactive included."""
+    """Bar/action symbols for a full run: allowed-exchange securities of the asset master whose type
+    `universe-v1` can admit (`FULL_RUN_TYPES`), inactive included."""
     from src.research_store.reader import ResearchStoreReader
     from src.research_store.universe import ALLOWED_EXCHANGES
     with ResearchStoreReader(store) as reader:
         rows = reader.static_reference("rs_securities")
-    symbols = sorted({r["symbol"] for r in rows if r.get("symbol") and r["security_type"] == "common_stock"
+    symbols = sorted({r["symbol"] for r in rows if r.get("symbol") and r["security_type"] in FULL_RUN_TYPES
                       and r.get("exchange") in ALLOWED_EXCHANGES})
     if not symbols:
         raise Refused("no common stocks in the store yet: run --source alpaca-assets first")
@@ -382,6 +394,9 @@ def main(argv=None, *, transport=None, sec_contact=None, alpaca_keys=None, sec_l
         budget = ctx.get("budget")
         if budget is not None:
             totals["requests_used"] = budget.used
+        for http in ctx.get("http", []):  # responses by status class (B1: every error class is recorded)
+            for status_class, count in http.stats.items():
+                totals[f"http_{status_class}"] = totals.get(f"http_{status_class}", 0) + count
         writer.end_run(run_id, args.source, outcome, totals, detail)
     emit({"run": outcome, "source": args.source, **{k: v for k, v in totals.items() if v is not None}})
     if code != EXIT_OK:

@@ -6,8 +6,8 @@
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m09-data-expansion` (from `origin/main` `3887c45`; tracks `origin/main`, see `COMMIT_RECORD.md`) |
-| Status | Part A close-out (A11): the one local commit |
-| Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m09_helpers\` (`ci_parity_m09.py`, `baseline_m09.py`); CI-parity workspaces in `_m09_ci_parity\` |
+| Status | Part A committed (`f462a73`). G1 passed (owner addendum, 2026-12-09). Part B: B0–B3a done (uncommitted); B5 next |
+| Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m09_helpers\` (`ci_parity_m09.py`, `baseline_m09.py`; Part B scripts and outputs in `partB\`); CI-parity workspaces in `_m09_ci_parity\`; sample store `_research_store\sample\` |
 | Next step | see the last row below |
 
 | Step | State | Evidence / notes |
@@ -42,4 +42,16 @@
 | A11.1 CI parity | DONE (VERIFIED) | run 2, the evidence for the commit: merged tree `7a686a3` (`origin/main` `8ba69b9` + snapshot `b5f675d` of the staged index): **7,454 tests, 1 non-ok = the known Windows capture-lock test, 155 skipped**; registry collisions exit 0; +221 tests against A0, all accounted for by module; Pages guard 5 OK. Run 1 (`3887c45` + `17ae90f`) gave the same result; it was repeated because `main` moved by 6 bot commits (2 non-Part-A files). `evidence/A11_CI_PARITY.md` |
 | A11.2 records | DONE | `CHANGE_MANIFEST.md` (C-01..C-31), `POSTFLIGHT_HASHES.md`, this file |
 | A11.3 scan, noreply | DONE (VERIFIED) | 11 hits in the change set, all false positives; user-name check 0; noreply PASS. `evidence/A11_PRECOMMIT_SCAN.md`; the staged-set rerun is in `COMMIT_RECORD.md` |
-| Next | A11.4 the one local commit, A11.5 `PART_A_REPORT.md`, then G1 | |
+| A11.4 commit | DONE (VERIFIED) | `f462a73` `M09 Part A: research store, SEC/Alpaca connectors, universe, encrypted publication, M08 carry-overs` (138 files, parent `387026f`, noreply); postflight blob ids 137/137 equal; **not pushed**. `COMMIT_RECORD.md` |
+| A11.5 report | DONE (uncommitted) | `PART_A_REPORT.md`; with this row, the G1 status and the `COMMIT_RECORD.md` Part A section it is uncommitted until the next commit (C-30) |
+| A11.6 | DONE | nothing pushed; no pull request |
+| G1 | WAITING (OWNER DECISION) | the owner creates `_secrets\alpaca.env` (Alpaca paper keys) and `_secrets\sec_contact.env` (on 2026-12-09 neither existed; metadata only) and reviews Part A |
+| Next | Part B only after `Resume Mission 09 Part B from CHECKPOINT.md under exactly the same rules.` (B0 re-entry: the branch and commit `f462a73`, the two secret files by metadata only, the hashes) | |
+| G1 (update) | PASSED (OWNER DECISION) | owner addendum 2026-12-09: Part A accepted (CI parity on `7a686a3`: 7,454 tests, the known Windows non-ok only); both secret files exist; decisions O-M09-1..11 and the §2.6 extension (items 4–6) recorded in `OWNER_QUESTIONS.md` (Part B) |
+| B0 preflight | DONE (VERIFIED) | HEAD `f462a73`; only the Part A records uncommitted (C-30); `alpaca.env` 112 B, `sec_contact.env` 55 B (metadata only); protected metadata = Part A postflight (15 entries); `git fetch origin`: `origin/main` `dd62954` (1 bot commit after `8ba69b9`, `docs/index.html` only); no merge in B0. `evidence/B1_LIVE_SAMPLE.md` |
+| B1 live sample | DONE (VERIFIED) | 32 SEC entries / 31 Alpaca symbols; SEC 339 of 2,000 requests, Alpaca 318 of 1,500, all 2xx (no 403, 429, 5xx or network error); status classes now in the run totals (C-32). O-M09-5: A2.1 252 vs submissions 52 requests = 4.85× < 5× → A2.1 kept; 249/249 agreement. `evidence/B1_LIVE_SAMPLE.md` |
+| B2 verdicts | DONE (VERIFIED) | D6: 99.82% of the delisted names' listed sessions have a bar → EODHD not recommended for bars (no `APPROVE EODHD`, no `eodhd.env`); survivorship in the asset master (O-M09-13); `asof` splicing (O-M09-15); news from 2026-04-29 only (O-M09-14); actions scope (O-M09-16); quality report 0 PIT violations; universe on 8 sessions (268,824 rows, O-M09-17); fixes C-33, C-34. `evidence/B2_VERDICTS.md` |
+| B3 sizing and plan | DONE (TESTED) | `research-sizing-v2` (measured defaults), `FULL_RUN_TYPES` fix (C-35), `--plan` run: about 28 h, about 6.6 GB without the universe, 805.7 GB free. `evidence/A1_SIZING.md` (replaced), runbook updated |
+| B3a workflows and reports | DONE (TESTED) | O-M09-2 reorder in 24 jobs + `TestInstallBeforeDownload`; O-M09-7 comments (20 lines; the `daily.yml` concurrency-block comment kept, frozen fingerprint); O-M09-9 archive skip; O-M09-10 `version-comparison-public-v1` (9 new tests, 215 OK over 10 modules); workflow tests 69 OK; A8 set 243 OK (803 s); diff classifier merge base → working tree: items 1–6 only, 0 unexplained, 0 YAML problems (Part B alone: items 4–6) |
+| B3 records | DONE | `CHANGE_MANIFEST.md` C-32..C-45, `OWNER_QUESTIONS.md` (G1 decisions, O-M09-12..17), `RESEARCH_STORE_DESIGN.md` (O-M09-1 relaxation, Part B rules, documentation read), `TECHNICAL_DEBT_REGISTER.md` (appended) |
+| B5 | NEXT | local commit of Part B (noreply, scan); `git merge origin/main`; CI parity on the merged tree; Pages, actionlint, exposure audit; secret scan; independent review; pre-push summary; wait for exactly `APPROVE M09 PUSH`. D15: the 2026-12-13 `pipeline.yml` run has not happened yet → post-merge owner check |

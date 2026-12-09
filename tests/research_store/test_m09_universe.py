@@ -2,6 +2,9 @@
 M09 A4: `universe-v1` on synthetic securities: a rename, a reused ticker, delistings by
 acquisition and by bankruptcy, a reverse split crossing $5, an ETF and an ADR, an
 uncertain name confirmed (or not) by SEC data, an IEX-only series, an excluded exchange.
+M09 Part B (live-sample findings): SEC symbology rows never make a symbol ambiguous; an active
+uncertain name links to its CIK by an exact current ticker; zero-volume carry-forward bars are
+not trades.
 """
 
 import unittest
@@ -94,6 +97,27 @@ class TestUniverse(unittest.TestCase):
         bars("IEXO", "2015-09-01", "2016-07-29", 50.0, 200_000, feed="iex")
         security("alpaca:OTC", "OTCX", "Otc Listed Inc. Common Stock", exchange="OTC")
         bars("OTCX", "2015-09-01", "2016-07-29", 50.0, 200_000)
+        # M09 B2: SEC current-ticker symbology rows (cik: keys) beside the vendor's securities
+        def sec_ticker(symbol, cik):
+            w.add_symbol_interval(source="sec-submissions", symbol=symbol, security_key=f"cik:{cik}", cik=cik,
+                                  basis="sec-submissions-current", fetched_at=FETCHED, knowable_at=FETCHED)
+        sec_ticker("PLN", "0000111111")                        # must not make PLN ambiguous
+        security("alpaca:LNK", "LNKX", "Link Holdings")        # active, uncertain, linked by current ticker
+        bars("LNKX", "2015-09-01", "2016-07-29", 15.0, 1_000_000)
+        sec_ticker("LNKX", "0000888888")
+        w.add_filing_8k(accession="0000888888-16-000001", cik="0000888888", form="8-K", filed_date="2016-01-15",
+                        acceptance_datetime="2016-01-15T21:30:00Z", fetched_at=FETCHED)
+        security("alpaca:LNKI", "LNKI", "Linked Inactive Holdings", status="inactive")  # never linked
+        bars("LNKI", "2015-09-01", "2016-07-29", 15.0, 1_000_000)
+        sec_ticker("LNKI", "0000888888")
+        security("alpaca:AMB", "AMBX", "Ambiguous Link Holdings")  # two CIKs hold the ticker: no link
+        bars("AMBX", "2015-09-01", "2016-07-29", 15.0, 1_000_000)
+        sec_ticker("AMBX", "0000888888")
+        sec_ticker("AMBX", "0000999999")
+        # zero-volume carry-forward bars after the last trade (2016-03-15), as the vendor returns them
+        security("alpaca:ZVL", "ZVL", "Zero Volume Corp. Common Stock", status="inactive")
+        bars("ZVL", "2015-09-01", "2016-03-15", 25.0, 400_000)
+        bars("ZVL", "2016-03-16", "2016-07-29", 25.0, 0)
         # an unattributed reuse: two securities share a symbol with no intervals
         security("alpaca:DUP1", "DUP", "Duplicate One Inc. Common Stock")
         security("alpaca:DUP2", "DUP", "Duplicate Two Inc. Common Stock")
@@ -169,6 +193,30 @@ class TestUniverse(unittest.TestCase):
         self.assertTrue(confirmed["member"], confirmed["reason"])
         self.assertTrue(confirmed["inputs"]["sec_confirmed"])
         self.assertEqual(self.reasons("2016-06-01")["alpaca:UNK"]["reason"], "uncertain-security-type")
+
+    def test_sec_symbology_rows_never_make_a_symbol_ambiguous(self):
+        row = self.reasons("2016-02-01")["alpaca:PLAIN"]
+        self.assertTrue(row["member"], row["reason"])
+
+    def test_active_uncertain_name_links_by_exact_current_ticker(self):
+        before = self.reasons("2016-01-15")["alpaca:LNK"]
+        self.assertEqual(before["reason"], "uncertain-security-type")       # the 8-K is not yet knowable
+        row = self.reasons("2016-02-01")["alpaca:LNK"]
+        self.assertTrue(row["member"], row["reason"])
+        self.assertEqual((row["inputs"]["cik_link"], row["inputs"]["ciks"]), ("sec-current-ticker-v1", ["0000888888"]))
+        inactive = self.reasons("2016-02-01")["alpaca:LNKI"]
+        self.assertEqual(inactive["reason"], "uncertain-security-type")     # an inactive asset is never linked
+        self.assertNotIn("cik_link", inactive["inputs"])
+        ambiguous = self.reasons("2016-02-01")["alpaca:AMB"]
+        self.assertEqual(ambiguous["reason"], "uncertain-security-type")    # two CIKs hold the ticker
+        self.assertEqual(ambiguous["inputs"]["ciks"], [])
+
+    def test_zero_volume_carry_forward_bars_are_not_trades(self):
+        self.assertTrue(self.reasons("2016-03-14")["alpaca:ZVL"]["member"])
+        stale = self.reasons("2016-04-15")["alpaca:ZVL"]
+        self.assertEqual(stale["reason"], "stale-price")                    # never a member on filler bars
+        self.assertGreater(stale["inputs"]["zero_volume_bars_ignored"], 0)
+        self.assertEqual(self.reasons("2016-06-01")["alpaca:ZVL"]["reason"], "stale-price")
 
     def test_strict_mode_uses_only_reference_rows_knowable_at_the_cutoff(self):
         self.assertEqual(build_membership(self.reader, "2016-02-01", classification_mode="strict"), [])

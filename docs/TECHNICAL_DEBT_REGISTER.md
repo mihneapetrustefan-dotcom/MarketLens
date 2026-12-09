@@ -5908,3 +5908,48 @@ Mission records: `docs/quanonic/missions/M09_data_expansion_2026_12_08/` (`CHANG
   raises `UnicodeEncodeError` when its output is redirected (registry names with Romanian letters). UTF-8 output and
   the Linux CI are unaffected. The output is byte-identical before and after the A9.5 wrap. TESTED.
 - **Still open from M08:** commits pushed by workflows never start `Tests`.
+
+
+## 2026-12-09 — M09 Part B: live sample, owner decisions of gate G1, workflow reorder (local work; not pushed, not deployed)
+
+Mission records: `docs/quanonic/missions/M09_data_expansion_2026_12_08/` (`CHANGE_MANIFEST.md` C-32..C-45,
+`OWNER_QUESTIONS.md` Part B, `evidence/B1_LIVE_SAMPLE.md`, `evidence/B2_VERDICTS.md`, `evidence/A1_SIZING.md`).
+Nothing below is deployed.
+
+- **Closed by owner decisions at G1:**
+  - O-M09-2: the install step now precedes the download in all 24 jobs; a static test proves it.
+  - O-M09-7: workflow comments describe `.db.enc`, except the one inside `daily.yml`'s frozen concurrency block.
+  - O-M09-9: the explicit skip in `archive_articles.yml`.
+  - O-M09-10: the version-comparison report is counts only by default.
+
+  All TESTED. The Part A entry's first two items and the O-M09-10 note are resolved by these changes.
+- **Survivorship in `universe-v1` (`static-reference`, O-M09-13).** The vendor asset master misses most delisted
+  names: 8 of the sample's 10. 10,503 of 10,925 inactive common stocks carry today's `OTC` label and are excluded as
+  `exchange-not-allowed`. The universe is survivorship-biased until a point-in-time listing history exists. Every
+  research result that uses it must say so.
+- **Reused tickers (O-M09-15).** Bars requested by symbol with the default `asof` splice two companies (`S`: Sprint
+  and SentinelOne; `SHLD`: Sears and an ETF). Those series are in the sample store. `universe-v1` excludes the
+  symbols, but any other reader must not use them.
+- **News history (O-M09-14).** The source returns no headline before 2026-04-29, so D7 (headlines from 2016) is not
+  achievable from it.
+- **Corporate actions (O-M09-16).** `ACTION_TYPES` requests no spin-offs and no mergers. The PCLN → BKNG rename is
+  absent from the vendor's data.
+- **Universe storage (O-M09-17).** Every evaluated security is stored per session: 33,603 rows. A daily build
+  2016–2026 is about 93 million rows and 20 GB.
+- **Quality metric not yet meaningful.** SEC acceptance → first Benzinga headline (`sec-benzinga-match-v1`) is
+  dominated by earnings previews: median −514 min, 83% of matches before the acceptance. It needs a results filter
+  before use.
+- **Unexplained gap.** RAD has no bar on 75 sessions from 2019-01-02 (counted as missing, never imputed). Cause NOT
+  VERIFIED.
+- **Fixed in Part B (TESTED):**
+  - SEC symbology rows made every SEC-listed symbol ambiguous;
+  - zero-volume carry-forward bars counted as trades;
+  - active `uncertain` names had no CIK link;
+  - a full bars run skipped `uncertain` types;
+  - news month windows lost their last day.
+- **Sizing (B3).** `research-sizing-v2` with measured rates. The full backfill is about 28 h (SEC A2.1 at least
+  26.5 h at 8/s; per-request latency NOT VERIFIED) and about 6.6 GB without the universe.
+- **O-M09-5 measured.** Submissions needed 4.85× fewer requests than A2.1 on the sample (threshold 5×), so A2.1 stays.
+  Both paths agree on 249 of 249 filings. Full-history trade-off: O-M09-12.
+- **Pre-existing, seen while measuring.** Two Alpaca documentation pages disagree on whether historical SIP data needs
+  a subscription. On the account used, SIP daily bars from 2016 were returned.

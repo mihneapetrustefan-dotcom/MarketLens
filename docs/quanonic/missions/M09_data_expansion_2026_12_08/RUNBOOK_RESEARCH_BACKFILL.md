@@ -5,8 +5,8 @@
 It holds SEC 8-K/8-K/A filings and items from 2016, Alpaca raw daily bars, corporate actions, the asset master
 (inactive included) and Benzinga headlines (no article body, D7). The store is never published, never committed and
 never read by the production pipeline (D2, tested).
-**Durations:** the figures below come from `--plan` with **assumed** volumes (NOT VERIFIED). Part B (B3) replaces them
-with figures calibrated on the live sample.
+**Durations:** the figures below come from `--plan` (`research-sizing-v2`) with rates **measured** on the live sample
+of 2026-12-09 (`evidence/A1_SIZING.md`). The full-history totals are extrapolations (NOT VERIFIED until you run it).
 
 Everything is typed in **PowerShell**. Never paste a key or the contact e-mail into a chat or a file in the repository.
 
@@ -40,7 +40,8 @@ Everything is typed in **PowerShell**. Never paste a key or the contact e-mail i
 
 ## 1. Keep the laptop awake
 
-The runs take about a day and a half in total, spread over several sessions (resume is safe at any point).
+The runs take about 28 hours in total, almost all of it the SEC step, spread over several sessions (resume is safe at
+any point).
 
 1. Plug the laptop in.
 2. **Settings** → **System** → **Power & battery** → **Screen, sleep & hibernate timeouts** (on some versions,
@@ -55,15 +56,19 @@ Run them **one at a time**, in one PowerShell window. **Do not run two sources a
 store file, and SQLite lets only one writer in at a time. Each command prints one line of **counts** per window, and a
 final `{"run": "finished", ...}`.
 
-| # | Command | What | Expected time (NOT VERIFIED) |
+| # | Command | What | Expected time (measured rates, B3) |
 |---|---|---|---|
 | 1 | `& $py scripts\research_backfill.py --source alpaca-assets` | the asset master, inactive included | about 1 minute |
-| 2 | `& $py scripts\research_backfill.py --source sec --from 2016-01-01` | 8-K/8-K/A filings, items and earnings events (8 requests a second) | about 25 hours |
-| 3 | `& $py scripts\research_backfill.py --source sec-symbology` | current tickers and former names per filing CIK | about 30 minutes |
-| 4 | `& $py scripts\research_backfill.py --source alpaca-bars --from 2016-01-01` | raw daily bars (`adjustment=raw`, feed `sip`) | about 15 minutes |
-| 5 | `& $py scripts\research_backfill.py --source alpaca-actions --from 2016-01-01` | splits and dividends | about 10 minutes |
-| 6 | `& $py scripts\research_backfill.py --source alpaca-news --from 2016-01-01` | Benzinga headlines (no article body) | about 13.5 hours |
+| 2 | `& $py scripts\research_backfill.py --source sec --from 2016-01-01` | 8-K/8-K/A filings, items and earnings events (8 requests a second; about 764,500 requests) | **at least 26.5 hours** |
+| 3 | `& $py scripts\research_backfill.py --source sec-symbology` | current tickers and former names per filing CIK | about 20 minutes per 10,000 CIKs |
+| 4 | `& $py scripts\research_backfill.py --source alpaca-bars --from 2016-01-01` | raw daily bars (`adjustment=raw`, feed `sip`), common-stock and `uncertain` types | about 15 minutes |
+| 5 | `& $py scripts\research_backfill.py --source alpaca-actions --from 2016-01-01` | splits, dividends and name changes | about 5 minutes |
+| 6 | `& $py scripts\research_backfill.py --source alpaca-news --from 2016-01-01` | Benzinga headlines (no article body) | about 45 minutes |
 | 7 | `& $py scripts\research_data_quality.py` | the local data-quality report (A6) | a few minutes |
+
+**Step 6 finds nothing before 2026-04-29, as expected.** The news source returned no headline for any window before
+that day (measured 2026-12-09, owner question O-M09-14). The yearly windows 2016–2025 finish quickly with 0 items. That
+is normal, not a failure.
 
 Before each command, run `cd "$env:USERPROFILE\Documents\marketlens\claude code"` (once per window is enough).
 
@@ -114,7 +119,7 @@ robocopy $src $dst /E /COPY:DAT /R:1 /W:1
 ```
 
 Expected: robocopy's summary shows `Failed 0`, and the last line prints `True`. The estimate says the store needs about
-17 GB (NOT VERIFIED, `evidence/A1_SIZING.md`).
+7 GB (measured rates, `evidence/A1_SIZING.md`).
 
 ## 6. What to send the architect at the end
 

@@ -90,6 +90,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/marketlens-ci"
           echo "ML_DB=$RUNNER_TEMP/marketlens-ci/marketlens_ci.db" >> "$GITHUB_ENV"
 
+      - name: Install dependencies
+        run: pip install -r requirements.txt -c constraints.txt
+
       - name: Download database (verified publication pointer)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -100,9 +103,6 @@ jobs:
         # Missing/corrupt ledger, missing asset or digest mismatch FAIL the job;
         # there is no fallback to the legacy mutable db-latest/marketlens.db.
         run: python3 scripts/db_publication.py download --repo "${{ github.repository }}" --db "$ML_DB" --state "$RUNNER_TEMP/db-publication-state.json"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt -c constraints.txt
 
       - name: Run backtest
         env:

@@ -860,9 +860,10 @@ class TestWorkflowMigration(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertEqual(len(verify), 1)
                 between = [s.get("name") for s in steps[download + 1:verify[0]]]
-                # M04 (QB-010): Python is now set up BEFORE the download, so the
-                # only step between download and verification installs packages.
-                self.assertEqual(between, ["Install dependencies"])
+                # M04 (QB-010): Python is now set up BEFORE the download. M09 (O-M09-2, owner
+                # decision (a)): the install step now runs before the download too, so the
+                # verification runs IMMEDIATELY after the download, with no step between.
+                self.assertEqual(between, [])
 
     def test_pipeline_does_not_present_an_unpublished_database_as_current(self):
         doc, steps = workflow_steps("pipeline.yml")

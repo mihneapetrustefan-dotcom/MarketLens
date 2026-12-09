@@ -2,7 +2,8 @@
 src/research_store/alpaca.py
 ----------------------------
 Alpaca connectors for the research store (M09, A3; D7). Endpoints and parameters as
-documented on docs.alpaca.markets (read 2026-12-08; URLs in RESEARCH_STORE_DESIGN.md):
+documented on docs.alpaca.markets (read 2026-12-08, re-read 2026-12-09; URLs in
+docs/quanonic/research/RESEARCH_STORE_DESIGN.md section 6):
 
 * news:   GET https://data.alpaca.markets/v1beta1/news
           symbols, start, end, limit (max 50), sort, include_content, page_token
@@ -28,7 +29,8 @@ header factory and never logged. Every call goes through the shared Alpaca limit
 from __future__ import annotations
 
 import hashlib
-from datetime import date
+import re
+from datetime import date, timedelta
 from typing import Dict, Iterable, Iterator, List, Optional
 
 from src.research_store import local_secrets
@@ -142,6 +144,27 @@ def parse_asset(row: dict) -> ListedAsset:
                        tradable=row.get("tradable"), attributes=tuple(row.get("attributes") or ()))
 
 
+_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def news_window_start(value) -> str:
+    """A date-only start -> that day's 00:00:00Z (RFC 3339 values pass through unchanged)."""
+    text = _day(value)
+    return f"{text}T00:00:00Z" if _DATE_ONLY.match(text) else text
+
+
+def news_window_end(value) -> str:
+    """
+    A date-only end -> the NEXT day's 00:00:00Z, so the window covers the whole named day
+    (`news-window-v2`). An item stamped exactly at that instant can appear in two adjacent
+    windows; the writer stores it once (same fact hash). RFC 3339 values pass through.
+    """
+    text = _day(value)
+    if not _DATE_ONLY.match(text):
+        return text
+    return f"{(date.fromisoformat(text) + timedelta(days=1)).isoformat()}T00:00:00Z"
+
+
 class AlpacaClient:
     def __init__(self, *, transport, budget: RequestBudget, keys: Optional[Dict] = None, secrets_dir=None,
                  limiter=None, sleep=None, data_base: str = DATA_BASE, trading_base: str = PAPER_TRADING_BASE,
@@ -172,7 +195,12 @@ class AlpacaClient:
     # ------------------------------------------------------------------ news
     def news_pages(self, *, symbols: Optional[List[str]], start: str, end: str,
                    page_token: Optional[str] = None) -> Iterator[tuple]:
-        """Yields (items, next_page_token) per page, oldest first."""
+        """
+        Yields (items, next_page_token) per page, oldest first. A date-only `end` means the
+        whole of that day (`news_window_end`): the endpoint reads a bare date as midnight at
+        the START of the day, which lost every window's last day (measured in M09 B1).
+        """
+        start, end = news_window_start(start), news_window_end(end)
         while True:
             params = {"start": start, "end": end, "limit": str(NEWS_PAGE_LIMIT), "sort": "asc",
                       "include_content": "false"}
@@ -385,5 +413,6 @@ def ingest_assets(source: PriceSource, writer, *, run_id: str) -> dict:
 
 
 __all__ = ["AlpacaClient", "AlpacaPriceSource", "AlpacaFormatError", "parse_news_item", "parse_bars_page",
+           "news_window_start", "news_window_end",
            "parse_actions_page", "parse_asset", "bar_session_date", "ingest_news", "ingest_bars",
            "ingest_actions", "ingest_assets"]

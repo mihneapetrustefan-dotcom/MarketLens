@@ -10,7 +10,7 @@ name: BOOTSTRAP - Database publication ledger (operator, run once)
 #   2. Refuses unless its SHA-256 equals the digest the operator supplies
 #      (obtained by downloading and inspecting that asset out of band).
 #   3. scripts/db_publication.py bootstrap: uploads it as the immutable
-#      asset marketlens-<sha256>.db (never overwriting), verifies the
+#      asset marketlens-<sha256>.db.enc (M09 db-publication-v2, encrypted; never overwriting), verifies the
 #      upload, and CREATES branch db-publication-ledger with the bootstrap
 #      publication entry, by a NON-FORCE push.
 #

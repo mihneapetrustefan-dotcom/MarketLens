@@ -12,7 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from src.research_store import local_secrets
 from src.research_store.alpaca import (ACTIONS_PATH, ASSETS_PATH, BARS_PATH, NEWS_PATH, AlpacaClient,
                                        AlpacaFormatError, AlpacaPriceSource, bar_session_date, ingest_actions,
-                                       ingest_assets, ingest_bars, ingest_news)
+                                       ingest_assets, ingest_bars, ingest_news, news_window_end)
 from src.research_store.alpaca_stream import NewsStreamClient, StreamError, subscribe_message
 from src.research_store.http import HttpResponse, VendorStop
 from src.research_store.price_source import PriceSource
@@ -90,6 +90,20 @@ class TestAlpaca(unittest.TestCase):
         self.assertEqual(heads[1]["created_at"], "2016-01-05T13:00:01Z")  # fractional second rounded up
         self.assertEqual(heads[1]["knowable_at"], "2016-01-05T13:05:00Z")
         self.assertNotIn("content", heads[0])
+
+    def test_news_window_covers_the_whole_last_day(self):
+        # M09 B1 (measured): a bare-date `end` was read as midnight at the START of that day,
+        # so every month window lost its last day. A date-only end now means the whole day.
+        transport = FakeTransport({NEWS_PATH: [ok_json(NEWS_PAGE_2)]})
+        list(_client(transport).news_pages(symbols=None, start="2026-07-01", end="2026-07-31"))
+        params = transport.calls[0]["params"]
+        self.assertEqual((params["start"], params["end"]), ("2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z"))
+        transport = FakeTransport({NEWS_PATH: [ok_json(NEWS_PAGE_2)]})
+        list(_client(transport).news_pages(symbols=None, start="2026-07-01T00:00:00Z", end="2026-07-31T12:00:00Z"))
+        params = transport.calls[0]["params"]
+        self.assertEqual((params["start"], params["end"]), ("2026-07-01T00:00:00Z", "2026-07-31T12:00:00Z"))
+        self.assertEqual(news_window_end("2016-12-31"), "2017-01-01T00:00:00Z")
+        self.assertEqual(news_window_end("2016-02-28"), "2016-02-29T00:00:00Z")  # leap year
 
     def test_news_resume_from_page_token(self):
         failing = FakeTransport({NEWS_PATH: [ok_json(NEWS_PAGE_1), HttpResponse(403)]})

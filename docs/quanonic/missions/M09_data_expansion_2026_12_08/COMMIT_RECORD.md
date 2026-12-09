@@ -15,3 +15,19 @@ Nothing here is pushed unless a section says so.
 | Carried rows | both files' SHA-256 unchanged after the switch |
 | Commit | `387026fb86631ea3adbb7e66c698787bb0243f92` `M08 records: post-merge rows (carried into M09)`: 2 files (M08 `CHECKPOINT.md` +11 −2, `COMMIT_RECORD.md` +58). Author and committer noreply |
 | Not done | nothing pushed |
+
+## A11.4 — the Part A commit (VERIFIED, 2026-12-09)
+
+| Item | Value |
+|---|---|
+| Instruction | Mission prompt A11.4 (one local commit); the owner's resume phrase on 2026-12-09 |
+| Commit | `f462a73d997aae2b35620372f95275f910e5dd2f` `M09 Part A: research store, SEC/Alpaca connectors, universe, encrypted publication, M08 carry-overs`; tree `0168d70abd6ab0050a206de12050b056eaacdde4`; parent `387026f`; committed 2026-12-09 10:16 UTC. 138 files (58 added, 80 modified), +11,869 / −221 lines. Author and committer noreply |
+| Staging | explicit paths only (`git add --pathspec-from-file`, 138 paths); the staged list equalled the planned list both ways; nothing unstaged; the 5 untracked protected files never staged (two code paths that only contain `_secrets` or `_research_store` in their names, `local_secrets.py` and `test_m09_research_store_guards.py`, are module files) |
+| CI parity | run 2 on the merged tree `7a686a3` (`origin/main` `8ba69b9` + snapshot `b5f675d` of the staged index): 7,454 tests, the 1 accepted non-ok, 155 skipped; registry collisions exit 0 (`evidence/A11_CI_PARITY.md`). The commit differs from `b5f675d` only in the 3 records written after the run (`CHECKPOINT.md`, `POSTFLIGHT_HASHES.md`, `evidence/A11_CI_PARITY.md`; documentation) |
+| Pages guard | `tests.safety.test_m08_pages_guard` 5 OK on the final records |
+| Scan, range 2 (the staged set) | 137 files with added lines (the 138th, `tests/research_store/__init__.py`, is empty), 11,869 added lines, 11 hits: the same 11 false positives as range 1 (`evidence/A11_PRECOMMIT_SCAN.md`). One extra hit on an earlier draft (an A11 record quoting the generic user-path pattern) was removed by rewording before the commit |
+| Noreply | the author and committer e-mails are GitHub noreply addresses: PASS (values not printed) |
+| Hash record | `POSTFLIGHT_HASHES.md` §3: all 137 listed blob ids equal `git rev-parse f462a73:<path>` (VERIFIED, 0 differ) |
+| `main` | moved from `3887c45` to `8ba69b9` before the commit: 6 bot commits changing only `data/archives/articles_2026-10.jsonl.gz` and `docs/index.html`. The remote-tracking ref was updated by a background fetch at 2026-12-09 09:51 UTC, not by a mission command. The branch is ahead 2 / behind 6 against `origin/main`; the merge is B5 |
+| Not done | **nothing pushed** (`git ls-remote` shows no remote branch); no pull request |
+| Uncommitted after the commit | this section, `PART_A_REPORT.md` and the G1 rows of `CHECKPOINT.md` (C-30). They record the commit id, so they go into the next commit |

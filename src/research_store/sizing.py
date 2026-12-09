@@ -4,9 +4,16 @@ src/research_store/sizing.py
 Request, time and storage estimates for the research-store backfill (M09, A1.6 and
 A5 `--plan`), and the free-disk check by metadata.
 
-Nothing here makes a call or opens a database. Every volume assumption is NAMED and
-labelled NOT VERIFIED: Part B measures the real rates on a sample (D11) and the full-
-backfill plan (B3) replaces them. The arithmetic itself is TESTED.
+Nothing here makes a call or opens a database. Every volume assumption is NAMED. The
+arithmetic itself is TESTED.
+
+`research-sizing-v2` (M09 Part B, B3): the default volumes are the rates MEASURED on the
+live sample of 2026-12-09 (`evidence/A1_SIZING.md`, which replaced the Part A estimate),
+except the byte sizes, which stay assumptions. Two changes of arithmetic against v1:
+headlines are counted only from the first day the news source returned any item
+(`news_first_available`; None = every day, as in v1), and the universe counts the rows
+`write_membership` stores (every evaluated security, member or not), not the members.
+The full-history totals stay extrapolations (NOT VERIFIED until the backfill runs).
 
 Rates come from the connectors: SEC at 8 requests/second (`rate_limit.SEC_MAX_PER_SECOND`),
 Alpaca at 150 requests/minute (`rate_limit.ALPACA_MAX_PER_MINUTE`); page sizes from
@@ -19,11 +26,12 @@ import math
 import os
 import shutil
 from dataclasses import asdict, dataclass
+from datetime import date
 from typing import Dict, Optional
 
 from src.research_store.rate_limit import ALPACA_MAX_PER_MINUTE, SEC_MAX_PER_SECOND
 
-SIZING_VERSION = "research-sizing-v1"
+SIZING_VERSION = "research-sizing-v2"
 SESSIONS_PER_YEAR = 252
 NEWS_PAGE_LIMIT = 50
 BARS_PAGE_LIMIT = 10_000
@@ -36,19 +44,38 @@ FREE_DISK_MARGIN = 2.0
 
 @dataclass(frozen=True)
 class Assumptions:
-    """Volumes per source. Every default is an ASSUMPTION (NOT VERIFIED) until Part B measures it."""
+    """Volumes per source. Defaults: MEASURED on the M09 Part B live sample (2026-12-09) unless marked
+    "assumed". A measured rate is VERIFIED for the measured window only; its use for 2016-2026 is an
+    extrapolation."""
 
-    sec_8k_filings_per_year: int = 65_000          # 8-K + 8-K/A accessions, all registrants
-    sec_universe_share: float = 1.0                # 1.0 = unfiltered; < 1 when filtered to universe CIKs
-    sec_bytes_per_filing: int = 1_200              # filing row + ~2.5 item rows (+ earnings event)
-    bar_symbols: int = 8_000                       # universe candidates incl. delisted names
-    bytes_per_bar: int = 220
-    news_items_per_day: int = 1_500                # Benzinga via Alpaca, all symbols
-    bytes_per_headline: int = 1_100                # headline + summary + metadata (no body, D7)
-    corporate_actions_per_year: int = 15_000
-    bytes_per_action: int = 300
-    universe_members_per_session: int = 4_000
-    bytes_per_membership: int = 180
+    # measured: 18,235 / 18,528 / 15,341 8-K + 8-K/A accessions in 2016Q1 / 2021Q1 / 2026Q3 (mean 17,368 a quarter)
+    sec_8k_filings_per_year: int = 69_500
+    sec_universe_share: float = 1.0                # the runbook runs SEC first, unfiltered (no universe yet)
+    sec_bytes_per_filing: int = 1_200              # assumed: filing row + ~2 item rows (+ earnings event)
+    # measured: asset master of 2026-12-09, NYSE/Nasdaq/NYSE American, inactive included:
+    # common_stock 3,690 + uncertain 2,991 (the full-run types, `research_backfill.FULL_RUN_TYPES`)
+    bar_symbols: int = 6_681
+    bytes_per_bar: int = 220                       # assumed
+    news_items_per_day: int = 1_516                # measured: 10,610 headlines 2026-11-09..15 (all symbols)
+    # measured: no headline before this day for any window from 2015 (free plan, 2026-12-09)
+    news_first_available: Optional[str] = "2026-04-29"
+    bytes_per_headline: int = 1_100                # assumed: headline + summary + metadata (no body, D7)
+    # measured: 793 actions for 31 symbols over 11 years = 2.33 a symbol-year, x 6,681 symbols
+    corporate_actions_per_year: int = 15_500
+    bytes_per_action: int = 300                    # assumed
+    # measured: `write_membership` stores every evaluated security: 33,603 rows per date (B2)
+    universe_rows_per_session: int = 33_603
+    bytes_per_membership: int = 180                # assumed
+
+
+def news_days(start_year: int, end_year: int, first_available: Optional[str]) -> int:
+    """Calendar days of the plan on which the news source can return headlines (v1: 365 a year)."""
+    years = _years(start_year, end_year)
+    if first_available is None:
+        return years * 365
+    first = max(date(start_year, 1, 1), date.fromisoformat(first_available))
+    last = date(end_year, 12, 31)
+    return max(0, (last - first).days + 1)
 
 
 def sec_requests_for_quarter(accessions_kept: int) -> int:
@@ -77,9 +104,9 @@ def plan(start_year: int = 2016, end_year: int = 2026, assumptions: Optional[Ass
 
     sec_filings = int(round(years * a.sec_8k_filings_per_year * a.sec_universe_share))
     bars = a.bar_symbols * sessions
-    news = years * 365 * a.news_items_per_day
+    news = news_days(start_year, end_year, a.news_first_available) * a.news_items_per_day
     actions = years * a.corporate_actions_per_year
-    members = sessions * a.universe_members_per_session
+    members = sessions * a.universe_rows_per_session
 
     sources = {
         "sec": {"requests": quarters + sec_filings, "rate_per_second": float(SEC_MAX_PER_SECOND),
@@ -100,8 +127,11 @@ def plan(start_year: int = 2016, end_year: int = 2026, assumptions: Optional[Ass
         entry["seconds"] = int(math.ceil(entry["requests"] / rate)) if rate else 0
         entry["stored_bytes"] = int(math.ceil(entry["raw_bytes"] * STORAGE_OVERHEAD))
     total_bytes = sum(e["stored_bytes"] for e in sources.values())
+    evidence = ("MEASURED rates (M09 Part B live sample, 2026-12-09); the full-history totals are "
+                "extrapolations, NOT VERIFIED until the backfill runs" if a == Assumptions()
+                else "custom volumes, NOT VERIFIED")
     return {"version": SIZING_VERSION, "start_year": start_year, "end_year": end_year, "sessions": sessions,
-            "assumptions": asdict(a), "evidence": "NOT VERIFIED (assumed volumes; Part B measures)",
+            "assumptions": asdict(a), "evidence": evidence,
             "sources": sources, "total_stored_bytes": total_bytes,
             "required_free_bytes": int(math.ceil(total_bytes * FREE_DISK_MARGIN))}
 

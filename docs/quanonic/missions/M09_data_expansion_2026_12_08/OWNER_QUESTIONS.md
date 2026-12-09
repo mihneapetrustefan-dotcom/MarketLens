@@ -131,3 +131,133 @@ A9.5 makes the files that `pipeline.yml` uploads counts-only by default (`data-h
 writes the full report, as before M09. It is refused on a GitHub runner (`GITHUB_ACTIONS=true`) before the database is
 opened, and no workflow passes it (tested). **Recommendation:** keep it. The alternative is to remove the full report
 entirely.
+
+---
+
+# Part B (2026-12-09)
+
+## Decisions recorded at gate G1 (OWNER DECISION, owner addendum)
+
+| # | Decision | Part B status |
+|---|---|---|
+| O-M09-1 | `static-reference`. Every membership row records its mode, and the bounded relaxation is documented in `RESEARCH_STORE_DESIGN.md` | done (B2; design document) |
+| O-M09-2 | (a) APPROVED: the install step moves above the download step in all 24 jobs (a pure reorder), with a static test | done (B3a, TESTED) |
+| O-M09-3 | rotation DEFERRED | nothing done |
+| O-M09-4 | option B, later and owner-run; an owner step in the PR checklist | nothing executed |
+| O-M09-5 | measure both SEC paths; `sec-submissions-v1` only if ≥ 5× fewer requests | measured 4.85×: A2.1 kept (`evidence/B1_LIVE_SAMPLE.md`); see O-M09-12 |
+| O-M09-6 | keep `max(created_at, updated_at)` | unchanged |
+| O-M09-7 | APPROVED: comment-only edits so workflow comments describe `.db.enc` | done (B3a). One comment inside the `concurrency:` block of `daily.yml` was left unchanged, because the frozen trigger and concurrency fingerprint covers that block (§2.6: no concurrency change) |
+| O-M09-8 | dashboard switch later; nothing in M09 | nothing done |
+| O-M09-9 | APPROVED: the explicit, logged skip in `archive_articles.yml` | done (B3a, TESTED) |
+| O-M09-10 | APPROVED: `public-report-v1` for the version-comparison report, no workflow change | done (B3a, TESTED) |
+| O-M09-11 | keep `--owner-detail` | unchanged; O-M09-10 gives the version-comparison report the same flag, refused on a runner |
+
+## New questions
+
+| # | Question | Blocks | Recommendation |
+|---|---|---|---|
+| O-M09-12 | SEC path for the full history: A2.1 (kept by the O-M09-5 rule) or submissions | nothing (A2.1 runs as planned) | keep A2.1 for the 2016 backfill; consider submissions for incremental updates in M10 |
+| O-M09-13 | Survivorship in the security master (`static-reference`) | M10 use of the universe | label `universe-v1` survivorship-biased; build a point-in-time listing history from SEC data in M10 |
+| O-M09-14 | News history starts 2026-04-29 (D7 not achievable from this source) | nothing in M09 | accept; use SEC acceptance as the event clock for 2016–2026 |
+| O-M09-15 | Reused tickers: bars without `asof` splice two companies | M10 bar-based features | per-security `asof` requests in M10 |
+| O-M09-16 | Corporate actions: spin-offs and mergers are not requested | M10 adjusted returns | add the types in a new connector version in M10 |
+| O-M09-17 | Universe membership storage: every evaluated security, every session | nothing (no runbook step builds it) | store members plus per-reason counts per session |
+
+## O-M09-12 — SEC path for the full history
+
+**Measured** (`evidence/B1_LIVE_SAMPLE.md`). On the sample's 32 CIKs and three quarters, path B (submissions JSON)
+needed 52 requests and A2.1 needed 252: 4.85×, below the 5× threshold. So A2.1 stays the default and
+`sec-submissions-v1` was not implemented. Both paths agree on all 249 accessions, forms, items and acceptance
+datetimes. Without the two controls that file no 8-K the ratio is 5.04×.
+
+**Over the full history the ratio is far larger.** For the same 32 CIKs over all 44 quarters, path B needs 106
+requests. A2.1 needs about 44 index files plus about 3,650 headers (the sample's 83 accessions a quarter × 44).
+
+**Why A2.1 still fits the 2016 backfill.** Path B needs a list of CIKs first. The only lists available today are
+survivorship-biased: the vendor asset master misses most delisted names (O-M09-13), and SEC's current ticker file
+lists no ticker for a delisted CIK. A2.1 enumerates every 8-K filer from the quarterly index, including filers that no
+longer exist, so it is survivorship-free by construction. Its cost is about 26.5 hours, run once by the owner.
+
+**Options.** (a) Keep A2.1 for the backfill (as decided by the rule). (b) Implement `sec-submissions-v1` in M10 for
+incremental updates of known universe CIKs, where the CIK list comes from the A2.1 backfill itself. (c) Switch the
+backfill to submissions now. That needs a code change and recorded-fixture tests, and loses the survivorship-free
+enumeration. **Recommendation:** (a) now and (b) in M10.
+
+## O-M09-13 — Survivorship in the security master (`static-reference`)
+
+**Measured** (`evidence/B2_VERDICTS.md` §2):
+
+- 8 of the sample's 10 delisted or reorganised names are absent from the vendor asset master: TWX, ATVI, JCP, WIN,
+  TWTR, CTXS, RAD and Sears' SHLD. Today `SHLD` is an ETF.
+- Of 10,925 inactive common stocks, 10,503 carry the current exchange label `OTC`. Under `static-reference` they are
+  excluded as `exchange-not-allowed`, even on dates when they were listed on NYSE or Nasdaq.
+- Bar coverage itself is good: 99.82% of the delisted names' listed sessions, by symbol. D6 therefore does not
+  recommend EODHD for bars.
+
+Consequence: `universe-v1` in `static-reference` mode is survivorship-biased. It keeps delisted names only when the
+vendor still lists them with their old exchange (in the sample, CELG and XLNX).
+
+**Options.**
+
+- (a) Accept for M09. Label the universe survivorship-biased in `RESEARCH_STORE_DESIGN.md` and in every research
+  report that uses it.
+- (b) M10: a point-in-time listing history from SEC data (the A2.1 8-K filer enumeration, Form 25 delisting filings,
+  former names), plus bars requested by symbol and `asof` for those filers. A new rule version (`universe-v2`).
+- (c) EODHD's delisted-ticker list. This needs `APPROVE EODHD` and the key file; NOT VERIFIED whether it carries the
+  historical exchange.
+- (d) Also fetch, in the full bars run, inactive common stocks labelled `OTC` (about +10,500 symbols, about +1,500
+  requests, about 10 minutes), so that (b) has the data later. This needs a small change in `FULL_RUN_TYPES` or in
+  the exchange filter.
+
+**Recommendation:** (a) now, (b) in M10, and (d) before the owner runs the backfill if the owner agrees. (d) is
+cheap, and the data cannot be re-labelled later.
+
+## O-M09-14 — News history starts 2026-04-29
+
+**Measured.** No headline came back for any window from 2015 to 2026-04-28. The first item is 2026-04-29T02:31:18Z. The
+market-wide rate is 1,516 a day. D7 (headlines from 2016) cannot be met from this source on the current plan. Whether
+a paid plan has deeper history is NOT VERIFIED.
+
+**Options.** (a) Accept: headline research runs from 2026-04-29 only, and SEC 8-K acceptance times are the event clock
+for 2016–2026. (b) Check a paid Alpaca plan (cost, depth NOT VERIFIED). (c) Another news vendor (a new connector
+and a new owner approval). **Recommendation:** (a).
+
+## O-M09-15 — Reused tickers and `asof`
+
+**Measured** (`evidence/B2_VERDICTS.md` §3). With the vendor's default `asof` (the current day) or with `asof=-`
+(mapping skipped):
+
+- the bars for `S` splice Sprint (to 2020) and SentinelOne (from 2021);
+- the bars for `SHLD` splice Sears and an ETF;
+- `FB` returns another security from 2025.
+
+With an `asof` date inside the company's own life, each request returns exactly one company. The M09 bars run
+requests by symbol without `asof`. `universe-v1` never uses an
+ambiguous symbol (it is excluded), but the stored series exist, and a reader could use them.
+
+**Recommendation:** in M10, request bars per security with an explicit `asof` inside the security's symbol interval
+(a new connector version beside v1), and mark the M09 symbol-level series of reused tickers as unusable in the quality
+report.
+
+## O-M09-16 — Spin-offs and mergers are not requested
+
+`alpaca.ACTION_TYPES` asks for splits, dividends and name changes only. GE's 2023 and 2024 spin-offs are therefore
+absent, and so are cash and stock mergers, which tell an acquisition apart from a bankruptcy. The PCLN → BKNG rename
+(2018) is also absent from what the vendor returned. The vendor documents these types: `spin_off`, `cash_merger`,
+`stock_merger`, `stock_and_cash_merger`, `redemption`, `worthless_removal`, `rights_distribution`, `partial_call`,
+`reorganization` (`docs.alpaca.markets/reference/corporateactions-1`, read 2026-12-09). Whether it returns them for
+2016–2026 is NOT VERIFIED.
+
+**Recommendation:** in M10, add `spin_off`, `cash_merger`, `stock_merger`, `stock_and_cash_merger` and
+`worthless_removal` in a new connector version, with recorded-fixture tests. Treat delisting reasons from SEC (Form 25,
+8-K item 2.01) as the primary source.
+
+## O-M09-17 — Universe membership storage
+
+`write_membership` stores every evaluated security, member or not: 33,603 rows a session (B2: 268,824 rows for 8
+sessions). A daily build for 2016–2026 would be about 93 million rows, about 20 GB (`evidence/A1_SIZING.md`). No
+runbook step builds the universe today.
+
+**Options.** (a) Members only, plus per-session counts by reason. (b) Every row, but monthly rebalance sessions only.
+(c) Keep as is. **Recommendation:** (a) in M10, as a storage rule beside `universe-v1` (the membership rule itself
+does not change).

@@ -131,6 +131,7 @@ class TestSecRun(CliCase):
         self.assertEqual((quarter["filings_written"], quarter["earnings_events"]), (1, 1))
         self.assertEqual(records[-1]["run"], "finished")
         self.assertEqual(records[-1]["requests_used"], 2)                       # the index and one header
+        self.assertEqual(records[-1]["http_2xx"], 2)                            # B1: responses by status class
         self.assertNotIn(FAKE_CONTACT, out + err)
         self.assertNotIn("ALPHA CORP", out + err)                               # no content in the log
         with ResearchStoreReader(self.store) as reader:
@@ -167,6 +168,7 @@ class TestSecRun(CliCase):
         self.assertEqual(code, cli.EXIT_VENDOR)
         self.assertIn("resumable", err)
         self.assertEqual(self.records(out)[-1]["run"], "stopped")
+        self.assertEqual(self.records(out)[-1]["http_403"], 3)                  # every refusal is counted
 
     def test_a_missing_secret_file_names_the_variable_only(self):
         code, out, err = self.run_cli(self.argv(), transport=self.sec_transport(), secrets=False)
@@ -203,6 +205,22 @@ class TestAlpacaRun(CliCase):
         code, _, err = self.run_cli(["--source", "alpaca-bars", "--store", self.store], transport=FakeTransport())
         self.assertEqual(code, cli.EXIT_USAGE)
         self.assertIn("alpaca-assets first", err)
+
+    def test_a_full_run_fetches_every_type_the_universe_can_admit(self):
+        # M09 Part B fix: `uncertain` names (most NYSE common stocks in the live asset master) are admitted
+        # by `universe-v1` once SEC data confirms them, so a full bars/actions run must fetch them too.
+        from src.research_store.writer import ResearchStoreWriter
+        when = "2026-12-09T00:00:00Z"
+        with ResearchStoreWriter(self.store) as writer:
+            for key, symbol, kind, exchange, status in (
+                    ("a1", "CSTK", "common_stock", "NASDAQ", "active"), ("a2", "UNCN", "uncertain", "NYSE", "active"),
+                    ("a3", "GONE", "uncertain", "NYSE", "inactive"), ("a4", "FUND", "etf_etn_fund", "NYSE", "active"),
+                    ("a5", "OTCX", "common_stock", "OTC", "inactive"), ("a6", "PREF", "preferred", "NYSE", "active")):
+                writer.add_security(source="alpaca", security_key=f"alpaca:{key}", security_type=kind,
+                                    type_basis="security-type-rules-v1:test", fetched_at=when, knowable_at=when,
+                                    symbol=symbol, exchange=exchange, status=status)
+        self.assertEqual(cli._universe_symbols(self.store), ["CSTK", "GONE", "UNCN"])
+        self.assertEqual(cli.FULL_RUN_TYPES, ("common_stock", "uncertain"))
 
     def test_status_prints_counts(self):
         self.run_cli(["--source", "sec", "--from", "2016-01-01", "--to", "2016-03-31", "--sample", "A:1000001",

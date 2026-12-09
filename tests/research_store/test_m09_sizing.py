@@ -1,8 +1,9 @@
 """
 tests/research_store/test_m09_sizing.py
 ---------------------------------------
-M09 A1.6 / A5 `--plan`: the sizing arithmetic (the volumes themselves are assumptions,
-NOT VERIFIED until Part B) and the free-disk check by metadata.
+M09 A1.6 / A5 `--plan`: the sizing arithmetic and the free-disk check by metadata.
+M09 Part B (B3): `research-sizing-v2`, defaults measured on the live sample, headlines
+only from the first day the source returned any, universe rows = every evaluated security.
 """
 
 import math
@@ -24,8 +25,8 @@ class TestSizing(unittest.TestCase):
 
     def test_plan_arithmetic_follows_the_rate_limits_and_page_sizes(self):
         a = sizing.Assumptions(sec_8k_filings_per_year=1000, sec_universe_share=0.5, bar_symbols=10,
-                               news_items_per_day=100, corporate_actions_per_year=4000,
-                               universe_members_per_session=5)
+                               news_items_per_day=100, news_first_available=None, corporate_actions_per_year=4000,
+                               universe_rows_per_session=5)
         result = sizing.plan(2016, 2017, a)
         sec, bars, news, actions = (result["sources"][k] for k in ("sec", "alpaca-bars", "alpaca-news",
                                                                      "alpaca-actions"))
@@ -42,6 +43,23 @@ class TestSizing(unittest.TestCase):
         self.assertEqual(result["total_stored_bytes"], sum(s["stored_bytes"] for s in result["sources"].values()))
         self.assertEqual(result["required_free_bytes"], math.ceil(result["total_stored_bytes"] * 2.0))
         self.assertIn("NOT VERIFIED", result["evidence"])
+
+    def test_news_is_counted_from_the_first_available_day(self):
+        self.assertEqual(sizing.news_days(2016, 2017, None), 730)
+        self.assertEqual(sizing.news_days(2016, 2026, "2026-04-29"), 247)         # 2026-04-29 .. 2026-12-31
+        self.assertEqual(sizing.news_days(2016, 2025, "2026-04-29"), 0)
+        self.assertEqual(sizing.news_days(2027, 2027, "2026-04-29"), 365)
+        result = sizing.plan(2016, 2026)
+        self.assertEqual(result["sources"]["alpaca-news"]["rows"], 247 * 1_516)
+
+    def test_the_defaults_are_the_measured_rates(self):
+        a = sizing.Assumptions()
+        self.assertEqual(sizing.SIZING_VERSION, "research-sizing-v2")
+        self.assertEqual((a.sec_8k_filings_per_year, a.bar_symbols, a.news_items_per_day, a.news_first_available,
+                          a.corporate_actions_per_year, a.universe_rows_per_session),
+                         (69_500, 6_681, 1_516, "2026-04-29", 15_500, 33_603))
+        self.assertIn("MEASURED", sizing.plan()["evidence"])
+        self.assertIn("NOT VERIFIED", sizing.plan()["evidence"])
 
     def test_default_plan_covers_2016_onward(self):
         result = sizing.plan()

@@ -1,5 +1,6 @@
 """
-M09 A9.7: `daily.yml` no longer calls `scripts/reduce_database_size.py`.
+M09 A9.7: `daily.yml` no longer calls `scripts/reduce_database_size.py`. M09 Part B
+(O-M09-9, owner decision): `archive_articles.yml` gets the same explicit skip.
 
 The call had no `--archive-dir`, so the M03 guard (QB-025, O-M03-5) pruned no
 `raw_articles` row and the step only ran VACUUM. It is now an explicit, logged
@@ -51,8 +52,25 @@ class TestTheDailyStepIsAnExplicitSkip(unittest.TestCase):
         self.assertLess(archive, skip)
         self.assertEqual(commit, skip + 1)
 
-    def test_the_dispatch_only_workflows_still_call_it_without_an_archive_dir(self):
-        for name in ("reduce_db_size.yml", "archive_articles.yml"):
+    def test_the_archive_workflow_step_is_the_same_explicit_skip(self):
+        steps = _steps("archive_articles.yml")
+        self.assertFalse(any("reduce_database_size.py" in (s.get("run") or "") for s in steps))
+        (skip,) = [s for s in steps if s.get("name", "").startswith("Keep database size under control")]
+        self.assertEqual(skip["name"], "Keep database size under control (explicit skip, M09 O-M09-9)")
+        self.assertTrue(skip["run"].startswith('echo "reduce_database_size skipped by design (M09 O-M09-9)'))
+        self.assertNotIn("python", skip["run"])
+        self.assertNotIn("${{", skip["run"])
+        for key in ("if", "env", "continue-on-error", "id"):
+            self.assertNotIn(key, skip)
+        names = [s.get("name", "") for s in steps]
+        archive = names.index("Archive old articles (preserves history, shrinks live DB)")
+        position = names.index("Keep database size under control (explicit skip, M09 O-M09-9)")
+        commit = names.index("Commit and push article archives (BEFORE the database is published)")
+        self.assertLess(archive, position)
+        self.assertEqual(commit, position + 1)
+
+    def test_the_dispatch_only_reduce_workflow_still_calls_it_without_an_archive_dir(self):
+        for name in ("reduce_db_size.yml",):
             runs = [s.get("run") or "" for s in _steps(name) if "reduce_database_size.py" in (s.get("run") or "")]
             self.assertTrue(runs, name)
             for run in runs:

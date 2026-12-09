@@ -23,7 +23,19 @@ the previous session plus the documented bar lag (`knowable_at <= T-1 session`):
 
 Symbols map to securities through `rs_symbol_history` intervals; a symbol held by two
 securities on the same date is `ambiguous-symbol` (excluded), so a reused ticker never
-mixes two companies' bars.
+mixes two companies' bars. Only the evaluated vendor's own securities can hold a symbol:
+SEC symbology rows (`cik:` keys) never count as a second holder (M09 B2 fix).
+
+Zero-volume bars are not trades. The vendor returns carry-forward bars (volume 0, the
+previous close) after trading stops, for example after a delisting (measured in M09 B1).
+They are ignored: they never count as a session with a price, a prior close or a window bar
+(`zero-volume-not-a-trade`, fail closed).
+
+SEC confirmation of an `uncertain` type needs a CIK. An ACTIVE vendor security takes the CIK
+of an exact current-ticker match in SEC symbology (`sec-current-ticker-v1`) when exactly one
+CIK holds that ticker; inactive securities are never linked this way (their ticker may since
+have been reused). Static-reference only (O-M09-1); a missing or ambiguous link stays
+unconfirmed and excluded.
 
 CLASSIFICATION MODE. Security type, listing exchange and symbol intervals come from
 vendor/SEC reference files fetched today, so they are not knowable in the past. Mode
@@ -53,6 +65,9 @@ MIN_MEDIAN_DOLLAR_VOLUME = 5_000_000.0
 LOOKBACK_SESSIONS = 60
 MAX_STALE_SESSIONS = 5
 CLASSIFICATION_MODES = ("static-reference", "strict")
+SEC_LINK_RULE = "sec-current-ticker-v1"
+SEC_SYMBOLOGY_SOURCE = "sec-submissions"
+SEC_SYMBOLOGY_BASIS = "sec-submissions-current"
 
 _SYMBOL_RULES = (
     (re.compile(r"[.\-/ ](WS|WT|W|WTS)$"), "warrant"),
@@ -106,13 +121,15 @@ def membership_cutoff(as_of: date, calendar: ResearchCalendar, source: str = "al
     return previous, utc_iso(cutoff)
 
 
-def _owners(intervals: List[dict], by_symbol: Dict[str, List[str]], symbol: str, day: str) -> List[str]:
+def _owners(intervals_by_symbol: Dict[str, List[dict]], by_symbol: Dict[str, List[str]], symbol: str,
+            day: str) -> List[str]:
     """
     The securities holding `symbol` on `day`: from the symbol intervals when the symbol
     has any; otherwise every security whose recorded symbol it is. More than one owner
     means the bars cannot be attributed (ticker reuse without intervals): ambiguous.
+    `intervals_by_symbol` holds only the evaluated vendor's own securities' intervals.
     """
-    rows = [r for r in intervals if r["symbol"] == symbol]
+    rows = intervals_by_symbol.get(symbol, [])
     if not rows:
         return sorted(by_symbol.get(symbol, []))
     owners = set()
@@ -144,6 +161,17 @@ def build_membership(reader: ResearchStoreReader, as_of_date: str, *, source: st
         securities = view.securities()
         intervals = view.symbol_history()
     securities = [s for s in securities if s["source"] == source]
+    own_keys = {s["security_key"] for s in securities}
+    intervals_by_symbol: Dict[str, List[dict]] = {}
+    intervals_by_key: Dict[str, List[dict]] = {}
+    sec_ciks_by_symbol: Dict[str, set] = {}
+    for row in intervals:
+        if row["security_key"] in own_keys:
+            intervals_by_symbol.setdefault(row["symbol"], []).append(row)
+            intervals_by_key.setdefault(row["security_key"], []).append(row)
+        elif (row.get("source") == SEC_SYMBOLOGY_SOURCE and row.get("basis") == SEC_SYMBOLOGY_BASIS
+              and row.get("cik")):
+            sec_ciks_by_symbol.setdefault(row["symbol"], set()).add(row["cik"])
     window = []
     cursor = previous
     while len(window) < LOOKBACK_SESSIONS:
@@ -165,10 +193,18 @@ def build_membership(reader: ResearchStoreReader, as_of_date: str, *, source: st
                                      "classification_mode": classification_mode,
                                      "security_type": sec["security_type"], "type_basis": sec["type_basis"],
                                      "exchange": sec["exchange"]}
-        symbols = sorted({row["symbol"] for row in intervals if row["security_key"] == key}
-                         | ({sec["symbol"]} if sec.get("symbol") else set()))
-        ciks = sorted({row["cik"] for row in intervals if row["security_key"] == key and row.get("cik")}
-                      | ({sec["cik"]} if sec.get("cik") else set()))
+        own = intervals_by_key.get(key, [])
+        symbols = sorted({row["symbol"] for row in own} | ({sec["symbol"]} if sec.get("symbol") else set()))
+        ciks = sorted({row["cik"] for row in own if row.get("cik")} | ({sec["cik"]} if sec.get("cik") else set()))
+        if not ciks and sec.get("status") == "active":
+            linked = set()
+            for symbol in symbols:
+                found = sec_ciks_by_symbol.get(symbol, set())
+                if len(found) == 1:
+                    linked |= found
+            if len(linked) == 1:
+                ciks = sorted(linked)
+                inputs["cik_link"] = SEC_LINK_RULE
         inputs["ciks"] = ciks
 
         def result(member: bool, reason: str, symbol: Optional[str] = None):
@@ -190,10 +226,10 @@ def build_membership(reader: ResearchStoreReader, as_of_date: str, *, source: st
             result(False, "exchange-not-allowed")
             continue
         # bars of this security: every symbol it held, on the dates it held it
-        bars, ambiguous, refused_feed, held_by = {}, False, None, {}
+        bars, ambiguous, refused_feed, held_by, zero_volume = {}, False, None, {}, 0
         for symbol in symbols:
             for bar in view.raw_bars(symbol, start=window[-1], end=previous.isoformat()):
-                owners = _owners(intervals, by_symbol, symbol, bar["session_date"])
+                owners = _owners(intervals_by_symbol, by_symbol, symbol, bar["session_date"])
                 if key not in owners:
                     continue
                 if len(owners) > 1:
@@ -202,10 +238,15 @@ def build_membership(reader: ResearchStoreReader, as_of_date: str, *, source: st
                 if bar["feed"] != REQUIRED_FEED:
                     refused_feed = bar["feed"]
                     continue
+                if not bar["volume"] or bar["volume"] <= 0:
+                    zero_volume += 1  # a carry-forward bar, not a trade (fail closed)
+                    continue
                 bars[bar["session_date"]] = bar
                 held_by[bar["session_date"]] = symbol
         if refused_feed:
             inputs["refused_feed"] = refused_feed
+        if zero_volume:
+            inputs["zero_volume_bars_ignored"] = zero_volume
         current_symbol = held_by[max(bars)] if bars else None
         if ambiguous:
             result(False, "ambiguous-symbol")

@@ -623,9 +623,11 @@ class TestResearchStoreRefusal(EncryptedRemote):
 
 class TestDependencyOrder(EncryptedRemote):
     """
-    In every workflow the download step runs BEFORE `pip install -r requirements.txt`
-    (owner question O-M09-2). A v1 pointer needs no third-party package; a v2 pointer
-    without `cryptography` is REFUSED (exit 3), never used and never a traceback.
+    Defence in depth. In Part A every workflow ran the download BEFORE `pip install`
+    (owner question O-M09-2); since the Part B reorder the install runs first
+    (TestInstallBeforeDownload). Should a download still run without `cryptography`, a v1
+    pointer needs no third-party package and a v2 pointer is REFUSED (exit 3), never used and
+    never a traceback.
     """
 
     BLOCKED = {name: None for name in ("cryptography", "cryptography.exceptions",
@@ -649,6 +651,59 @@ class TestDependencyOrder(EncryptedRemote):
         self.assertIn("REFUSED (dependency_missing)", err.getvalue())
         self.assertFalse(os.path.exists(dest))
         self.assertEqual([f for f in os.listdir(path) if f.startswith(".download-")], [])
+
+
+class TestInstallBeforeDownload(unittest.TestCase):
+    """
+    O-M09-2 (owner decision (a), M09 Part B): in EVERY job that runs
+    `scripts/db_publication.py download`, the "Install dependencies" step (the P14 line, which
+    installs the pinned `cryptography` from requirements.txt) runs BEFORE the download. So the
+    second-run failure mode of Part A -- a v2 (`.db.enc`) download on a fresh interpreter,
+    `REFUSED (dependency_missing)` -- can no longer happen in any job. TestDependencyOrder above
+    keeps the fail-closed refusal itself as a defence in depth.
+    """
+
+    INSTALL_LINE = "pip install -r requirements.txt -c constraints.txt"
+
+    @staticmethod
+    def _workflows():
+        import glob
+        import yaml
+        folder = os.path.join(os.path.dirname(__file__), "..", "..", ".github", "workflows")
+        for path in sorted(glob.glob(os.path.join(folder, "*.yml"))):
+            with open(path, encoding="utf-8") as handle:
+                yield os.path.basename(path), yaml.safe_load(handle)
+
+    def test_the_install_step_precedes_every_download(self):
+        jobs = 0
+        for name, doc in self._workflows():
+            for job_name, job in doc["jobs"].items():
+                steps = job.get("steps", []) or []
+                runs = [(s.get("run", "") or "") for s in steps]
+                downloads = [i for i, r in enumerate(runs) if "scripts/db_publication.py download" in r]
+                if not downloads:
+                    continue
+                jobs += 1
+                installs = [i for i, r in enumerate(runs) if "pip install -r requirements.txt" in r]
+                with self.subTest(workflow=name, job=job_name):
+                    self.assertEqual(len(installs), 1)
+                    self.assertEqual(runs[installs[0]].strip(), self.INSTALL_LINE)       # the P14 line, unchanged
+                    self.assertEqual(steps[installs[0]].get("name"), "Install dependencies")
+                    self.assertLess(installs[0], min(downloads))                      # installed BEFORE any download
+                    for index in range(installs[0]):                                 # nothing earlier runs project code
+                        self.assertNotIn("scripts/", runs[index])
+                        self.assertNotIn("python3 ", runs[index])
+        self.assertEqual(jobs, 24)                               # the O-M09-2 inventory
+
+    def test_the_installed_requirements_pin_the_decryption_dependency(self):
+        root = os.path.join(os.path.dirname(__file__), "..", "..")
+        with open(os.path.join(root, "requirements.txt"), encoding="utf-8") as handle:
+            requirements = [line.split("#", 1)[0].strip().lower() for line in handle]
+        with open(os.path.join(root, "constraints.txt"), encoding="utf-8") as handle:
+            constraints = [line.split("#", 1)[0].strip().lower() for line in handle]
+        pinned = [line for line in requirements if line.startswith("cryptography==")]
+        self.assertEqual(len(pinned), 1)
+        self.assertIn(pinned[0], constraints)
 
 
 class TestWorkflowKeyWiring(unittest.TestCase):
