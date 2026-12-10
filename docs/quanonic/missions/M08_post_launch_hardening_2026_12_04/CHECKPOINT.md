@@ -16,8 +16,8 @@ commit; never push without the owner's typed `APPROVE M08 PUSH` (Part B, B10).
 | Item | Value |
 |---|---|
 | Part | **B in progress** (G1 passed; owner addendum of 2026-12-06, decisions P1–P21) |
-| Last completed step | B9 independent review (fixes in the working tree, not committed) and B11 mission report |
-| Next step | Commit C (the B9 fixes and B11 report; **needs the owner's instruction**), then B10 PR (push only after the owner types `APPROVE M08 PUSH`; never merge) |
+| Last completed step | B10: branch pushed (`28db770`), PR 5 opened against `main` (not merged) |
+| Next step | Owner: review and merge PR 6 when ready, then check the live `docs/signals.html`. Remaining post-merge checklist items 2–4 (alerts, first `daily.yml` / `pipeline.yml` runs, unique indexes after two green pipeline runs). Next mission: commit this file and `COMMIT_RECORD.md` first (owner instruction); delete `_owner_view` and `_m08_helpers` after the post-merge checks |
 | Open blockers | None for the diagnostics: **O-M08-12 decided (a)** on 2026-12-06 (`denylist-reader-v2` accepted). the push needs `APPROVE M08 PUSH` |
 
 ## Blockers
@@ -141,3 +141,10 @@ was applied.
 | Commit B | DONE | `f6b689b` on `quanonic-m08-hardening`, 52 paths, owner instruction "Yes, commit B". Branch 3 ahead of `origin/main`. Not pushed. `COMMIT_RECORD.md` |
 | B9 | DONE | Independent read-only review of `60f1009..f6b689b`: the four addendum checks PASS. 12 findings (1 MEDIUM: F1, the daily summary named rating-changed companies). F1–F9 fixed in the working tree, each with a test that fails when its fix is undone (7 mutation checks); F10–F12 recorded (M09). Register third 2026-12-06 entry; `CHANGE_MANIFEST.md` B-20…B-26. Tests: 247 affected OK; full suite 7,233, 1 environmental failure (capture lock), 155 skipped; collision check exit 0. Owner view rebuilt from the real copy: unchanged |
 | B11 | DONE (draft, uncommitted) | `00_MISSION_REPORT.md` covers P4, P13–P15, P20, P21, B9 and the FAILED-model note |
+| Commit C | DONE | `d79dc23`, 14 paths, owner instruction "Yes, commit C". Branch 4 ahead of `origin/main`. Not pushed. `COMMIT_RECORD.md` |
+| B10 pre-push | DONE | Scan clean except the 4 local-path lines, fixed by commit D `28db770` (owner option (b)). `origin/main` unchanged (`ca66eba`), fast-forward, 0 conflicts. Branch 5 ahead. Push waits for `APPROVE M08 PUSH` |
+| B10 | DONE | `APPROVE M08 PUSH` typed by the owner. Pushed `quanonic-m08-hardening` = `28db770` (new remote branch). PR 5 → `main`, mergeable, `Tests` running. Not merged. `COMMIT_RECORD.md` |
+| Clean-up | DONE (owner instruction, 2026-12-06) | Deleted outside the repository: `_m08_ci_parity` (test copies and environments) and `_m08_realdata` (the read-only copy of the published database asset, the ledger copy, reports). Kept until M08 is merged and the post-merge checks are done: `_owner_view`, `_m08_helpers`. `CHECKPOINT.md` and `COMMIT_RECORD.md` stay uncommitted until the next mission |
+| Post-merge check | DONE (TESTED, read-only, owner instruction) | `origin/main` `f205f06` (merge `fb5a081` + rebuild). `docs/index.html`: 0 NEVER-class hits, all 23 owner-only paths absent, notice visible, 423,557 bytes (P13 target not met). Finding: `docs/signals.html` still the 2026-09-04 page with the P6 per-signal table. Copies deleted |
+| Signals page | DONE (owner option (b), "Yes, go ahead") | Commit E `8dff2c3` on `quanonic-m08-hardening` (2 files: `docs/signals.html`, register entry), pushed; PR 6 → `main`, mergeable, `Tests` running. Not merged. The live page changes only after the owner merges. `COMMIT_RECORD.md` |
+| PR 6 CI fix | DONE (owner approval, three conditions met) | `main` failed one published-page test since the rebuild. Commit F `f15efa0` updates that test for the public view (+ register entry). Full CI-parity suite on `main` + both commits: 7,233 tests, only the known Windows capture-lock failure, 155 skipped. Pushed `8dff2c3..f15efa0`; PR 6 has 3 files; `Tests` running. Not merged. `COMMIT_RECORD.md` |

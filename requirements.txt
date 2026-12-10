@@ -67,3 +67,13 @@ PyYAML==6.0.3
 # are listed in docs/quanonic/missions/M08_post_launch_hardening_2026_12_04/
 # DEPENDENCY_AUDIT.md as owner questions.
 numpy==2.5.5
+
+# Added 2026-12-08 (M09 A8, owner decision D3: the published production
+# database is encrypted with AES-256-GCM, format db-publication-v2).
+# `cryptography` is imported only by src/pipeline/db_encryption.py, and
+# lazily: only when a db-publication-v2 asset is encrypted or decrypted,
+# so a v1 (plaintext) download still needs no third-party package. Pinned
+# to the version a fresh install resolved on 2026-12-08 (M09 development
+# check). Its own dependencies (cffi, pycparser) are pinned in
+# constraints.txt (M09 A9.3).
+cryptography==51.0.1

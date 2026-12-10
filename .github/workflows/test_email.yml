@@ -26,7 +26,7 @@ jobs:
 
       # M04 (QB-014): project code runs below; its requirements are installed.
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       - name: Send test email
         env:

@@ -15,6 +15,8 @@ outcomes GitHub already knows:
     asset name and the download time;
   * `<from-dir>/data-health/data_health_*.json` (pipeline.yml's read-only
     data-health report): headline COUNTS only;
+  * `<from-dir>/run-metrics/<stage>.json` (M09 P15, `run-metrics-v1`): the
+    per-run counts of stages 2, 7, 9 and 10, validated as counts;
   * the dashboard page the run regenerated (`--page`, default
     `docs/index.html`): the active-signal count, the stored-prediction count,
     and each model's identity with its verdict against the naive baselines --
@@ -89,12 +91,15 @@ STAGES: Tuple[Tuple[str, str], ...] = (
     ("publish", "Publish database (compare-and-swap)"), ("commit_dashboard", "Commit the rebuilt dashboard"),
 )
 
-#: Per-run counts that the stage scripts print to their step log only; no file records them.
-LOG_ONLY = (
-    ("Events deleted / preserved (stage 2)", "stage 2 log"),
-    ("Feature revisions recorded (stage 7)", "stage 7 log"),
-    ("Signal candidates / created / duplicates / suppressed (stage 10)", "stage 10 log"),
-    ("Predictions written this run (stage 9, EXPERIMENTAL)", "stage 9 log"),
+#: Per-run counts. Until M09 the stage scripts printed them to their step log only. Since M09
+#: (P15, `run-metrics-v1`) stages 2, 7, 9 and 10 also write them, counts only, to
+#: `<from-dir>/run-metrics/<stage>.json` (`src/pipeline/run_metrics.py`). A stage that did not
+#: run, or recorded nothing, still prints n/a with the reason.
+STAGE_METRICS = (
+    ("Events deleted / preserved (stage 2)", "s02", "stage 2 log"),
+    ("Feature revisions recorded (stage 7)", "s07", "stage 7 log"),
+    ("Signal candidates / created / duplicates / suppressed (stage 10)", "s10", "stage 10 log"),
+    ("Predictions written this run (stage 9, EXPERIMENTAL)", "s09", "stage 9 log"),
 )
 
 PIPELINE_SCHEDULES = {"0 2 * * 0": "scheduled full run (with the price cache)",
@@ -102,7 +107,8 @@ PIPELINE_SCHEDULES = {"0 2 * * 0": "scheduled full run (with the price cache)",
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
-_ASSET = re.compile(r"^marketlens-[0-9a-f]{64}\.db$")
+#: v1 plaintext asset, or (M09 A8) the db-publication-v2 encrypted asset `.db.enc`.
+_ASSET = re.compile(r"^marketlens-[0-9a-f]{64}\.db(?:\.enc)?$")
 _CRON = re.compile(r"^[0-9*/,\- ]{1,40}$")
 _WORKFLOW_FILE = re.compile(r"\.github/workflows/([A-Za-z0-9_.\-]{1,80}\.ya?ml)(?:@|$)")
 _MODEL_ID = re.compile(r"^[A-Za-z0-9._:@+\-]{1,120}$")
@@ -284,6 +290,19 @@ def data_health_counts(from_dir: Optional[str]) -> Tuple[List[Tuple[str, str]], 
     return rows, "read"
 
 
+def stage_metric_rows(from_dir: Optional[str]) -> List[Tuple[str, str]]:
+    """(label, value) per STAGE_METRICS row: the counts joined by " / ", or n/a with the reason."""
+    from src.pipeline.run_metrics import STAGE_COUNTS, read_stage_counts
+    rows = []
+    for label, stage, log in STAGE_METRICS:
+        counts, note = read_stage_counts(from_dir, stage)
+        if counts is None:
+            rows.append((label, f"{NA} (printed only in the {log}; {note})"))
+        else:
+            rows.append((label, " / ".join(_count(counts[name]) for name in STAGE_COUNTS[stage])))
+    return rows
+
+
 def page_facts(page: Optional[str], start: Optional[datetime]) -> Dict[str, Any]:
     out: Dict[str, Any] = {"note": "", "active": NA, "predictions": NA, "models": [], "withheld": NA}
     if not page:
@@ -359,7 +378,7 @@ def build_summary(from_dir: Optional[str], page: Optional[str], env: Mapping[str
     lines.append("")
 
     lines += ["| Pipeline counts | |", "|---|---|"]
-    lines += [f"| {label} | {NA} (printed only in the {where}; no file records it) |" for label, where in LOG_ONLY]
+    lines += [f"| {label} | {value} |" for label, value in stage_metric_rows(from_dir)]
     page_note = "" if pf["note"] == "read" else f" ({pf['note']})"
     lines += [f"| Active signals (all time, from the regenerated page) | {pf['active']}{page_note} |",
               f"| Predictions stored (all time, EXPERIMENTAL) | {pf['predictions']}{page_note} |",
@@ -411,4 +430,6 @@ def main(argv: Optional[List[str]] = None, env: Optional[Mapping[str, str]] = No
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from src.safety.stage_output import public_stage_output  # M09 A9.5 (F11): printed output only
+    with public_stage_output():
+        sys.exit(main())

@@ -33,6 +33,19 @@ copy is put in `PRAGMA query_only` -- no statement here writes, not even to
 memory (the recomputations use pure helpers). The file is byte-identical
 afterwards. JSON + Markdown go to
 `--out`. Exit 0 = report produced, 1 = could not be produced, 2 = refused.
+
+PUBLIC VIEW (M09 Part B, owner decision O-M09-10, `public-report-v1`).
+`version_comparison.yml` appends the Markdown to the public run summary and
+uploads `--out` as a run artifact of a public repository. So `--out` receives
+the COUNTS-ONLY view `version-comparison-public-v1` by default (`public_report`,
+checked by `src/safety/public_report.py` before anything is written; a view that
+fails the check is not written, exit 1): counts and agreement figures; a
+version value read from the database passes only as a short code, else
+"(other)"; a failed section is "error" with no database text; no window key,
+no protected window or predictor name, no reason text. The full report
+(`version-comparison-v4`, as before M09) is written only with `--owner-detail`,
+which is refused on a GitHub runner before the database is opened (exit 2).
+No workflow passes it.
 """
 
 from __future__ import annotations
@@ -52,6 +65,7 @@ if REPO_ROOT not in sys.path:
 from src.data_access.connection import open_pipeline_db  # noqa: E402
 from src.safety.protected_paths import add_db_arguments, allow_from_args  # noqa: E402
 from src.safety.protected_content import PROTECTED_CONTENT_VERSION, exclusion_predicate  # noqa: E402
+from src.safety import public_report as pr  # noqa: E402  (M09 Part B, O-M09-10)
 
 #: M05 (P4): v2 = v1 plus the shared protected-content exclusion (rows derived
 #: from d20/d60 models, signals by horizon, protected experiments' window use,
@@ -62,6 +76,8 @@ from src.safety.protected_content import PROTECTED_CONTENT_VERSION, exclusion_pr
 #: (trained models by model and feature-set version, pre-policy vs feature-policy-v2).
 #: No v3 field changed meaning; the bump marks the added section.
 REPORT_VERSION = "version-comparison-v4"
+#: M09 Part B (O-M09-10): the counts-only view that `--out` receives by default.
+PUBLIC_VERSION = "version-comparison-public-v1"
 #: Never read (D20 study, protected): windows/horizons and the predictor.
 EXCLUDED_WINDOWS = ("d20", "20d", "60d", "d60")
 EXCLUDED_FEATURES = ("market.return_60d",)
@@ -340,7 +356,111 @@ def build_report(conn: sqlite3.Connection) -> Dict[str, Any]:
     return report
 
 
+# ----------------------------------------------------------------- public view (M09 Part B, O-M09-10)
+
+def _by_code(mapping: Any) -> Dict[str, int]:
+    """{database value: count} -> {code(value): count}; values outside `pr.CODE` merge into "(other)"."""
+    bucket: Dict[str, int] = {}
+    if isinstance(mapping, dict):
+        for key, count in mapping.items():
+            pr.add_count(bucket, key, count)
+    return bucket
+
+
+def _counts(mapping: Any) -> Dict[str, int]:
+    """An agreement block (`_pair`) or a dict of counts: the int values under code-defined keys."""
+    if not isinstance(mapping, dict):
+        return {}
+    return {key: value for key, value in mapping.items()
+            if isinstance(key, str) and isinstance(value, int) and not isinstance(value, bool)}
+
+
+def _note(value: Any) -> Any:
+    """A code-defined "not stored (...)" note, or a dict of counts."""
+    return value if isinstance(value, str) else _counts(value)
+
+
+def _public_section(key: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    status = body.get("status")
+    if status == "absent":
+        missing = body.get("missing")
+        names = [m for m in missing if isinstance(m, str)] if isinstance(missing, list) else []
+        return {"status": "absent", "missing": names}
+    if status != "ok":
+        return {"status": "error"}                 # the database error text is never published
+    view: Dict[str, Any] = {"status": "ok"}
+    if key == "outcomes":
+        view["rows_by_version"] = _by_code(body.get("rows_by_version"))
+        view["direction_result_v1_vs_v2"] = _counts(body.get("direction_result_v1_vs_v2"))
+    elif key == "attribution":
+        view["primaries_by_version"] = _by_code(body.get("primaries_by_version"))
+        view["error_type_v1_vs_v2"] = _counts(body.get("error_type_v1_vs_v2"))
+    elif key == "memory":
+        view["v1_rows"] = body.get("v1_rows")
+        if "memory-v2" in body:
+            view["memory-v2"] = _note(body["memory-v2"])
+        for name in ("experience_class_v1_vs_v2", "experience_class_v2_vs_v3"):
+            if name in body:
+                view[name] = _counts(body[name])
+        if "rows_by_version" in body:
+            view["rows_by_version"] = _by_code(body["rows_by_version"])
+    elif key == "corroboration":
+        view["state_v1_vs_v2"] = _counts(body.get("state_v1_vs_v2"))
+    elif key == "labels":
+        view["windows"] = [w for w in body.get("windows", []) if w in LABEL_WINDOWS]
+        view["by_window"] = {w: _counts(v) for w, v in (body.get("by_window") or {}).items() if w in LABEL_WINDOWS}
+    elif key == "feature_inputs":
+        if "feature-inputs-v2" in body:
+            view["feature-inputs-v2"] = _note(body["feature-inputs-v2"])
+        if "value_v1_vs_v2" in body:
+            view["value_v1_vs_v2"] = _counts(body["value_v1_vs_v2"])
+    elif key == "signal_identity":
+        view["by_identity_version"] = _by_code(body.get("by_identity_version"))
+    elif key == "evaluation_contract":
+        view["by_contract"] = _by_code(body.get("by_contract"))
+    elif key == "model_identity":
+        merged: Dict[Tuple[str, str, str], int] = {}
+        for row in body.get("by_identity") or []:
+            version = pr.code(row.get("model_version"))
+            feature_set = pr.code(row.get("feature_set_version")) if row.get("feature_set_version") else "(none)"
+            policy = pr.code(row.get("feature_policy"))
+            models = row.get("models")
+            if isinstance(models, int) and not isinstance(models, bool):
+                merged[(version, feature_set, policy)] = merged.get((version, feature_set, policy), 0) + models
+        view["by_identity"] = [{"model_version": v, "feature_set_version": f, "models": n, "feature_policy": p}
+                               for (v, f, p), n in sorted(merged.items())]
+    elif key == "window_reuse":
+        # The window keys are research date ranges: counts only. The count keys avoid the
+        # words "window" and "horizon": `public-exposure-v1` reads 20 or 60 under such a key as a
+        # protected horizon, so a real count of 20 or 60 would make the view refuse itself (M09 B5 review).
+        view["reuse_keys_counted"] = len(body.get("windows") or [])
+        view["reuse_keys_whose_count_rises"] = body.get("windows_whose_count_rises")
+    elif key == "unexpectedness":
+        view.update(_counts({k: v for k, v in body.items() if k != "status"}))
+    else:
+        return {"status": "withheld"}              # a section with no public projection
+    return view
+
+
+def public_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    """The counts-only view of `build_report`'s result (what `--out` receives by default)."""
+    excluded = report.get("excluded") or {}
+    view: Dict[str, Any] = {
+        "report_version": report["report_version"], "public_version": PUBLIC_VERSION,
+        "public_rule": pr.PUBLIC_REPORT_VERSION, "generated_at": report["generated_at"],
+        # The rule's name and how many windows and predictors it keeps out, never their names.
+        "excluded": {"rule": excluded.get("rule"), "windows_excluded": len(excluded.get("windows") or []),
+                     "predictors_excluded": len(excluded.get("features") or [])},
+        "sections": {key: _public_section(key, body if isinstance(body, dict) else {})
+                     for key, body in report["sections"].items()},
+        "not_computable_here": sorted(report.get("not_computable_here") or {}),
+    }
+    return view
+
+
 def to_markdown(report: Dict[str, Any]) -> str:
+    if report.get("public_version"):
+        return _public_markdown(report)
     lines = [f"# Version comparison ({report['report_version']})", "",
              "Report only: nothing is promoted. D20 windows/horizons and `market.return_60d` are never read.", ""]
     for key, title, _function in SECTIONS:
@@ -354,11 +474,40 @@ def to_markdown(report: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(argv=None) -> int:
+def _public_markdown(view: Dict[str, Any]) -> str:
+    excluded = view["excluded"]
+    lines = [f"# Version comparison ({view['report_version']})", "",
+             f"- public view: {view['public_version']} (counts only; the full report is written only on a "
+             "developer machine with --owner-detail)",
+             f"- generated: {view['generated_at']}",
+             f"- report only: nothing is promoted. Protected windows ({excluded['windows_excluded']}) and "
+             f"predictors ({excluded['predictors_excluded']}) are excluded in the SQL (rule {excluded['rule']}).", ""]
+    titles = {key: title for key, title, _function in SECTIONS}
+    for key, body in view["sections"].items():
+        lines.append(f"## {titles.get(key, key)}")
+        lines.append("```json")
+        lines.append(json.dumps(body, indent=2, sort_keys=True))
+        lines.append("```")
+        lines.append("")
+    lines.append("## Not computable here (library-only versions)")
+    lines += [f"- `{name}`" for name in view["not_computable_here"]]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None, env=None) -> int:
     parser = argparse.ArgumentParser(description="Side-by-side comparison of coexisting versions (M04, P1).")
     add_db_arguments(parser, help_text="database to read (required; read into an in-memory copy)")
     parser.add_argument("--out", required=True, help="directory for version_comparison_<UTC>.json and .md")
+    parser.add_argument("--owner-detail", action="store_true",
+                        help="M09: write the FULL report (version values, window keys, error text, protected "
+                             "window and predictor names) instead of the public counts-only view. Developer "
+                             "machine only: refused on a GitHub runner.")
     args = parser.parse_args(argv)
+    if args.owner_detail:
+        refusal = pr.refuse_owner_detail_on_runner(os.environ if env is None else env)
+        if refusal:
+            print(f"version-comparison report {refusal}", file=sys.stderr)
+            return 2
     conn = open_pipeline_db(args.db, apply=False, allow_protected=allow_from_args(args), scratch=True)
     try:
         # Read only, even on the in-memory copy: no query here writes anything.
@@ -366,15 +515,33 @@ def main(argv=None) -> int:
         report = build_report(conn)
     finally:
         conn.close()
+    # M09 Part B (O-M09-10): `--out` is appended to the public run summary and uploaded as a run
+    # artifact, so by default it receives the counts-only view, checked before anything is written.
+    if args.owner_detail:
+        content, markdown, label = report, to_markdown(report), "owner detail, not for publication"
+    else:
+        content = public_report(report)
+        markdown = to_markdown(content)
+        problems = pr.public_report_problems(content, markdown)
+        if problems:
+            print(f"version-comparison report NOT written: the public view failed {pr.PUBLIC_REPORT_VERSION} "
+                  f"({len(problems)} problem(s): {'; '.join(problems[:5])})")
+            return 1
+        label = f"public view {PUBLIC_VERSION}"
     os.makedirs(args.out, exist_ok=True)
     stem = os.path.join(args.out, "version_comparison_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
     with open(stem + ".json", "w", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, default=str, allow_nan=False)
+        json.dump(content, handle, indent=2, default=str, allow_nan=False)
     with open(stem + ".md", "w", encoding="utf-8") as handle:
-        handle.write(to_markdown(report))
-    print(to_markdown(report))
+        handle.write(markdown)
+    # The file NAME only: the step log is public and the folder is an absolute runner path.
+    errors = sum(1 for body in report["sections"].values() if isinstance(body, dict) and body.get("status") == "error")
+    print(f"version-comparison report: {os.path.basename(stem)}.json / .md ({label}; "
+          f"{len(report['sections'])} sections, {errors} error(s))")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from src.safety.stage_output import public_stage_output  # M09 A9.5 (F11): printed output only
+    with public_stage_output():
+        sys.exit(main())

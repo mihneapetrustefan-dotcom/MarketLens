@@ -118,6 +118,14 @@ from src.impact.engine import EventStudyEngine
 FEATURE_SOURCE = "phase6_event_study"
 DATASET_VERSION = DatasetVersion(version="v1")
 
+#: M09 (O-M08-15, owner decision (a); rule `feature-source-owner-v1`): features whose ONE
+#: writer is compute_features (stage 7), which computes them from the feature registry's
+#: definition. Stage 6 used to write the same names under its own source, so the two stages
+#: flipped the row's `source` back and forth on every run (about 380 no-op revision rows a
+#: run, value unchanged). Stage 6 now neither writes nor deletes these names. Rows already
+#: stored, and every revision row, stay exactly as they are.
+STAGE7_OWNED_FEATURES = frozenset({"event.independent_source_count"})
+
 _WINDOW_BY_NAME = {w.name: w for w in DEFAULT_WINDOWS}
 _QUALITY_MAP = {"high": ResearchQuality.HIGH, "medium": ResearchQuality.MEDIUM,
                 "low": ResearchQuality.LOW, "unusable": ResearchQuality.INVALID}
@@ -182,7 +190,7 @@ def build_observation(conn: sqlite3.Connection, engine: EventStudyEngine,
 
     add_feature("event_type", FeatureNamespace.EVENT, e_type, contemporaneous=True)
     add_feature("category", FeatureNamespace.EVENT, e_category, contemporaneous=True)
-    add_feature("independent_source_count", FeatureNamespace.EVENT, source_count, contemporaneous=True)
+    # `event.independent_source_count` is not written here: stage 7 owns it (STAGE7_OWNED_FEATURES).
     add_feature("quality_confidence", FeatureNamespace.EVENT, fusion_conf, contemporaneous=True)
     add_feature("ticker", FeatureNamespace.ENTITY, ticker, contemporaneous=True)
     add_feature("asset_class", FeatureNamespace.ENTITY, asset_class, contemporaneous=True)
@@ -294,7 +302,11 @@ def persist(conn: sqlite3.Connection, obs: ResearchObservation, run_id: Optional
     # feature NAME this stage is about to write (the primary key is
     # (observation_id, qualified_name); a same-named row from an older
     # source label is superseded, exactly as before). Everything else stays.
-    own_features = list(obs.information.features.values()) if obs.information else []
+    #
+    # Names in STAGE7_OWNED_FEATURES are never this stage's rows, whatever source a stored
+    # row carries (M09, O-M08-15): they are neither written, snapshotted nor deleted here.
+    own_features = [feature for feature in (obs.information.features.values() if obs.information else [])
+                    if feature.qualified_name not in STAGE7_OWNED_FEATURES]
     # M03 (QB-191, owner decision Q-M03-2): snapshot the rows about to be
     # replaced; a changed or removed value is appended to
     # research_feature_revisions after the write (the old value stays
@@ -302,8 +314,12 @@ def persist(conn: sqlite3.Connection, obs: ResearchObservation, run_id: Optional
     features_before = feature_rows(conn, obs.observation_id,
                                    names=[f.qualified_name for f in own_features],
                                    source=FEATURE_SOURCE)
-    conn.execute("DELETE FROM research_features WHERE observation_id = ? AND source = ?",
-                 (obs.observation_id, FEATURE_SOURCE))
+    for name in STAGE7_OWNED_FEATURES:
+        features_before.pop(name, None)
+    kept = sorted(STAGE7_OWNED_FEATURES)
+    conn.execute(f"DELETE FROM research_features WHERE observation_id = ? AND source = ? "
+                 f"AND qualified_name NOT IN ({','.join('?' * len(kept))})",
+                 (obs.observation_id, FEATURE_SOURCE, *kept))
     if own_features:
         names = [feature.qualified_name for feature in own_features]
         conn.execute(f"DELETE FROM research_features WHERE observation_id = ? "

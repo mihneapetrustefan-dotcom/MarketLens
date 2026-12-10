@@ -433,4 +433,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from src.safety.stage_output import public_stage_output  # M09 A9.5 (F11): printed output only
+    with public_stage_output():
+        sys.exit(main())

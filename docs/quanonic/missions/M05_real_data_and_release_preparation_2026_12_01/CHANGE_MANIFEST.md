@@ -39,7 +39,7 @@ checks in `STATIC_CHECKS.md`; incident M04 I-7 not repeated).
 
 ## Outside the repository (never staged; listed for completeness)
 
-`C:\Users\mihne\Documents\marketlens\_m05_realdata\20261201T115216Z\` (reports kept for the owner; database copies
-and code copies deleted at post-flight), `C:\Users\mihne\Documents\marketlens\_m05_verify\` (regression copies,
-deleted after each run; logs), `C:\Users\mihne\Documents\marketlens\_snapshots\pre_M05_2026_12_01\` (pre-flight
+`C:\Users\<user>\Documents\marketlens\_m05_realdata\20261201T115216Z\` (reports kept for the owner; database copies
+and code copies deleted at post-flight), `C:\Users\<user>\Documents\marketlens\_m05_verify\` (regression copies,
+deleted after each run; logs), `C:\Users\<user>\Documents\marketlens\_snapshots\pre_M05_2026_12_01\` (pre-flight
 preservation), the stdlib helpers in the session scratch directory (deleted at the end).

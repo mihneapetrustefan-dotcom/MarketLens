@@ -24,6 +24,15 @@ import pathlib
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.chdir(os.path.join(os.path.dirname(__file__), ".."))
 
+# M09 A9.5 (F11): this audit runs at module level, so stage-output-filter-v1 is entered here for the
+# rest of the process and left at exit (printed output only; the exit code is unchanged).
+if __name__ == "__main__":
+    import atexit
+    from src.safety.stage_output import public_stage_output
+    _PUBLIC_OUTPUT = public_stage_output()
+    _PUBLIC_OUTPUT.__enter__()
+    atexit.register(_PUBLIC_OUTPUT.__exit__, None, None, None)
+
 FAIL = []
 
 

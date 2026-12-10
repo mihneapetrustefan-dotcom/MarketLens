@@ -784,6 +784,10 @@ def main() -> int:
     state = run_ledger.confirm_run(conn, run_id)
     print(f"T2: rularea {run_id} -> {state}")
 
+    # M09 (P15, run-metrics-v1): counts only, for the run health summary. No-op off a runner.
+    from src.pipeline.run_metrics import write_stage_counts
+    write_stage_counts("s02", {"events_deleted": len(stale), "events_preserved": len(plan.to_keep)})
+
     conn.close()
     size_after = os.path.getsize(args.db)
     print(f"SCRIS: {len(reports):,} rapoarte de eveniment"

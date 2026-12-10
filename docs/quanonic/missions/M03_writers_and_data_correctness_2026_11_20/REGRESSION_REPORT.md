@@ -5,7 +5,7 @@ command and environment stated. Nothing here is historical.
 
 ## 1. Procedure (identical for every run)
 
-**Copy.** `C:\Users\mihne\Documents\marketlens\_m03_verify\<UTC timestamp>\`, built fresh for each run and deleted
+**Copy.** `C:\Users\<user>\Documents\marketlens\_m03_verify\<UTC timestamp>\`, built fresh for each run and deleted
 after it (`_m03_verify` itself removed when empty; verified absent after every run). It contains only `src/`,
 `scripts/`, `tests/`, `.github/`, the root `*.py` files, `README.md` and `requirements.txt` (735–736 files;
 `__pycache__`, `*.pyc`, `*.db`, `*.sqlite*`, `*.ledger` skipped). No `*.jsonl` exists anywhere under `tests/`

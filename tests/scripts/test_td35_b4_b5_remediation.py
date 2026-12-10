@@ -32,9 +32,26 @@ from scripts import db_publication as cli  # noqa: E402
 from scripts import fuse_events  # noqa: E402
 from src.fusion.engine import FusionEngine  # noqa: E402
 from src.pipeline import db_publication as pub  # noqa: E402
+
+
+# M09 (A8): publish and bootstrap now refuse without an encryption key and publish only
+# db-publication-v2 assets. These tests exercise the publication protocol with a FIXED,
+# TEST-ONLY key supplied through the module's key hook; no environment variable is set.
+from src.pipeline import db_encryption as _db_encryption  # noqa: E402
+
+TEST_KEY = _db_encryption.EncryptionKey(bytes(range(32)))
+_KEY_HOOK = mock.patch.object(pub, "_default_key", lambda: TEST_KEY)
+
+
+def setUpModule():
+    _KEY_HOOK.start()
+
+
+def tearDownModule():
+    _KEY_HOOK.stop()
 from src.pipeline import fusion_input_gate, run_ledger  # noqa: E402
 from tests.scripts.test_td35_manifest_v2 import V2Fixture  # noqa: E402
-from tests.scripts.test_td35_scope_b_publication import LocalRemote, load, make_db  # noqa: E402
+from tests.scripts.test_td35_scope_b_publication import LocalRemote, decrypted, load, make_db  # noqa: E402
 from tests.scripts.test_td35_scope_c_fusion_gate import CANONICAL_TABLES, GateFixture  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -212,7 +229,8 @@ class TestB4FailureInjection(B4Fixture):
         self.assertEqual((verified["type"], verified["run_id"], verified["verified_at"]),
                          ("verified_run", run_id, durable_at))
         self.assertEqual(ledger.pointer["new_sha256"], result["sha256"])
-        published = os.path.join(self.store.directory, result["asset"])      # the published bytes say durable
+        # the published bytes say durable (M09: the asset is encrypted; decrypted with the test key)
+        published = decrypted(os.path.join(self.store.directory, result["asset"]), self.root)
         self.assertEqual(self.run_row(published)[1:3], ("durable", durable_at))
 
     def test_8_cas_rejection_publishes_neither_the_durable_state_nor_the_event(self):

@@ -5,7 +5,7 @@ command and environment stated. Nothing here is historical.
 
 ## 1. Procedure (identical for every run)
 
-**Copy.** `C:\Users\mihne\Documents\marketlens\_m04_verify\<UTC timestamp>\`, built fresh for each run and
+**Copy.** `C:\Users\<user>\Documents\marketlens\_m04_verify\<UTC timestamp>\`, built fresh for each run and
 deleted after it. It contains `src/`, `scripts/`, `tests/`, `.github/`, the root `*.py`, `README.md`,
 `requirements.txt` **plus (owner decision P3)** `config/` (2 tracked universe definitions), `deploy/` (1 tracked
 scheduler script) and the single file `docs/PHASE_25_9B_PREREGISTRATION.md` — each listed and checked before

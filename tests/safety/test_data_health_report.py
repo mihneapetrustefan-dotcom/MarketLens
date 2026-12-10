@@ -44,13 +44,15 @@ class Case(unittest.TestCase):
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
             try:
-                code = dhr.main(argv)
+                code = dhr.main(argv, env={})      # M09: never the ambient runner environment
             except SystemExit as exc:
                 code = exc.code if isinstance(exc.code, int) else 1
         return code, buffer.getvalue()
 
     def report(self):
-        code, output = self.run_main(["--db", self.db, "--out", self.out])
+        # M09 A9.5: these known answers are the FULL report, written only with --owner-detail; the
+        # default public view is tested in tests/safety/test_m09_public_safe_reports.py.
+        code, output = self.run_main(["--db", self.db, "--out", self.out, "--owner-detail"])
         self.assertEqual(code, 0, output)
         files = sorted(os.listdir(self.out))
         self.assertEqual([os.path.splitext(f)[1] for f in files], [".json", ".md"])

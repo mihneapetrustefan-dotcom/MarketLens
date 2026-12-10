@@ -33,7 +33,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c constraints.txt
 
       # The secrets reach the script only as environment variables; nothing
       # echoes them, and the script prints the addresses redacted (a***@domain).

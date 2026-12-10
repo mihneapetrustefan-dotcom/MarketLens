@@ -572,7 +572,8 @@ class TestModelMonitoringReport(unittest.TestCase):
         out = tempfile.mkdtemp(prefix="m04-monitor-")
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(report_script.main(["--db", self.path, "--out", out]), 0)
+                # M09 A9.5: the full report is the owner-detail view (the default is counts only).
+                self.assertEqual(report_script.main(["--db", self.path, "--out", out, "--owner-detail"], env={}), 0)
             name = next(n for n in os.listdir(out) if n.endswith(".json"))
             with open(os.path.join(out, name), encoding="utf-8") as handle:
                 report = json.load(handle)

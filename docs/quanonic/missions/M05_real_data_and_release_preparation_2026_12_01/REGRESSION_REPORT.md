@@ -5,7 +5,7 @@ with the command and environment stated. Nothing here is historical.
 
 ## 1. Procedure (identical to M04 `REGRESSION_REPORT.md` §1)
 
-**Copy.** `C:\Users\mihne\Documents\marketlens\_m05_verify\<UTC timestamp>\`, built fresh for each run and deleted
+**Copy.** `C:\Users\<user>\Documents\marketlens\_m05_verify\<UTC timestamp>\`, built fresh for each run and deleted
 after it: `src/`, `scripts/`, `tests/`, `.github/`, `config/`, `deploy/`, the root `*.py`, `README.md`,
 `requirements.txt` and the single file `docs/PHASE_25_9B_PREREGISTRATION.md`. Never copied: `__pycache__`, `*.pyc`,
 `*.db`, `*.sqlite*`, `*.ledger`, `*.jsonl`, any other `docs/` content, `data/`, `research/`, `.git/`, `.venv/`, and the

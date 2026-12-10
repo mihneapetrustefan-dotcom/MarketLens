@@ -5870,3 +5870,119 @@ PR 6's `Tests` run 47687784557 failed: 7,380 tests, 1 failure, 187 skipped. The 
 - **Open, candidate for M09:** commits pushed by workflows (`daily.yml`, `pipeline.yml`, the rebuild) never run
   `Tests`, so the published-page test only runs when a person pushes or opens a pull request.
 
+
+## 2026-12-08 — M09 Part A: research store, encrypted publication, M08 carry-overs (local commit only; not pushed, not deployed)
+
+Mission records: `docs/quanonic/missions/M09_data_expansion_2026_12_08/` (`CHANGE_MANIFEST.md`, `OWNER_QUESTIONS.md`,
+`LEGACY_HEALTH.md`, `PART_A_REPORT.md`). Nothing below is deployed.
+
+- **Blocks the merge (O-M09-2).** In the workflows, the database download step runs before `pip install`. Under
+  `db-publication-v2` the download decrypts with `cryptography`, which is installed only by the later step. §2.6 allows
+  no step reordering in M09. Recommendation: move the install step before the download.
+- **Workflow comments (O-M09-7).** The publish steps' comments still say the asset is `.db`. From the first v2 publish
+  it is `.db.enc`. Not edited (§2.6).
+- **A9.2 (O-M08-15, D12 (a)), `feature-source-owner-v1`.** Stage 7 owns `event.independent_source_count`. Stage 7 was
+  chosen because its value is the one stored after a run today, so the stored state does not change. Existing
+  revision rows stay. TESTED.
+- **A9.1 (O-M08-14), `signal-eval-v2`.** It is the default and writes new v2 tables; the v1 rows are untouched. The
+  dashboard still reads v1 `signal_evaluations` (O-M09-8). TESTED.
+- **A9.5 (O-M08-6 (c), F11).** The two uploaded report files are counts only (`public-report-v1`). The 18 workflow
+  scripts that were not wrapped now print through `stage-output-filter-v1`. Open: the version-comparison report is
+  still appended to the public run summary and can hold up to 300 characters of database error text for a failed
+  section (O-M09-10). NOT VERIFIED whether a real run ever produced one.
+- **A9.6 (F12).** `render_page` refuses an unprojected payload. TESTED.
+- **A9.7.** `daily.yml`'s `reduce_database_size` step is an explicit skip (no row changes). `archive_articles.yml`
+  (dispatch only) still calls the script without an archive directory (O-M09-9).
+- **A9.8.** 7 local user paths in 5 M03–M05 records were replaced with `<user>`. None of those records is marked
+  append-only, so no append-only record still holds one. The M02–M07 `*_hashes.txt` lists are historical snapshots:
+  their digests of those 5 files no longer match the current files. This is expected and is not an integrity failure.
+- **A10 (D13, report only; `LEGACY_HEALTH.md`).** Evidence: the 10 most recent `daily.yml` runs (read-only logs).
+  - Yahoo Finance and CoinDesk fail as XML in 10 / 10 runs.
+  - The backtest queries yfinance with the stored ticker (no `-USD`, no BVB handling).
+  - The old backtest checked 0 of 1,437 due rows and still marked every one checked with no outcome, so those rows
+    are never retried (code reading).
+  - The legacy alert e-mail is rejected with SMTP 535 in 7 / 10 runs.
+  - `FINNHUB_API_KEY` and `ALPHA_VANTAGE_API_KEY` are not set.
+  - Owner decisions L1–L6 are listed, not taken.
+- **Pre-existing, seen while testing:** on a Windows console with code page 1252, `src/check_registry_collisions.py`
+  raises `UnicodeEncodeError` when its output is redirected (registry names with Romanian letters). UTF-8 output and
+  the Linux CI are unaffected. The output is byte-identical before and after the A9.5 wrap. TESTED.
+- **Still open from M08:** commits pushed by workflows never start `Tests`.
+
+
+## 2026-12-09 — M09 Part B: live sample, owner decisions of gate G1, workflow reorder (local work; not pushed, not deployed)
+
+Mission records: `docs/quanonic/missions/M09_data_expansion_2026_12_08/` (`CHANGE_MANIFEST.md` C-32..C-45,
+`OWNER_QUESTIONS.md` Part B, `evidence/B1_LIVE_SAMPLE.md`, `evidence/B2_VERDICTS.md`, `evidence/A1_SIZING.md`).
+Nothing below is deployed.
+
+- **Closed by owner decisions at G1:**
+  - O-M09-2: the install step now precedes the download in all 24 jobs; a static test proves it.
+  - O-M09-7: workflow comments describe `.db.enc`, except the one inside `daily.yml`'s frozen concurrency block.
+  - O-M09-9: the explicit skip in `archive_articles.yml`.
+  - O-M09-10: the version-comparison report is counts only by default.
+
+  All TESTED. The Part A entry's first two items and the O-M09-10 note are resolved by these changes.
+- **Survivorship in `universe-v1` (`static-reference`, O-M09-13).** The vendor asset master misses most delisted
+  names: 8 of the sample's 10. 10,503 of 10,925 inactive common stocks carry today's `OTC` label and are excluded as
+  `exchange-not-allowed`. The universe is survivorship-biased until a point-in-time listing history exists. Every
+  research result that uses it must say so.
+- **Reused tickers (O-M09-15).** Bars requested by symbol with the default `asof` splice two companies (`S`: Sprint
+  and SentinelOne; `SHLD`: Sears and an ETF). Those series are in the sample store. `universe-v1` excludes the
+  symbols, but any other reader must not use them.
+- **News history (O-M09-14).** The source returns no headline before 2026-04-29, so D7 (headlines from 2016) is not
+  achievable from it.
+- **Corporate actions (O-M09-16).** `ACTION_TYPES` requests no spin-offs and no mergers. The PCLN → BKNG rename is
+  absent from the vendor's data.
+- **Universe storage (O-M09-17).** Every evaluated security is stored per session: 33,603 rows. A daily build
+  2016–2026 is about 93 million rows and 20 GB.
+- **Quality metric not yet meaningful.** SEC acceptance → first Benzinga headline (`sec-benzinga-match-v1`) is
+  dominated by earnings previews: median −514 min, 83% of matches before the acceptance. It needs a results filter
+  before use.
+- **Unexplained gap.** RAD has no bar on 75 sessions from 2019-01-02 (counted as missing, never imputed). Cause NOT
+  VERIFIED.
+- **Fixed in Part B (TESTED):**
+  - SEC symbology rows made every SEC-listed symbol ambiguous;
+  - zero-volume carry-forward bars counted as trades;
+  - active `uncertain` names had no CIK link;
+  - a full bars run skipped `uncertain` types;
+  - news month windows lost their last day.
+- **Sizing (B3).** `research-sizing-v2` with measured rates. The full backfill is about 28 h (SEC A2.1 at least
+  26.5 h at 8/s; per-request latency NOT VERIFIED) and about 6.6 GB without the universe.
+- **O-M09-5 measured.** Submissions needed 4.85× fewer requests than A2.1 on the sample (threshold 5×), so A2.1 stays.
+  Both paths agree on 249 of 249 filings. Full-history trade-off: O-M09-12.
+- **Pre-existing, seen while measuring.** Two Alpaca documentation pages disagree on whether historical SIP data needs
+  a subscription. On the account used, SIP daily bars from 2016 were returned.
+
+## 2026-12-09 (second entry today) — M09 B5: independent review, fixes and record corrections (local work; not pushed, not deployed)
+
+Mission records: `docs/quanonic/missions/M09_data_expansion_2026_12_08/` (`evidence/B5_VERIFICATION.md`,
+`CHANGE_MANIFEST.md` C-46..C-52, `OWNER_QUESTIONS.md` O-M09-15 and O-M09-18). The entry above stays as written; this
+entry corrects it where the review found it wrong.
+
+- **Review.** A fresh read-only reviewer checked `origin/main`..HEAD (`dd62954`..`e319523`): APPROVE WITH FINDINGS,
+  nothing blocking. No guard weakened; the workflow diff is exactly §2.6 items 1–6; publish cannot upload plaintext;
+  the store cannot be published or committed; production ingests no M09 data; no secret, e-mail or user path.
+- **Corrections to the Part B records:**
+  - D6 bar coverage is **99.20% over 10 delisted names**. The earlier 99.82% covered 9 and left RAD out without a
+    reason. The verdict (EODHD not recommended for bars) is unchanged.
+  - **Reused tickers.** The entry above says `universe-v1` excludes the spliced symbols. That holds for `S` and `SHLD`
+    only. `ambiguous-symbol` needs two vendor holders; the vendor intervals carry no dates and the asset master lacks
+    most delisted companies. When one current security holds a reused ticker, the earlier company's bars are
+    attributed to it, and it can be a member before it existed. Not guarded in `universe-v1`; O-M09-15 now covers the
+    universe.
+  - The `sec-current-ticker-v1` CIK link was listed under the O-M09-1 OWNER DECISION label, but it was added after
+    G1. It is new owner question O-M09-18.
+  - Corporate actions: 790 distinct actions in 793 stored rows (3 repeated records).
+- **Fixed in B5 (TESTED):**
+  - the version-comparison public view refused itself when a window-reuse count was 20 or 60;
+  - the news checkpoint scope did not name the window rule, so a window done before `news-window-v2` would be skipped;
+  - the CIK link matched any symbol of a security, not only its current ticker.
+- **Recorded, not fixed:**
+  - `public_report.code()` admits short lowercase free text (docstring corrected; use it only on code columns);
+  - an SEC 8-K confirms a registrant, not common stock: some trusts and partnerships file 8-Ks (O-M09-18);
+  - a full-day halt reported as a zero-volume bar makes a name `insufficient-history` until the 60-session window
+    passes it (fails closed);
+  - `.gitignore` has no rule for a renamed copy of the research store (`*.db`) or SQLite sidecar files inside the
+    working tree. The store lives outside the repository by design and publication refuses it, but nothing scans
+    tracked files for the store marker.

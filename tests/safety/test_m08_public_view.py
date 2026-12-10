@@ -273,9 +273,19 @@ class TestTheThreeFormatsRender(unittest.TestCase):
             self.assertNotIn(key, absent)
         self.assertEqual(sorted(absent["meta"]["public_view"]["unpublished"]), sorted(dash.OWNER_ONLY_SECTIONS))
 
+    def render(self, name, payload):
+        # M09 A9.6 (F12): render_page accepts only the projected format and refuses the two
+        # historic ones; for those the template fill itself is still exercised.
+        if name == "public_view_v1":
+            self.assertEqual(dash.public_view_problems(payload), [])
+            return DashboardGenerator().render_page(payload)
+        with self.assertRaises(dash.UnprojectedPayload):
+            DashboardGenerator().render_page(payload)
+        return DashboardGenerator._render_unchecked(payload)
+
     def test_each_format_renders_with_the_notice(self):
         for name, payload in self.formats.items():
-            html = DashboardGenerator().render_page(payload)
+            html = self.render(name, payload)
             self.assertEqual(_data_of(html), json.loads(dash.strict_json(payload)), name)
             self.assertIn('id="ml-public-notice"', html, name)
             self.assertIn("Nu este o recomandare de investitii.", html, name)
@@ -285,7 +295,7 @@ class TestTheThreeFormatsRender(unittest.TestCase):
         navigation = re.search(r"var NAV = \[(.*?)\n  \];", self.template, re.S).group(1)
         referenced = set(re.findall(r"D\.([A-Za-z_][A-Za-z0-9_]*)", navigation))
         for name, payload in self.formats.items():
-            html = DashboardGenerator().render_page(payload)
+            html = self.render(name, payload)
             missing = sorted(k for k in referenced if k not in payload and not absent_but_normalised(html, payload, k))
             self.assertEqual(missing, [], name)
 

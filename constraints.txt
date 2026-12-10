@@ -1,0 +1,54 @@
+# constraints.txt -- M09 A9.3 (P14): the full resolved dependency set, pinned.
+#
+# requirements.txt lists what the code imports, each pinned. This file pins EVERY
+# package a fresh install resolves, transitive ones included, so a CI runner on
+# another day installs exactly the versions the test suite passed with. Every
+# workflow installs with:
+#
+#     pip install -r requirements.txt -c constraints.txt
+#
+# (tests/safety/test_m09_constraints.py fails otherwise.)
+#
+# Source: `pip freeze` of a fresh Python 3.12 virtual environment built from
+# requirements.txt on 2026-12-08 (M09 A9.3). It is identical to the green M09 A0
+# CI-parity environment (7,233 tests), plus cryptography 51.0.1 (M09 A8). The
+# project itself is not an installed package, so it never appears here.
+#
+# Deliberately NOT pinned (left to pip, with this reason):
+#   * certifi -- the Mozilla CA bundle. Its value is being current: a pinned bundle
+#     keeps CA roots after they are revoked or distrusted, and misses new ones, so
+#     the HTTPS calls (GitHub release downloads, vendor APIs) would degrade silently.
+#   * tzdata  -- the IANA time-zone database used by pandas/zoneinfo. Its value is
+#     also being current: a pinned copy keeps time-zone rules after a government
+#     changes them, so timestamps in an affected zone would be converted wrongly.
+#     Neither package contains code that changes a computed result; both are data.
+#
+# To move a pin: change it here (and in requirements.txt when the package is listed
+# there) in its own commit, run the full suite, and say in the message what changed
+# and why. The two files must agree on every package they both list (tested).
+
+beautifulsoup4==4.15.0
+cffi==2.1.1
+charset-normalizer==3.5.3
+cryptography==51.0.1
+curl_cffi==0.17.0
+feedparser==6.0.14
+feedparser-sgmllib==2.1.0
+idna==3.21
+lxml==6.2.1
+multitasking==0.0.13
+numpy==2.5.5
+pandas==3.0.5
+peewee==4.5.3
+platformdirs==4.14.9
+protobuf==7.36.2
+pycparser==3.12
+python-dateutil==4.0.0
+pytz==2026.6
+PyYAML==6.0.3
+requests==2.34.2
+soupsieve==4.1.4
+typing_extensions==4.16.0
+urllib3==2.8.0
+websockets==17.4
+yfinance==1.7.0
