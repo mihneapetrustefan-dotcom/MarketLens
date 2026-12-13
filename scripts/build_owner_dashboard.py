@@ -27,6 +27,12 @@ Inputs (each optional; a missing one is shown as "not provided")
                     saved as `*.md`, and `data-health/data_health_*.json`
                     reports (from the `pipeline-reports-<run id>` artifact).
   --progress FILE   default `docs/quanonic/RESEARCH_PROGRESS.md`.
+  --research-section FILE
+                    M10A A11: the counts-only "Research (local)" section written by
+                    `scripts/research_owner_view.py` (`research-owner-section-v1`);
+                    default `<out>/research_owner_section.json` when present. Only
+                    this JSON file is read (never a research database), and it is
+                    validated structurally (short plain cells only) before rendering.
 
 Fail closed
   The page data passes `sanitize_public_payload`; the rendered HTML is scanned
@@ -70,6 +76,10 @@ DEFAULT_OUT = os.path.join(os.path.expanduser("~"), "Documents", "marketlens", "
 DEFAULT_PROGRESS = os.path.join(REPO_ROOT, "docs", "quanonic", "RESEARCH_PROGRESS.md")
 EXIT_OK, EXIT_REFUSED, EXIT_NEVER = 0, 2, 3
 NA = "not provided"
+#: M10A A11: the local research section file and its version (counts, states and labels only).
+RESEARCH_SECTION_FILE = "research_owner_section.json"
+RESEARCH_SECTION_VERSION = "research-owner-section-v1"
+RESEARCH_SECTION_MAX_BYTES = 2 * 1024 * 1024
 MAX_TEXT_BYTES = 50 * 1024 * 1024
 
 #: Expected cadence (hours) before a workflow's last successful run counts as stale.
@@ -437,13 +447,72 @@ def db_health(reader: DenylistReader) -> Dict[str, Any]:
 # Build, render, write
 # ---------------------------------------------------------------------------
 
+def _plain_cell(value: Any) -> bool:
+    if value is None or isinstance(value, (bool, int, float)):
+        return True
+    return isinstance(value, str) and len(value) <= 80 and "\n" not in value and "<" not in value
+
+
+def _plain_rows(rows: Any) -> bool:
+    return isinstance(rows, list) and all(isinstance(r, list) and all(_plain_cell(c) for c in r) for r in rows)
+
+
+def research_section(path: Optional[str]) -> Dict[str, Any]:
+    """M10A A11: the local research section (a JSON file of counts); invalid -> withheld, never rendered."""
+    if not path or not os.path.isfile(path):
+        return {"available": False, "note": NA}
+    if os.path.getsize(path) > RESEARCH_SECTION_MAX_BYTES:
+        return {"available": False, "note": "withheld: the research section file is too large"}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            section = json.load(handle)
+    except (OSError, ValueError):
+        return {"available": False, "note": "withheld: the research section file is unreadable"}
+    if not isinstance(section, dict) or section.get("version") != RESEARCH_SECTION_VERSION:
+        return {"available": False, "note": "withheld: not a research-owner-section-v1 file"}
+    out: Dict[str, Any] = {"available": True, "label": section.get("label"), "generated_at": section.get("generated_at")}
+    for key in ("backfill", "runs", "tables", "quality"):
+        if not _plain_rows(section.get(key)):
+            return {"available": False, "note": f"withheld: the research section '{key}' is not plain counts"}
+        out[key] = section[key]
+    gate = section.get("gate")
+    if not isinstance(gate, dict) or not all(_plain_cell(v) for k, v in gate.items() if k != "types") \
+            or not _plain_rows(gate.get("types", [])):
+        return {"available": False, "note": "withheld: the research section 'gate' is not plain values"}
+    if not (_plain_cell(out["label"]) and _plain_cell(out["generated_at"])):
+        return {"available": False, "note": "withheld: the research section header is not plain"}
+    out["gate"] = gate
+    return out
+
+
+def render_research(section: Dict[str, Any]) -> str:
+    if not section.get("available"):
+        return f"<p class=muted>{_cell(section.get('note', NA))}</p>"
+    gate = section["gate"]
+    if gate.get("available"):
+        kill = " &mdash; <span class=bad>E12 kill rule applies</span>" if gate.get("kill_rule_applies") else ""
+        verdict = (f"<p>Latest Stage B gate verdict: <b>{_cell(gate.get('label'))}</b>{kill}</p>"
+                   + _table(["Event type", "Verdict"], gate.get("types", []), "no types"))
+    else:
+        verdict = "<p class=muted>No Stage B gate verdict yet (M10B).</p>"
+    return "".join([
+        f"<p class=muted>{_cell(section.get('label'))}; generated {_cell(section.get('generated_at'))}.</p>",
+        _table(["Backfill source", "Scopes done", "Scopes not done"], section["backfill"], "no backfill yet"),
+        _table(["Run event", "Count"], section["runs"], "no runs"),
+        _table(["Quality headline", "Count"], section["quality"], "no v2 quality counts"),
+        verdict,
+        _table(["Table", "Rows"], section["tables"], "no tables"),
+    ])
+
+
 def collect(db: Optional[str], ledger: Optional[str], summaries: Optional[str], progress: Optional[str],
-            now: datetime) -> Dict[str, Any]:
+            now: datetime, research: Optional[str] = None) -> Dict[str, Any]:
     data: Dict[str, Any] = {
         "status": run_summaries(summaries, now),
         "ledger": ledger_chain(ledger),
         "health_summary": summary_health(summaries),
         "progress": research_progress(progress),
+        "research": research_section(research),
     }
     if db:
         reader = DenylistReader(db)                     # ProtectedPathError on a protected / missing path
@@ -584,6 +653,10 @@ def render(data: Dict[str, Any], withheld: Dict[str, int], now: datetime) -> str
         "<p class=muted>The public dashboard carries counts, aggregates and evaluation cohorts only. These "
         "sections are shown here instead, with the original names (P9 applies to the public page only).</p>",
         render_owner_only(data.get("owner_only", [])),
+        "<h2>8. Research (local)</h2>",
+        "<p class=muted>Backfill status, quality headline counts and Stage B gate verdicts (M10A; counts only; "
+        "local file, never published).</p>",
+        render_research(data.get("research") or {"available": False, "note": NA}),
         "</body></html>\n",
     ]
     return "".join(parts)
@@ -616,6 +689,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--ledger", help="a local copy of ledger/db-publications.jsonl")
     parser.add_argument("--summaries", help="folder of saved run summaries / data-health reports")
     parser.add_argument("--progress", default=DEFAULT_PROGRESS, help="RESEARCH_PROGRESS.md")
+    parser.add_argument("--research-section", default=None,
+                        help="the local research section JSON (default: <out>/research_owner_section.json)")
     parser.add_argument("--now", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
@@ -626,7 +701,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_REFUSED
     now = _utc(args.now) if args.now else datetime.now(timezone.utc)
     try:
-        data = collect(args.db, args.ledger, args.summaries, args.progress, now)
+        research = args.research_section or os.path.join(out_dir, RESEARCH_SECTION_FILE)
+        data = collect(args.db, args.ledger, args.summaries, args.progress, now, research)
     except ProtectedPathError as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return EXIT_REFUSED

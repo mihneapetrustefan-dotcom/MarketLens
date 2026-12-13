@@ -84,7 +84,8 @@ def _gaps_and_jumps(reader, calendar: ResearchCalendar) -> Dict:
             non_session += 1
         else:
             present += 1
-        if previous is not None and previous > 0 and close > 0:
+        # M10A seal: a sealed holdout close is withheld (None) and is never compared.
+        if previous is not None and close is not None and previous > 0 and close > 0:
             ratio = close / previous
             if ratio >= JUMP_RATIO or ratio <= 1 / JUMP_RATIO:
                 if (symbol, day) in splits:

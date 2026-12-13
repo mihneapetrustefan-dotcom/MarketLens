@@ -23,11 +23,17 @@ from datetime import datetime
 from typing import Optional
 
 from src.research_store import location
+from src.research_store.holdout import HOLDOUT_END, HOLDOUT_START, SealedReadError
 from src.research_store.schema import FACT_TABLES, TABLES, has_marker
 from src.research_store.timeutil import is_store_time, utc_iso
 
 SPLIT_TYPES = ("forward_split", "reverse_split", "unit_split")
 DIVIDEND_TYPES = ("cash_dividend",)
+
+
+def _day_after(day) -> str:
+    from datetime import timedelta
+    return (day + timedelta(days=1)).isoformat()
 
 
 class ResearchStoreReadError(RuntimeError):
@@ -193,14 +199,19 @@ class ResearchStoreReader:
                                      "ORDER BY ex_date")
 
     def iter_bar_closes(self):
-        """(source, feed, symbol, session_date, close): the LATEST stored version per bar, in series order."""
+        """
+        (source, feed, symbol, session_date, close): the LATEST stored version per bar, in series order.
+        M10A seal (E9): for a session in the sealed holdout the close is WITHHELD (None); the session
+        itself still counts as present, so a gap count is unchanged, but no holdout price is returned.
+        """
+        lo, hi = HOLDOUT_START.isoformat(), HOLDOUT_END.isoformat()
         last = None
         for row in self.conn.execute("SELECT source, feed, symbol, session_date, close FROM rs_bars_daily "
                                      "ORDER BY source, feed, symbol, session_date, id"):
             key = tuple(row[:4])
             if last is not None and key != tuple(last[:4]):
                 yield tuple(last)
-            last = row
+            last = tuple(row[:4]) + ((None,) if lo <= row[3] <= hi else (row[4],))
         if last is not None:
             yield tuple(last)
 
@@ -320,7 +331,7 @@ class AsOfView:
         return _latest(rows, ("symbol", "security_key", "valid_from"))
 
     # ------------------------------------------------------------------ prices
-    def raw_bars(self, symbol: str, start: Optional[str] = None, end: Optional[str] = None) -> list:
+    def _raw_rows(self, symbol: str, start: Optional[str] = None, end: Optional[str] = None) -> list:
         clauses, params = ["symbol = ?"], [symbol]
         if start:
             clauses.append("session_date >= ?")
@@ -330,6 +341,20 @@ class AsOfView:
             params.append(end)
         rows = self._rows("rs_bars_daily", " AND ".join(clauses), tuple(params))
         return sorted(_latest(rows, ("symbol", "session_date")), key=lambda r: r["session_date"])
+
+    @staticmethod
+    def _in_holdout(row) -> bool:
+        return HOLDOUT_START.isoformat() <= row["session_date"] <= HOLDOUT_END.isoformat()
+
+    def raw_bars(self, symbol: str, start: Optional[str] = None, end: Optional[str] = None) -> list:
+        """
+        Raw bars knowable at the cutoff. M10A seal (E9): a read that would RETURN a bar of the sealed
+        holdout (2025-12-01..2026-11-30) is refused; v1 bars are never unsealed (M10 reads v2 only).
+        """
+        rows = self._raw_rows(symbol, start, end)
+        if any(self._in_holdout(r) for r in rows):
+            raise SealedReadError("holdout-seal-m10-v1: v1 bars in the sealed holdout are not returned")
+        return rows
 
     def corporate_actions(self, symbol: Optional[str] = None) -> list:
         rows = self._rows("rs_corporate_actions", "symbol = ?", (symbol,)) if symbol \
@@ -346,8 +371,17 @@ class AsOfView:
         """
         if mode not in ("split", "all"):
             raise ResearchStoreReadError("mode is 'split' or 'all'")
-        all_bars = self.raw_bars(symbol)
+        # M10A seal (E9): holdout bars never enter the result or an adjustment factor.
+        every_bar = self._raw_rows(symbol)
+        if any(self._in_holdout(b) for b in every_bar if (not start or b["session_date"] >= start)
+               and (not end or b["session_date"] <= end)):
+            raise SealedReadError("holdout-seal-m10-v1: v1 bars in the sealed holdout are not returned")
+        all_bars = [b for b in every_bar if not self._in_holdout(b)]
         actions = self.corporate_actions(symbol)
+        if mode == "all" and any(b for b in every_bar if self._in_holdout(b)) and any(
+                a["action_type"] in DIVIDEND_TYPES
+                and HOLDOUT_START.isoformat() <= a["ex_date"] <= _day_after(HOLDOUT_END) for a in actions):
+            raise SealedReadError("holdout-seal-m10-v1: a dividend adjustment would need a sealed holdout close")
         price_steps, volume_steps, issues = [], [], []
         for action in actions:
             kind = action["action_type"]

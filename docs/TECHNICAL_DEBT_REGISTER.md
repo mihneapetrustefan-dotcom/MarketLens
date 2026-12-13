@@ -5986,3 +5986,27 @@ entry corrects it where the review found it wrong.
   - `.gitignore` has no rule for a renamed copy of the research store (`*.db`) or SQLite sidecar files inside the
     working tree. The store lives outside the repository by design and publication refuses it, but nothing scans
     tracked files for the store marker.
+
+## 2026-12-13 — M10A Part A: research framework (security master v2, universe-v2, engines, seal) (local work; not pushed, not deployed)
+
+- **Scope (implemented, TESTED on synthetic fixtures only; not run on real data, not deployed):** research-store-v2
+  (17 additive tables), the point-in-time security master, as-of bars v2, actions v2, returns and delisting returns,
+  universe-v2, M10 events and subtypes, event-study-v2, backtest-v2 with IBKR Tiered costs, the pre-registration, the
+  holdout seal and unseal tool, the Stage B gate, research-data-quality-v2 and the local "Research (local)" owner-view
+  section. No vendor call was made in Part A. Synthetic-fixture success is not evidence of real-market value.
+- **Recorded, not fixed:**
+  - `research-data-quality-v1` still checks day-to-day price jumps over the whole store; with the seal it reads only
+    development dates, so a jump that spans 2025-11-30 is not checked (v2 does not repeat the v1 jump check).
+  - `universe-v2-build` evaluates every security per session with per-date queries; its CPU time on the full store is
+    NOT VERIFIED (the runbook says so). A slow build is resumable per day.
+  - Security-master cessation evidence (trading stopped) uses bars up to 2025-11-30 only, so a delisting inside the
+    holdout is corroborated by SEC forms alone.
+  - Not modelled in backtest-v2: short borrow fees and availability (long/short is secondary only); the exchange fee
+    is an assumption of 0.0030 USD a share (NOT VERIFIED); FINRA TAF is applied at the published rate although a fee
+    holiday was announced for October–December 2026 (NOT VERIFIED).
+  - NOT VERIFIED until the Part B sample: CERT* certification forms as listing evidence, the Form 25 effective date
+    (+10 days), the R1 cover page for `dei` values, the stock-dividend semantics and the worthless-removal and unit
+    fields of the vendor's corporate actions.
+  - The M09 runbook (`missions/M09_data_expansion_2026_12_08/RUNBOOK_RESEARCH_BACKFILL.md`) still lists the unscoped
+    `alpaca-bars` step; it was left unchanged as an M09 record. The M10A runbook supersedes it and the CLI help marks
+    the source SUPERSEDED (owner question Q-M10A-14).
