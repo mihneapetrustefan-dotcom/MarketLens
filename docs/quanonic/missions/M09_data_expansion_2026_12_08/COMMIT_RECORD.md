@@ -63,3 +63,31 @@ Nothing here is pushed unless a section says so.
 | Tests before it | targeted: `tests/research_store/` 117 OK; the M09 safety set with `test_m04_provenance_and_versions` 69 OK; the new CIK-link test fails on the previous `universe.py` and passes on the fix |
 | Noreply | PASS |
 | Not done | nothing pushed; no pull request |
+
+## B5.8 — the records commit (VERIFIED, 2026-12-09)
+
+| Item | Value |
+|---|---|
+| Commit | `c46da3d72bdcc704faf6399807d0b153ce92d9f9` `M09 B5 records: verification, mission report, postflight`; tree `5ab8e920b52d97901490db21499d9f14bd3bfe05`; parent `d7f1f1e`; committed 2026-12-09 19:21 UTC. 6 files (2 added: `00_MISSION_REPORT.md`, `evidence/B5_VERIFICATION.md`), documentation only |
+| CI parity | run 2 on `d7f1f1e`: 7,476 tests, the 1 accepted non-ok, 155 skipped; registry collisions exit 0. The records commit changes documentation only |
+| Pages guard | `tests.safety.test_m08_pages_guard` 5 OK on the final records |
+| Scan (the staged set) | 6 files, 356 added lines, **0 hits** |
+| Scan (the whole range `origin/main..c46da3d`) | 146 files, 14,050 added lines, 14 hits: the same 14 false positives as at `e319523` (`evidence/B5_VERIFICATION.md` §3) |
+| Noreply | PASS on every commit of the range (`387026f`, `f462a73`, `ec4f6b0`, `e319523`, `d7f1f1e`, `c46da3d`) |
+| Hash record | `POSTFLIGHT_HASHES.md` Part B §B.3: all 53 listed blob ids equal `git rev-parse c46da3d:<path>` (VERIFIED, 0 differ) |
+| Workflows | no workflow line changed after the reviewed merge `e319523` (0 diff lines) |
+| `main` | `origin/main` `dd62954` (`git ls-remote`), unchanged since B0; the branch is ahead 6, behind 0 |
+| Not done | **nothing pushed** (no remote branch); no pull request. The push waits for exactly `APPROVE M09 PUSH` |
+| Uncommitted after the commit | this section (it records the commit id) |
+
+## B5.6 — the push and the pull request (VERIFIED, 2026-12-10)
+
+| Item | Value |
+|---|---|
+| Instruction | the owner typed exactly `APPROVE M09 PUSH` (2026-12-10); mission prompt §2.7 and B5.6 |
+| Fetch before the push | `origin/main` had moved `dd62954` -> `751b1699d4754a9bc8db710725ccdcd41e5b37cd`: 6 commits by the pipeline bot (3 article archives, 3 automatic updates, 2026-12-10 04:03-09:33 UTC). They change only `docs/index.html` and `data/archives/articles_2026-10.jsonl.gz`. The branch changes neither file since `dd62954`; `git merge-tree --write-tree HEAD origin/main` exit 0, and its tree differs from `c46da3d`'s in those 2 files only. No re-merge was made: the approved commits were pushed unchanged |
+| Noreply | PASS on the 6 commits of `origin/main..HEAD` (0 addresses outside `users.noreply.github.com`; values not printed) |
+| Push | `git push -u origin quanonic-m09-data-expansion`, 2026-12-10 16:06 UTC, exit 0: a new remote branch; `git ls-remote` shows `refs/heads/quanonic-m09-data-expansion` = `c46da3d72bdcc704faf6399807d0b153ce92d9f9`. No force, no tag, no other branch |
+| Pull request | `gh pr create`: mihneapetrustefan-dotcom/MarketLens#7, title `Quanonic M09: research data store, SEC/Alpaca connectors, encrypted DB publication`, base `main`, head `quanonic-m09-data-expansion` (`c46da3d`), open, not a draft, GitHub `mergeable` = MERGEABLE. Body: the reviewed draft plus one test-plan line on the moved `main`; post-merge checklist items 0-6; checked for user names, local paths and e-mail addresses (0 hits) |
+| CI | no check had registered when the PR was read right after creation (0 passing, 0 failing, 0 pending). NOT VERIFIED here; no workflow was dispatched, re-run or cancelled |
+| Not done | **not merged** (never by Claude). This section and the `CHECKPOINT.md` rows for B5.5-B5.7 are uncommitted |
