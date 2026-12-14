@@ -12,8 +12,8 @@ reads what it writes (D2, A7).
     --source SOURCE        M09: sec, sec-symbology, alpaca-assets, alpaca-news, alpaca-bars (SUPERSEDED by
                            alpaca-bars-v2: do not run), alpaca-actions.
                            M10A (research-store-v2, src/research_store/backfill_v2.py): sec-listing-forms,
-                           security-master-build, alpaca-bars-v2, alpaca-actions-v2, sec-subtype-docs,
-                           universe-v2-build (see RUNBOOK_RESEARCH_BACKFILL.md in the M10A folder for the order).
+                           security-master-build, alpaca-bars-v2, alpaca-actions-v2, universe-v2-build,
+                           sec-subtype-docs (see RUNBOOK_RESEARCH_BACKFILL.md in the M10A folder for the order).
     --migrate              open the store once with the writer: the additive research-store-v2 migration
                            (idempotent; also done by every v2 source). No request.
     --from / --to          the period (YYYY-MM-DD; default 2016-01-01 to today, D4). For the v2 sources the
@@ -26,6 +26,9 @@ reads what it writes (D2, A7).
     --minute-pairs @FILE   alpaca-bars-v2 only: fetch MINUTE bars for `security_id,symbol,YYYY-MM-DD` lines
                            (on demand, entry variants A and C) instead of daily bars.
     --limit N              sec-subtype-docs only: at most N documents (the Part B sample: about 20).
+                           sec-subtype-docs (`subtype-scope-v2`) fetches only 8-Ks of universe-v2 members on the
+                           decision session: run it AFTER universe-v2-build; it prints the exact target count
+                           (`"step": "scope"`) before its first request.
     --sample LIST          a comma-separated sample: `SYMBOL`, `SYMBOL:CIK` or `CIK:<digits>`
                            (or `@file` with one entry per line). Writes go to the SAMPLE store
                            and the D11 budgets apply (SEC 2,000, Alpaca 1,500 requests). For the v2
@@ -189,13 +192,14 @@ def run_plan(args, sample) -> int:
     print(f"  total storage {sizing.human_bytes(result['total_stored_bytes'])}; required free "
           f"{sizing.human_bytes(result['required_free_bytes'])}; free on the store drive "
           f"{sizing.human_bytes(disk['free_bytes'])}: {'ENOUGH' if disk['enough'] else 'NOT ENOUGH'}")
-    v2 = backfill_v2.plan_v2(start.isoformat(), min(end.isoformat(), V2_LAST_DAY), n)
+    v2 = backfill_v2.plan_v2(start.isoformat(), min(end.isoformat(), V2_LAST_DAY), n, mode=args.mode)
     print(f"PLAN research-store-v2 sources (M10A; ESTIMATES from SECURITY_MASTER_V2_DESIGN.md, NOT VERIFIED; "
-          f"SEC 8/s, Alpaca 150/min)")
+          f"SEC 8/s, Alpaca 150/min; mode {args.mode})")
     for name, entry in v2.items():
         label = "total" if name == "_total" else name
         extra = f"   daytime sessions {entry['daytime_sessions']}" if name == "_total" else ""
-        print(f"  {label:22} requests {entry['requests']:>10,}   time {sizing.human_seconds(entry['seconds']):>12}"
+        was = f"   (was {entry['was']:,})" if entry.get("was") else ""
+        print(f"  {label:22} requests {entry['requests']:>10,}{was}   time {sizing.human_seconds(entry['seconds']):>12}"
               f"{extra}   ({entry['basis']})")
     print("  no request was made; no store was opened")
     return EXIT_OK
@@ -344,8 +348,11 @@ def run_source_v2(args, sample, ctx, writer, run_id, totals) -> None:
                     reader, mode=args.mode, build_id=build, start=start, end=end, cik_filter=cik_filter))
                 backfill_v2.bars(client, writer, targets=targets, run_id=run_id, emit=collect)
         elif source == "sec-subtype-docs":
-            targets = _with_build(writer, args, lambda reader, build: backfill_v2.subtype_targets(
-                reader, mode=args.mode, build_id=build, start=start, end=end, cik_filter=cik_filter, limit=args.limit))
+            targets, scope = _with_build(writer, args, lambda reader, build: backfill_v2.subtype_scope(
+                reader, mode=args.mode, build_id=build, start=start, end=end, cik_filter=cik_filter))
+            emit({"source": "sec-subtype-docs", "step": "scope", "mode": args.mode, **scope,
+                  "limit": args.limit})    # the exact count, before any request (Ctrl+C here costs nothing)
+            targets = targets[:args.limit] if args.limit else targets
             backfill_v2.subtype_documents(_sec_client(ctx, budget), writer, targets=targets, run_id=run_id,
                                           emit=collect)
         elif source == "universe-v2-build":

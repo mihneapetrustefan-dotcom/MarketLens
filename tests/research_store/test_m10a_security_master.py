@@ -93,6 +93,24 @@ class TestSegments(unittest.TestCase):
         segs, _ = segments([ev(self.CIK, "8-A12B", "2016-02-01"), ev(self.CIK, "25-NSE", "2019-02-19")], sessions=still)
         self.assertIsNone(segs[0].listed_to)
 
+    def test_cessation_needs_visible_sessions(self):
+        """Part B (F-B1 sample): bars after the last development day are sealed, so a Form 25 in the holdout,
+        or one whose 5 sessions reach past 2025-11-30, is not corroborated by the missing bars."""
+        sessions = ["2025-11-17", "2025-11-18", "2025-11-19", "2025-11-20", "2025-11-21"]
+        start = ev(self.CIK, "8-A12B", "2016-02-01")
+        for form25 in ("2026-03-02", "2025-11-14"):      # effective 2026-03-12 / 2025-11-24 (+10 days)
+            segs, notes = segments([start, ev(self.CIK, "25-NSE", form25)], sessions=sessions)
+            self.assertIsNone(segs[0].listed_to, form25)
+            self.assertEqual(notes["uncorroborated_delistings"], 1)
+        # the 5 sessions inside the visible range: cessation still corroborates
+        segs, _ = segments([start, ev(self.CIK, "25-NSE", "2025-11-10")], sessions=sessions[:2])
+        self.assertEqual(segs[0].listed_to, "2025-11-20")
+        self.assertIn("trading-cessation", segs[0].end_basis)
+        # an explicit later limit (an unsealed build) reads the holdout window
+        evidence = sm.Evidence(self.CIK, events=[start, ev(self.CIK, "25-NSE", "2026-03-02")])
+        segs, _ = sm.build_segments(evidence, sessions=sessions, sessions_until="2026-11-30")
+        self.assertEqual(segs[0].listed_to, "2026-03-12")
+
     def test_never_tagged_company_delisted(self):
         segs, _ = segments([ev(self.CIK, "25-NSE", "2017-04-03", exchange="NYSE"), ev(self.CIK, "15-12B", "2017-04-20")])
         self.assertEqual((segs[0].listed_from, segs[0].listed_to, segs[0].start_basis),

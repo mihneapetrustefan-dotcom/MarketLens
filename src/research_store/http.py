@@ -7,7 +7,11 @@ The HTTP layer shared by the research connectors (M09, A2.3, A3).
   `RequestBudget` (charged BEFORE the request).
 * 429 and 403 back off exponentially; `max_consecutive_refusals` consecutive 403s
   (or 429s after every back-off) raise `VendorStop`, which the orchestrator records as
-  a resumable stop. 5xx and network errors retry with back-off, then stop.
+  a resumable stop. 5xx and network errors retry with back-off, then stop. A persistent
+  5xx raises `ServerErrorStop` (a `VendorStop`): a per-document fetcher may catch ONLY
+  that one, count the document as failed and go on (M10A Part B, `server-error-skip-v1`);
+  403/429 refusals and network errors are never caught that way. A call may allow fewer
+  5xx back-offs (`attempts_5xx`), e.g. a rendered page that has a fallback document.
 * Nothing here logs a header, a URL query value or a body: `stats` holds counts by
   status class only. The transport is injectable; tests use recorded fixtures and the
   real transport (`RequestsTransport`) is used only by an owner-run command.
@@ -49,6 +53,35 @@ class VendorStop(RuntimeError):
         self.reason = reason
 
 
+class ServerErrorStop(VendorStop):
+    """A 5xx status persisted after the allowed back-offs (one URL). Resumable like `VendorStop`."""
+
+    def __init__(self, vendor: str, reason: str, status: int):
+        super().__init__(vendor, reason)
+        self.status = status
+
+
+#: `server-error-skip-v1`: a per-document fetcher skips a document whose fetch ended in `ServerErrorStop`
+#: (no fact is written, so a later run retries it) and stops after this many such documents in a row.
+MAX_CONSECUTIVE_SERVER_FAILURES = 3
+
+
+class ServerFailureCounter:
+    """Consecutive per-document 5xx failures; `failed()` re-raises the stop once the limit is reached."""
+
+    def __init__(self, limit: int = MAX_CONSECUTIVE_SERVER_FAILURES):
+        self.limit, self.consecutive = limit, 0
+
+    def ok(self) -> None:
+        self.consecutive = 0
+
+    def failed(self, stop: "ServerErrorStop") -> None:
+        self.consecutive += 1
+        if self.consecutive >= self.limit:
+            raise ServerErrorStop(stop.vendor, f"{self.consecutive} documents in a row failed with HTTP "
+                                               f"{stop.status} (an outage?)", stop.status) from None
+
+
 class RequestsTransport:
     """The real transport (`requests`, pinned). Used only by owner-run live commands."""
 
@@ -85,8 +118,11 @@ class VendorHttp:
     def _count(self, key: str) -> None:
         self.stats[key] = self.stats.get(key, 0) + 1
 
-    def get(self, url: str, params: Optional[dict] = None, *, ok_statuses=(200,)) -> HttpResponse:
-        """GET with limits. Returns the response for an `ok_statuses` or 404 status."""
+    def get(self, url: str, params: Optional[dict] = None, *, ok_statuses=(200,),
+            attempts_5xx: Optional[int] = None) -> HttpResponse:
+        """GET with limits. Returns the response for an `ok_statuses` or 404 status. `attempts_5xx` caps the
+        back-offs after a 5xx for this call (default: all of them)."""
+        limit_5xx = len(self._delays) if attempts_5xx is None else max(0, min(attempts_5xx, len(self._delays)))
         attempt = 0
         while True:
             self.budget.charge()  # raises BudgetExceeded before any request over the cap
@@ -113,6 +149,8 @@ class VendorHttp:
                 pass
             else:
                 raise VendorStop(self.vendor, f"unexpected HTTP status {status}")
+            if status >= 500 and attempt >= limit_5xx:
+                raise ServerErrorStop(self.vendor, f"HTTP {status} persisted after {attempt} back-offs", status)
             if attempt >= len(self._delays):
                 raise VendorStop(self.vendor, f"HTTP {status} persisted after {attempt} back-offs")
             retry_after = resp.headers.get("retry-after")
@@ -123,4 +161,5 @@ class VendorHttp:
             attempt += 1
 
 
-__all__ = ["HttpResponse", "TransportError", "VendorStop", "RequestsTransport", "VendorHttp", "BudgetExceeded"]
+__all__ = ["HttpResponse", "TransportError", "VendorStop", "ServerErrorStop", "ServerFailureCounter",
+           "MAX_CONSECUTIVE_SERVER_FAILURES", "RequestsTransport", "VendorHttp", "BudgetExceeded"]

@@ -35,7 +35,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from src.research_store.event_clock import decision_time
 from src.research_store.timeutil import NEW_YORK, ResearchCalendar, classify_session_timing, parse_utc
@@ -78,6 +78,15 @@ def event_id(accession: str, event_type: str) -> str:
     return "ev-" + hashlib.sha256(f"{TYPES_VERSION}|{accession}|{event_type}".encode()).hexdigest()[:16]
 
 
+def decision_session(acceptance_utc: str, calendar: Optional[ResearchCalendar] = None) -> Tuple[str, str, str]:
+    """(decision_utc, timing, first session) of a filing: the session on which `attach_securities`
+    reads universe-v2 membership (also the M10A G1 scope of the subtype documents)."""
+    calendar = calendar or ResearchCalendar()
+    decision = decision_time(acceptance_utc)
+    _local, timing, first = classify_session_timing(parse_utc(decision), calendar)
+    return decision, timing, first.isoformat()
+
+
 def build_events(item_rows: Iterable[dict], calendar: Optional[ResearchCalendar] = None) -> Dict[str, object]:
     """
     Events from `AsOfViewV2.item_filings(TYPE_OF_ITEM)` rows (accession, cik, form, acceptance,
@@ -113,11 +122,10 @@ def build_events(item_rows: Iterable[dict], calendar: Optional[ResearchCalendar]
         types: Dict[str, List[str]] = {}
         for code in sorted(entry["items"]):
             types.setdefault(TYPE_OF_ITEM[code], []).append(code)
-        decision = decision_time(entry["acceptance"])
-        _local, timing, first = classify_session_timing(parse_utc(decision), calendar)
+        decision, timing, first = decision_session(entry["acceptance"], calendar)
         for event_type, codes in sorted(types.items()):
             event = Event(event_id(accession, event_type), accession, event_type, codes, sorted(entry["ciks"]),
-                          entry["acceptance"], decision, timing, first.isoformat(),
+                          entry["acceptance"], decision, timing, first,
                           amendments=sorted(amended.get(accession, ())))
             if len(types) > 1:
                 event.flags.append("confound:multi-type-filing")
@@ -213,6 +221,7 @@ def contrary_exit(event: Event, later_events: Iterable[Event]) -> Optional[str]:
     return None
 
 
-__all__ = ["Event", "build_events", "attach_securities", "apply_overlap", "contrary_exit", "event_id",
-           "TYPE_OF_ITEM", "EVENT_TYPES", "SUBTYPE_ITEMS", "TYPES_VERSION", "OVERLAP_RULE", "CONTRARY_RULE"]
+__all__ = ["Event", "build_events", "decision_session", "attach_securities", "apply_overlap", "contrary_exit",
+           "event_id", "TYPE_OF_ITEM", "EVENT_TYPES", "SUBTYPE_ITEMS", "TYPES_VERSION", "OVERLAP_RULE",
+           "CONTRARY_RULE"]
 _ = NEW_YORK

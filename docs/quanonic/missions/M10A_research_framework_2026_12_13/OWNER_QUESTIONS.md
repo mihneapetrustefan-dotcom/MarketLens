@@ -20,6 +20,7 @@ first step that needs the answer.
 | Q-M10A-12 | `capital-rules-draft-v1` defaults inside the §1.2 ranges: 4 positions and a 25% cap per position | nothing | accept as defaults; both are parameters |
 | Q-M10A-13 | Short side: no borrow fee or availability is modelled | nothing (long/short is secondary, paper only) | keep long/short secondary; model borrow before any short is used |
 | Q-M10A-14 | The M09 runbook still lists the superseded `alpaca-bars` step; it was left unchanged as an M09 record | nothing | allow a one-line, dated pointer to the M10A runbook at its top |
+| **Q-M10A-15** (Part B) | **The security-master listing evidence fails on the Part B sample (finding F-B1): note and preferred listings are taken for the common stock, and the R1 cover parser misaligns multi-class covers** | **the full cover step (L3), every master build and everything after it (bars v2 targets, universe-v2, subtype documents)** | **a fix before those steps: `dei-cover-v2`, symbol validity, `class-key-v2` and class-aware listing rules from the evidence already fetched; decide on fetching the Form 25 / 8-A12B documents after the full L1+L2 counts** |
 
 ## Q-M10A-3 — Listing evidence not verified (CERT\*, Form 25, R1 cover)
 
@@ -56,3 +57,74 @@ pre-registration (for example, long after positive earnings surprises would need
 with a one-sided test; (c) test both directions as separate hypotheses (doubles the family; Holm absorbs it).
 **Recommendation.** (a) for M10B unless the owner can state a direction per type in advance; it is already counted as
 one variant per hypothesis (E10).
+
+## Q-M10A-15 — Listing evidence fails on the Part B sample (F-B1)
+
+**Context (Part B, 2026-12-13, VERIFIED on the sample store; SAMPLE: NOT EVIDENCE of market-wide rates).** The listing
+forms of the 32 sample entries were fetched (SEC: 147 submissions, 44 quarter indexes, 261 cover pages) and a strict
+master was built. Q-M10A-3 asked to verify CERT\*, Form 25 (+10 days) and the R1 cover on this sample. Result:
+
+* **Form 25 + 10 days: consistent** with the acquisitions of the sample: CELG closed 2019-11-30, ATVI 2023-10-23,
+  TWTR 2022-11-07, XLNX 2022-02-24, CTXS 2022-10-10, each ten days after the exchange's Form 25.
+* **Class attribution: fails.** The forms carry no class. The sample has 132 Form 25 / 25-NSE filings but only about
+  11 common-stock delistings (CELG, TWX, XLNX, ATVI, SHLD, JCP, WIN, TWTR, CTXS, Sprint, RAD); the rest are notes,
+  preferred shares, rights or transfers. 15-12B filings, which corroborate a delisting in `delisting-corroborated-v1`,
+  are also filed for notes (JPM 16, TWX 6, Sprint 5). So the strict master cuts JPM into several segments, gives PG a
+  gap 2022-08-26..2023-05-02, closes XOM on 2026-07-12 (an 8-K item 3.01), and adds segments to Sprint. 8-A12B +
+  CERTNYS clusters of NYSE-listed notes are read as exchange moves: AAPL, MSFT and BKNG show NYSE.
+* **CERT\* forms:** CERTNYS, CERTNAS, CERTAMX, CERTARCA and CERTPAC occur (60 in the sample), but, like 8-A12B, mostly
+  for note listings; the exchange they name is not the common stock's exchange for AAPL, MSFT and BKNG.
+* **R1 cover parser (`dei-cover-v1`): fails on multi-class covers.** XOM: all 43 cover rows have no class title, so XOM
+  is typed `uncertain` with an `unresolved` link and could never be a member. PG: before 2024-08 the common-stock rows
+  have no exchange and one row pairs the note symbol `PG20` with the common-stock title, so PG's link starts in
+  2024-08. 48 of 1,428 rows with a symbol lack a title (XOM 43, PG 4, MSFT 1). Because only parsed facts are stored,
+  facts parsed wrongly by the full run could not be corrected without fetching the pages again.
+* **Symbols:** JCP's cover after its 2020 delisting gives the symbol `*` (a footnote mark), AAPL's one cover a
+  replacement character; both became links. **Class key:** META's title changes wording (`par value $.000006` vs
+  `$0.000006 par value`), so `class-key-v1` makes two securities.
+* One R1 page (an XOM 10-Q) answered HTTP 504 on every attempt; fixed in Part B (`server-error-skip-v1`, tested).
+
+**Options.**
+(a) A fix before the full cover step and the master builds, from the evidence already fetched: `dei-cover-v2` (each
+class read with its own title, symbol and exchange; the inline-XBRL primary document when the R1 classes are
+incomplete), a symbol-validity rule (`*` and non-ticker characters are no symbol), `class-key-v2` (par-value wording
+ignored), and class-aware listing rules as `security-master-v3`: the common stock's listing from the dei covers and
+trading cessation of its linked symbol; a Form 25 / 25-NSE or 15-* closes it only with cessation of that symbol or an
+8-K item 2.01/3.01 and no later cover showing the class; other forms kept as evidence only. Re-verify on this sample
+(no new request for the rules; a few for the R1 layouts).
+(b) As (a), plus fetch one document per Form 25 / 25-NSE and 8-A12B to read the class title (the 25-NSE is a short
+structured form). Exact attribution, and listing evidence before 2019 (Q-M10A-5). Requests: 276 such filings for the
+29 sample CIKs with evidence (large issuers, so above the market average); the full-run count is measured by the full
+L1 + L2 step, which is safe to run now.
+(c) Run the steps as they are and accept the errors: not recommended (the universe would drop XOM and cut JPM and PG).
+**Recommendation.** (a) as a short follow-up before the full cover step and the builds; decide (b) after the full
+L1 + L2 counts. Until then the runbook runs only the 8-K step, listing forms `--steps index,submissions` and
+`alpaca-actions-v2`, which store raw facts that a later rule version can reuse.
+
+## Status after gate G1 (2026-12-13, Part B)
+
+| # | Status |
+|---|---|
+| Q-M10A-3 | verified on the Part B sample: Form 25 + 10 days consistent; CERT\* / 8-A12B class attribution and the R1 parser fail; see Q-M10A-15 |
+| Q-M10A-5 | open (owner addendum): recommendation with the sample evidence in `00_MISSION_REPORT.md` |
+| Q-M10A-6 | OWNER DECISION (G1 addendum item 2): the subtype documents are restricted to universe-v2 members on the decision date (`subtype-scope-v2`), after universe-v2-build |
+| Q-M10A-11 | open (owner addendum): recommendation with the sample evidence in `00_MISSION_REPORT.md` |
+| Q-M10A-15 | new (Part B) |
+
+## Q-M10A-15 — addendum (Part B, 2026-12-14): more sample evidence for the same decision
+
+Measured after the question was written (details: `evidence/B1_B2_SAMPLE.md`):
+* **F-B2** (reused ticker): through F-B1's false open segment, Sprint's link `S` was read as of 2026-11-30 and got
+  SentinelOne's bars; `bar-validation-v1` passed them and Sprint became a static-reference member on 391 sessions.
+  The vendor `asof` itself distinguishes Sprint and SentinelOne, and Sears and the later `SHLD`.
+* **F-B3**: bar validation is not enforced for `sec-tagged` links, and enforcing it as it stands would drop most
+  acquired companies (`covers-asof` fails between the last trade and the Form 25 effective date).
+* **F-B4**: strict mode never includes a company listed before the evidence window without an 8-A12B in it (XLNX,
+  CTXS) while it trades; bars start at the link, so every security waits about 50 sessions for the lookback.
+* Fixed in Part B (TESTED): trading cessation was read from bars hidden by the seal.
+
+Option (a) of Q-M10A-15 would therefore also cover: a dei cover opens or confirms the common stock's segment (knowable
+at its acceptance); bars requested from 90 days before the first link, one series per (link, segment) with `asof`
+inside the segment; `bar-validation-v2` (first bar near the requested start; `covers-asof` measured against the last
+trade before a Form 25) enforced by universe-v2. **Recommendation unchanged:** (a) before the full cover step and the
+builds; the runbook HOLD stays until then.

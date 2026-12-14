@@ -380,26 +380,52 @@ def select_cover_targets(index_rows: List[dict], listing_events: List[dict], *, 
     return sorted(picked, key=lambda r: (r["filed_date"], r["accession"]))
 
 
+#: `server-error-skip-v1` (M10A Part B, measured: an R1 page answered HTTP 504 on every attempt while the
+#: filing's primary document was served): a rendered R1 page gets ONE 5xx back-off, then the primary
+#: document is read as if R1 were missing. A document whose fetch still ends in a 5xx is counted
+#: (`failed_5xx`), gets no fact (a later run retries it) and the step goes on; 3 in a row stop the run.
+R1_ATTEMPTS_5XX = 1
+
+
 def ingest_cover_facts(client, writer, *, targets: Iterable[dict], run_id: str,
                        fetched_at: Optional[str] = None) -> dict:
-    """R1.htm first (one request); the primary document only when R1 is missing or has no dei rows."""
-    counts = {"filings": 0, "already_stored": 0, "requests": 0, "r1": 0, "ixbrl": 0, "no_cover": 0, "facts": 0}
+    """R1.htm first (one request); the primary document only when R1 is missing, has no dei rows or keeps
+    failing with a 5xx (`server-error-skip-v1`)."""
+    from src.research_store.http import ServerErrorStop, ServerFailureCounter
+    counts = {"filings": 0, "already_stored": 0, "requests": 0, "r1": 0, "ixbrl": 0, "no_cover": 0, "facts": 0,
+              "r1_5xx": 0, "failed_5xx": 0}
+    failures = ServerFailureCounter()
     for target in targets:
         if writer.has_cover_facts(target["accession"]):
             counts["already_stored"] += 1
             continue
         counts["filings"] += 1
-        resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"], "R1.htm"))
+        facts, parse_source, r1_stop = ([], None, None)
         counts["requests"] += 1
-        facts, parse_source = ([], None)
-        if resp.status != 404:
+        try:
+            resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"], "R1.htm"),
+                               attempts_5xx=R1_ATTEMPTS_5XX)
+        except ServerErrorStop as stop:
+            counts["r1_5xx"] += 1
+            resp, r1_stop = None, stop
+        if resp is not None and resp.status != 404:
             facts, parse_source = parse_cover_r1(resp.text()), "r1"
         if not facts and target.get("primary_document"):
-            resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"],
-                                                       target["primary_document"]))
             counts["requests"] += 1
+            try:
+                resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"],
+                                                           target["primary_document"]))
+            except ServerErrorStop as stop:
+                counts["failed_5xx"] += 1
+                failures.failed(stop)
+                continue
             if resp.status != 404:
                 facts, parse_source = parse_cover_ixbrl(resp.text()), "ixbrl"
+        elif not facts and r1_stop is not None:
+            counts["failed_5xx"] += 1          # no primary document to fall back to: retried by a later run
+            failures.failed(r1_stop)
+            continue
+        failures.ok()
         stamp = fetched_at or now_utc()
         if not facts:
             counts["no_cover"] += 1

@@ -358,9 +358,14 @@ class AsOfViewV2(AsOfView):
             row["inputs"] = json.loads(row["inputs"])
         return sorted(out, key=lambda r: r["security_id"])
 
-    def universe_v2_counts(self, as_of_date: str, rule_version: str, mode: str) -> dict:
-        rows = self._rows_v2("rs_universe_v2_counts", "as_of_date = ? AND rule_version = ? AND mode = ?",
-                             (as_of_date, rule_version, mode))
+    def universe_v2_counts(self, as_of_date: str, rule_version: str, mode: str,
+                           build_id: Optional[str] = None) -> dict:
+        clauses = "as_of_date = ? AND rule_version = ? AND mode = ?"
+        params: tuple = (as_of_date, rule_version, mode)
+        if build_id:
+            clauses += " AND build_id = ?"
+            params += (build_id,)
+        rows = self._rows_v2("rs_universe_v2_counts", clauses, params)
         out = {}
         for row in _latest(rows, ("as_of_date", "rule_version", "mode", "reason")):
             out[row["reason"]] = int(row["count"])

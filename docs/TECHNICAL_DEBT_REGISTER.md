@@ -6010,3 +6010,71 @@ entry corrects it where the review found it wrong.
   - The M09 runbook (`missions/M09_data_expansion_2026_12_08/RUNBOOK_RESEARCH_BACKFILL.md`) still lists the unscoped
     `alpaca-bars` step; it was left unchanged as an M09 record. The M10A runbook supersedes it and the CLI help marks
     the source SUPERSEDED (owner question Q-M10A-14).
+
+## 2026-12-13 — M10A Part B: findings of the live sample (local work; not pushed, not deployed)
+
+- **Finding F-B1, recorded, not fixed (owner question Q-M10A-15; VERIFIED on the Part B sample store, SAMPLE: NOT
+  EVIDENCE of market-wide rates):** `security-master-v2` attributes every 8-A12B, CERT\*, Form 25 / 25-NSE and 15-\*
+  of a CIK to its common stock, but large issuers file them mostly for notes and preferred shares (132 Form 25 /
+  25-NSE in the sample against about 11 common-stock delistings). Result in the strict sample build: false
+  delistings (JPM, PG, XOM, Sprint) and the note exchange taken as the common stock's (AAPL, MSFT, BKNG). The R1 cover
+  parser (`dei-cover-v1`) misaligns multi-class covers (XOM: no class title in 43 of 43 rows, so `uncertain` and no
+  link; PG: no exchange before 2024-08); the symbols `*` and a replacement character became links; `class-key-v1`
+  splits META on the par-value wording. The runbook now holds the cover step, the master builds and everything after
+  them until Q-M10A-15 is resolved. The Form 25 + 10-day effective date is consistent with the five acquisitions of
+  the sample.
+- **Fixed in Part B (TESTED):**
+  - universe-v2 member and count rows left the master build id out of their fact hash, so a universe built again
+    under a newer master build was dropped as duplicates and reads by build were incomplete; the hash now covers the
+    build id (no real store held such rows);
+  - one SEC document answering HTTP 5xx on every attempt (measured: an R1 page, HTTP 504) stopped the cover step on
+    every resume; `server-error-skip-v1` gives an R1 page one 5xx back-off then reads the primary document, skips a
+    document that still fails without writing a fact, and stops after three in a row (also for subtype documents);
+    403, 429 and network-error stops are unchanged.
+- **Changed by the owner's G1 addendum (TESTED):** `subtype-scope-v2` fetches subtype documents only for 8-Ks of
+  universe-v2 members on the decision session, after universe-v2-build (estimate ≈53,300 strict requests, was
+  ≈165,000); holdout filings wait for the one-time unseal (≈8,300 requests, estimate).
+- **Further Part B sample findings (2026-12-14; VERIFIED on the sample store, SAMPLE: NOT EVIDENCE of market-wide
+  rates):**
+  - **Fixed (TESTED):** `delisting-corroborated-v1` read trading cessation from bars the build cannot see: the master
+    reads bars up to 2025-11-30 (the seal), so a Form 25 dated in the holdout found "no bar in 5 sessions" and was
+    corroborated (sample: two false PG ends in 2026). Cessation now needs the 5 sessions to end on or before the last
+    development day (or an explicit later limit). This contradicted the Part A note above, which says holdout
+    delistings are corroborated by SEC forms alone. Sample builds made before the fix are superseded by later builds.
+  - **F-B2, recorded, not fixed (part of Q-M10A-15):** with a wrong open segment (F-B1: an 8-A12B of Sprint notes in
+    2024), the bars of Sprint's link `S` were requested as of 2026-11-30 and the vendor returned SentinelOne's bars
+    (from 2021-06-30); `bar-validation-v1` passed them, because a segment with an unknown start skips the start check
+    and no check compares the first bar with the requested start. The vendor `asof` itself is correct (minute bars
+    of `S` on 2020-03-31 are Sprint's full session; on 2021-06-30 SentinelOne's IPO day). Proposed with Q-M10A-15: a
+    validation check that the first bar is within 5 sessions of the requested start when the security was listed
+    then, and one series per (link, segment) with `asof` inside that segment.
+  - Recorded: SEC's current ticker list (static-reference candidates) is class-blind: JPM's preferred and ETN symbols
+    (`JPM-PC`, `VYLD`, `AMJB`) became candidates for the common stock; a symbol with a hyphen gets HTTP 400 from the
+    vendor, which stops the bars run (fail closed, resumable, but the same target stops every resume).
+  - Recorded: the vendor's corporate actions v2 hold almost no mergers or symbol changes in the sampled months before
+    2020-04 (none for CELG 2019-11, TWX 2018-06, PCLN to BKNG 2018-02), nor Sprint's 2020-04 merger; their delisting
+    returns are missing with a named reason (never imputed).
+  - Recorded: `--minute-pairs` takes (security, symbol, session) as given and does not check them against the master;
+    the sample store holds one deliberate reused-ticker probe (`SHLD` on 2024-06-03, a later instrument, stored under
+    the Sears security id). The engines do not read minute bars in M10A.
+  - **F-B3, recorded, not fixed (part of Q-M10A-15):** `bar-validation-v1` outcomes are not enforced for `sec-tagged`
+    links (universe-v2 and the engines never read them), although the A3 module text said the universe uses only
+    validated links (text corrected in Part B). Enforcing the check as it stands would cause survivorship bias: the
+    bars target of a delisted security takes `asof` = the day before `listed_to`, and `listed_to` is the Form 25
+    effective date (filing + 10 days), after the last trade, so `covers-asof` failed for CELG, XLNX, ATVI, CTXS, TWTR,
+    JCP and RAD in the sample. Sample consequences of the three findings together: META counted twice (2,725
+    strict member-days over 2,492 sessions; the class-key split), and Sprint a static-reference member on 391
+    sessions from 2024-05 with SentinelOne's bars (F-B2).
+  - Measured on the sample (CPU, no request): universe-v2-build over the 2,492 development sessions took 95 s
+    (strict) and 111 s (static-reference) for 32 securities, about 1.2 ms per security and session; a linear
+    extrapolation to 10,000 securities is about 8 hours (NOT VERIFIED; resumable per day).
+  - **F-B4, recorded, not fixed (part of Q-M10A-15):** in strict mode a company listed before the evidence window that
+    files no 8-A12B in it (sample: XLNX, CTXS) has only a `listed-before-evidence` segment, knowable when its
+    delisting is proven, and a dei cover opens a segment only for a CIK with no segment at all: such companies are
+    never strict members while they trade (survivorship bias against later-acquired companies). F-B4b: bars are
+    requested from the link start, so every security waits about 50 sessions for the 50-of-60 lookback after its
+    first link (MSFT not a member on 2019-11-21); prices before the link are knowable and could be requested.
+  - Measured (manual judgement of 17 sample documents): `subtype-rules-v1` precision 14 of 17 (5.02: 11 of 13; 1.01:
+    3 of 4). Errors: "Named Executive Officers" read as an appointment (KO), board-leadership changes not covered
+    (ORLY), disposition agreements not covered (GE); the complete submission includes exhibits (3 of 17 sections ran
+    into them). Candidate `subtype-rules-v2` (owner decision).

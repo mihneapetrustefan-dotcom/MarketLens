@@ -15,7 +15,9 @@ Rules (each a version label):
   when corroborated by a 15-12B/15-12G/15-15D filed within [-30, +120] days of the Form 25,
   an 8-K item 3.01 within [-90, +10] days, or trading cessation (no v2 bar in the 5 sessions
   from the effective date, bars present before). Uncorroborated Form 25s (often notes or
-  preferred classes) are kept as evidence and close nothing.
+  preferred classes) are kept as evidence and close nothing. Cessation is read only where the
+  bars could show trading: the 5 sessions must end on or before `sessions_until` (default: the
+  last development day, 2025-11-30; the seal hides later bars, so their absence proves nothing).
 * `exchange-move-v1`: a new start on ANOTHER exchange while listed closes the segment on the
   new start date and opens the next one (same security); a Form 25 of the old exchange within
   [-60, +60] days of the move is consumed by it.
@@ -40,6 +42,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from src.research_store.holdout import DEV_END
 from src.research_store.timeutil import NEW_YORK, ResearchCalendar, parse_utc, utc_iso
 from src.research_store.universe import ALLOWED_EXCHANGES, classify_name
 
@@ -176,10 +179,15 @@ def _start_clusters(events: List[dict]) -> List[dict]:
 
 
 def _cessation_knowable(effective: str, sessions: Optional[List[str]], calendar: ResearchCalendar,
-                        lag_seconds: int) -> Optional[str]:
-    """Knowable time of `no bar in the 5 sessions from the effective date` (bars present before it)."""
+                        lag_seconds: int, sessions_until: Optional[str] = None) -> Optional[str]:
+    """
+    Knowable time of `no bar in the 5 sessions from the effective date` (bars present before it).
+    None when the 5 sessions end after `sessions_until` (default the last development day): bars
+    after it are not visible to the build, so their absence is no evidence (Part B, F-B1 sample).
+    """
     if not sessions:
         return None
+    until = sessions_until or DEV_END.isoformat()
     if not any(s < effective for s in sessions):
         return None
     day = _d(effective)
@@ -188,6 +196,8 @@ def _cessation_knowable(effective: str, sessions: Optional[List[str]], calendar:
     window = [day]
     while len(window) < CESSATION_SESSIONS:
         window.append(calendar.next_session(window[-1]))
+    if window[-1].isoformat() > until:
+        return None
     held = set(sessions)
     if any(d.isoformat() in held for d in window):
         return None
@@ -195,7 +205,7 @@ def _cessation_knowable(effective: str, sessions: Optional[List[str]], calendar:
 
 
 def _corroboration(delisting: dict, evidence: Evidence, sessions: Optional[List[str]], calendar: ResearchCalendar,
-                   lag_seconds: int) -> Optional[Tuple[str, str]]:
+                   lag_seconds: int, sessions_until: Optional[str] = None) -> Optional[Tuple[str, str]]:
     """(basis, knowable_at) of the earliest-knowable corroboration of a Form 25, or None."""
     filed = delisting["filed_date"]
     found: List[Tuple[str, str]] = []
@@ -207,7 +217,7 @@ def _corroboration(delisting: dict, evidence: Evidence, sessions: Optional[List[
     for notice in evidence.notices:
         if NOTICE_WINDOW[0] <= _days(filed, notice["filed_date"]) <= NOTICE_WINDOW[1]:
             found.append((max(notice["knowable_at"], delisting["knowable_at"]), f"{CORROBORATION_RULE}:8-K-3.01"))
-    ceased = _cessation_knowable(delisting["effective_date"], sessions, calendar, lag_seconds)
+    ceased = _cessation_knowable(delisting["effective_date"], sessions, calendar, lag_seconds, sessions_until)
     if ceased:
         found.append((max(ceased, delisting["knowable_at"]), f"{CORROBORATION_RULE}:trading-cessation"))
     if not found:
@@ -217,7 +227,8 @@ def _corroboration(delisting: dict, evidence: Evidence, sessions: Optional[List[
 
 
 def build_segments(evidence: Evidence, *, sessions: Optional[List[str]] = None,
-                   calendar: Optional[ResearchCalendar] = None, lag_seconds: int = 0) -> Tuple[List[Segment], dict]:
+                   calendar: Optional[ResearchCalendar] = None, lag_seconds: int = 0,
+                   sessions_until: Optional[str] = None) -> Tuple[List[Segment], dict]:
     """The listing segments of one CIK from its SEC evidence (and optional v2 bar sessions)."""
     calendar = calendar or ResearchCalendar()
     notes = {"uncorroborated_delistings": 0, "consumed_by_move": 0, "additional_starts": 0}
@@ -254,7 +265,7 @@ def build_segments(evidence: Evidence, *, sessions: Optional[List[str]] = None,
                 and (event.get("exchange") is None or current is None or event.get("exchange") != current.exchange):
             notes["consumed_by_move"] += 1
             continue
-        corroborated = _corroboration(event, evidence, sessions, calendar, lag_seconds)
+        corroborated = _corroboration(event, evidence, sessions, calendar, lag_seconds, sessions_until)
         if corroborated is None:
             notes["uncorroborated_delistings"] += 1
             continue
@@ -316,7 +327,8 @@ def _row(sid, cik, class_key, seg: Segment, *, exchange, exchange_basis, securit
 
 def build(evidence_by_cik: Dict[str, Evidence], *, mode: str, build_time: str,
           sessions_by_security: Optional[Dict[str, List[str]]] = None, vendor: Optional[VendorReference] = None,
-          calendar: Optional[ResearchCalendar] = None, lag_seconds: int = 0) -> Tuple[List[dict], List[dict], dict]:
+          calendar: Optional[ResearchCalendar] = None, lag_seconds: int = 0,
+          sessions_until: Optional[str] = None) -> Tuple[List[dict], List[dict], dict]:
     """(master_rows, link_rows, counts). Strict rows are versioned by knowable time; static rows are final."""
     if mode not in MODES:
         raise ValueError("mode is strict or static-reference")
@@ -338,7 +350,7 @@ def build(evidence_by_cik: Dict[str, Evidence], *, mode: str, build_time: str,
         for class_key, facts in sorted(classes.items()):
             sid = security_id(cik, class_key)
             segments, notes = build_segments(ev, sessions=sessions_by_security.get(sid), calendar=calendar,
-                                             lag_seconds=lag_seconds)
+                                             lag_seconds=lag_seconds, sessions_until=sessions_until)
             counts["uncorroborated_delistings"] += notes["uncorroborated_delistings"]
             counts["consumed_by_move"] += notes["consumed_by_move"]
             first_dei = _first_cover_dei(facts or ev.covers)

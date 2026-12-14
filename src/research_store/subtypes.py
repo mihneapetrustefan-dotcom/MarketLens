@@ -88,17 +88,23 @@ def classify(document: str, item_code: str) -> Dict[str, object]:
     return {"subtype": subtype, "matched_rules": matched, "fields": fields, "document_sha256": digest}
 
 
+_FAILED = object()
+
+
 def ingest_subtype_documents(client, writer, *, targets: List[dict], run_id: str,
                              fetched_at: Optional[str] = None) -> dict:
     """
     `targets`: cik, accession, item_code, primary_document (from the L2 index; None -> the complete
     submission text file), knowable_at (the 8-K acceptance). One request per filing; resumable.
     """
+    from src.research_store.http import ServerErrorStop, ServerFailureCounter
     from src.research_store.sec_edgar import SEC_WWW
     from src.research_store.sec_listing import archive_path
     from src.research_store.timeutil import now_utc
-    counts = {"filings": 0, "already_stored": 0, "requests": 0, "missing": 0, "classified": 0, "unclassified": 0}
+    counts = {"filings": 0, "already_stored": 0, "requests": 0, "missing": 0, "classified": 0, "unclassified": 0,
+              "failed_5xx": 0}
     cache: Dict[str, Optional[str]] = {}
+    failures = ServerFailureCounter()      # `server-error-skip-v1` (see sec_listing.ingest_cover_facts)
     for target in targets:
         if writer.has_filing_document(target["accession"], target["item_code"], RULE_VERSION):
             counts["already_stored"] += 1
@@ -108,10 +114,19 @@ def ingest_subtype_documents(client, writer, *, targets: List[dict], run_id: str
             name = target.get("primary_document") or f"{target['accession']}.txt"
             path = archive_path(target["cik"], target["accession"], name) if target.get("primary_document") else \
                 f"/Archives/edgar/data/{int(target['cik'])}/{name}"
-            resp = client._get(SEC_WWW + path)
             counts["requests"] += 1
-            cache = {target["accession"]: None if resp.status == 404 else resp.text()}
+            try:
+                resp = client._get(SEC_WWW + path)
+            except ServerErrorStop as stop:
+                cache = {target["accession"]: _FAILED}
+                failures.failed(stop)
+            else:
+                failures.ok()
+                cache = {target["accession"]: None if resp.status == 404 else resp.text()}
         document = cache[target["accession"]]
+        if document is _FAILED:
+            counts["failed_5xx"] += 1         # no fact: a later run retries it
+            continue
         if document is None:
             counts["missing"] += 1
             continue

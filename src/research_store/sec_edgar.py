@@ -279,8 +279,8 @@ class SecEdgarClient:
                                budget=budget, headers_factory=headers,
                                max_consecutive_refusals=max_consecutive_refusals, **kwargs)
 
-    def _get(self, url: str) -> HttpResponse:
-        return self.http.get(url)
+    def _get(self, url: str, *, attempts_5xx: Optional[int] = None) -> HttpResponse:
+        return self.http.get(url, attempts_5xx=attempts_5xx)
 
     def quarter_index(self, year: int, quarter: int, forms: Iterable[str] = FORMS) -> List[IndexEntry]:
         resp = self._get(SEC_WWW + quarter_index_path(year, quarter))

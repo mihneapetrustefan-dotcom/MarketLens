@@ -10,8 +10,11 @@ M10A A3: daily bars per SECURITY, scoped by the vendor `asof` date (`bars-v2-aso
 not confused with its later owner). One request series per (security, candidate symbol); the
 response is validated against the SEC listing segments (`bar-validation-v1`) and every failed
 check is stored as a finding in `rs_bar_validation` (counts in the quality report). The bars
-are stored even when a check fails (raw facts); the universe and the engines use only
-securities whose link passed.
+are stored even when a check fails (raw facts). The validation selects `vendor-asof` link
+candidates (static-reference mode); for `sec-tagged` links it is a finding only: universe-v2 and
+the engines do NOT read it (Part B finding F-B3, owner question Q-M10A-15: `covers-asof` fails for
+most acquired companies, whose `asof` falls between the last trade and the Form 25 effective date,
+so enforcing it as it stands would drop them).
 
 Minute bars (`1Min`, raw, sip) are fetched ON DEMAND for (security, session) pairs: one
 request per session and batch of up to 25 symbols, `asof` = that session (every symbol is

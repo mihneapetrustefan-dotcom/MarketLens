@@ -630,26 +630,24 @@ class ResearchStoreWriter:
         parse_date(as_of_date)
         columns = dict(as_of_date=as_of_date, security_id=security_id, rule_version=rule_version, mode=mode,
                        build_id=build_id, cik=cik, symbol=symbol, inputs=_json(inputs))
-        hash_fields = {k: v for k, v in columns.items() if k != "build_id"}
         return self._fact(
                 "INSERT OR IGNORE INTO rs_universe_v2_members (as_of_date, security_id, rule_version, mode, "
                 "build_id, cik, symbol, inputs, fact_hash, source, fetched_at, knowable_at, run_id) VALUES (?, "
                 "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 columns, source="derived", fetched_at=fetched_at,
-                          knowable_at=knowable_at, run_id=run_id, hash_fields=hash_fields)
+                          knowable_at=knowable_at, run_id=run_id)
 
     def add_universe_v2_count(self, *, as_of_date: str, rule_version: str, mode: str, build_id: str, reason: str,
                               count: int, knowable_at: str, fetched_at: str, run_id=None) -> bool:
         parse_date(as_of_date)
         columns = dict(as_of_date=as_of_date, rule_version=rule_version, mode=mode, build_id=build_id,
                        reason=reason, count=int(count))
-        hash_fields = {k: v for k, v in columns.items() if k != "build_id"}
         return self._fact(
                 "INSERT OR IGNORE INTO rs_universe_v2_counts (as_of_date, rule_version, mode, build_id, reason, "
                 "count, fact_hash, source, fetched_at, knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
                 "?, ?)",
                 columns, source="derived", fetched_at=fetched_at,
-                          knowable_at=knowable_at, run_id=run_id, hash_fields=hash_fields)
+                          knowable_at=knowable_at, run_id=run_id)
 
     # ------------------------------------------------------------------ pre-registration, variants, unseal
     def record_prereg(self, *, prereg_sha256: str, prereg_version: str, document_name: str) -> bool:

@@ -113,26 +113,42 @@ Run them **one at a time** in one window (they write the same store file; SQLite
 line of **counts** per window or target and a final `{"run": "finished", ...}`. Before the first command of a window:
 `cd "$env:USERPROFILE\Documents\marketlens\claude code"`.
 
+> **HOLD (Part B finding F-B1, owner question Q-M10A-15).** On the Part B sample the security-master listing evidence
+> takes note and preferred listings for the common stock, and the R1 cover parser misaligns multi-class covers. Until
+> Q-M10A-15 is resolved, run **only**: step 1 (the 8-K step), step 2 **with `--steps index,submissions`** (quarter
+> indexes and company submissions: raw facts that a corrected rule version reuses), and step 5 (`alpaca-actions-v2`,
+> independent of the master). **Do not run** the cover part of step 2 (`--steps cover`, or step 2 without `--steps`):
+> its parsed facts are stored without the page, so wrong facts could only be replaced by fetching every page again.
+> Steps 3, 4, 5a, 5b, 6 and 7 wait for the corrected master.
+
 | # | Command | What | Requests (estimate) | Time |
 |---|---|---|---:|---|
 | 1 | `& $py scripts\research_backfill.py --source sec --from 2016-01-01` | **Only if not already done with the M09 code** (`--status` shows every `sec-edgar` window `done`). The 8-K/8-K/A filings and items; the data written by the M09 code is compatible (M10A §A1.4) | ≈764,500 (M09, measured rate) | ≥26.5 h ≈ **5 sessions** |
-| 2 | `& $py scripts\research_backfill.py --source sec-listing-forms` | listing forms: one EDGAR index per quarter from 1996 (L1), the submissions of the CIKs with a listing event (L2) and their cover facts (L3) | 80,124 | ≈2 h 46 min |
+| 2 | `& $py scripts\research_backfill.py --source sec-listing-forms --steps index,submissions` (HOLD above: the cover part waits) | listing forms: one EDGAR index per quarter from 1996 (L1) and the submissions of the CIKs with a listing event (L2); later, after Q-M10A-15, their cover facts (L3, `--steps cover`) | L1 + L2 ≈22,124; L3 ≈58,000 later | L1 + L2 ≈46 min; L3 ≈2 h later |
 | 3 | `& $py scripts\research_backfill.py --source security-master-build --mode strict` | the point-in-time security master (`security-master-v2`) and its ticker links; reads the store | 0 | CPU (NOT VERIFIED) |
 | 4 | `& $py scripts\research_backfill.py --source alpaca-bars-v2` | raw daily bars v2, one **as-of** series per linked security and candidate, plus SPY; validated (`bar-validation-v1`) | ≈12,000 | ≈1 h 20 min |
 | 5 | `& $py scripts\research_backfill.py --source alpaca-actions-v2` | corporate actions v2: all 16 action types, month by month, 2016-01 to 2026-11 | ≈528 | ≈3 min |
 | 5a | `& $py scripts\research_backfill.py --source security-master-build --mode strict` | **the master again**: a new build that adds the trading-cessation evidence of the v2 bars (development dates only), which corroborates delistings. A strict build reads no vendor data | 0 | CPU |
 | 5b | `& $py scripts\research_backfill.py --source alpaca-bars-v2` | bars for any target the new build changed (finished targets are skipped; usually few or none) | small | minutes |
-| 6 | `& $py scripts\research_backfill.py --source sec-subtype-docs` | one primary document per 8-K with item 5.02, 1.01 or 2.01 of a linked issuer (subtype rules; refused before step 1 is done) | ≈165,000 | ≈5 h 43 min |
-| 7 | `& $py scripts\research_backfill.py --source universe-v2-build --mode strict` | universe-v2 for every development session 2016-01-01..2025-11-30 (the end is clamped to 2025-11-30, with a note); reads the store | 0 | CPU (NOT VERIFIED; owner question on its speed) |
+| 6 | `& $py scripts\research_backfill.py --source universe-v2-build --mode strict` | universe-v2 for every development session 2016-01-01..2025-11-30 (the end is clamped to 2025-11-30, with a note); reads the store | 0 | CPU (NOT VERIFIED; owner question on its speed) |
+| 7 | `& $py scripts\research_backfill.py --source sec-subtype-docs` | **after step 6** (gate G1 addendum, `subtype-scope-v2`): one document per original 8-K with item 5.02, 1.01 or 2.01 whose CIK is a **universe-v2 member on the event's decision session** (allowed link confidence). Refused before step 1, and for any development decision session step 6 did not build. Its **first line** (`"step": "scope"`) prints the exact number of documents and the old-scope number (`v1_targets`) **before any request**: Ctrl+C there costs nothing | ≈53,300 (estimate, range 43,600–63,000; was ≈165,000 before G1) | ≈1 h 51 min |
 | 8 | `& $py scripts\research_data_quality.py --report both` | the local data-quality reports v1 and **v2** (counts and rates only; the holdout shows one count) in `_research_store\reports\` | 0 | minutes |
 | 8a | `& $py scripts\research_owner_view.py` then `& $py scripts\build_owner_dashboard.py` | the "Research (local)" section of the local owner view (counts only) | 0 | seconds |
 
-**Totals for steps 2–7:** about **257,650 requests** and **≈9 h 54 min** of request time = **2 sessions** of 6.5 h
-(SEC 8 requests a second, Alpaca 150 a minute). With step 1, about **7 sessions** in all.
+**Totals for steps 2–7:** about **145,950 requests** and **≈6 h 01 min** of request time (before gate G1: 257,650 and
+≈9 h 54 min), SEC 8 requests a second, Alpaca 150 a minute. Plan **2 sessions** of 6.5 h: the CPU time of steps 3, 5a
+and 6 comes on top (see the measured sample times in `00_MISSION_REPORT.md`). With step 1, about **7 sessions** in all.
 
-Step 3, 5a and 7 use the **strict** mode (the default). The **static-reference** mode is a named relaxation awaiting
+Step 7's estimate is the Part A figure (≈165,000) × the share of its months that can have strict members
+(2019-07..2025-11: 77 of 131) × an assumed member share of 0.45–0.65 (mid 0.55): NOT VERIFIED; the run prints the
+exact count. In the static-reference mode (Q-M10A-5) it would be ≈82,400. **Holdout filings** (decision session from
+2025-12-01) are counted, not fetched: their universe is sealed. After the one-time unseal in M10B, the holdout
+universe is built and their documents fetched (≈8,300 requests, estimate).
+
+Step 3, 5a and 6 use the **strict** mode (the default). The **static-reference** mode is a named relaxation awaiting
 your decision (owner question Q-M10A-5); do not build it until that is answered. Steps 3 and 5a each make a **new**
-build; steps 5b and 7 use the latest build of the mode unless `--build-id` is given.
+build; steps 5b, 6 and 7 use the latest build of the mode unless `--build-id` is given. If you ever make another master
+build after step 6, run step 6 again before step 7: step 7 reads the universe of the build it uses.
 
 ## 3. M09 steps NOT to run any more
 
@@ -149,3 +165,13 @@ Exit codes are those of the M09 runbook section 3 (0 finished; 2 refused; 3 secr
 130 interrupted). A v2 run is refused (exit 2) when its period reaches past **2026-11-30** (E9). Sections 4 (403/429),
 5 (USB backup, with **no** backfill running) and 6 (counts only to the architect, now including the `research-data-quality-v2`
 Markdown report) of the M09 runbook apply unchanged.
+
+## Measured on the Part B sample (2026-12-14; appended)
+
+The table above uses the plan's assumed rates (SEC 8/s, Alpaca 150/min). Measured on the sample (sequential, one
+process per run): SEC quarter indexes 0.9/s, submissions 4.8/s, cover pages 2.0/s, subtype documents ≈2.0/s; Alpaca
+daily bars ≈1.5/s; corporate actions 3.2 pages a month (≈418 requests for 2016–2026). Universe-v2-build CPU: ≈1.2 ms
+per security and session (≈8 h per 10,000 securities over the development period; NOT VERIFIED on the full store;
+resumable per day). At these rates the strict steps take about 19 h of requests (about 4 daytime sessions), not 6 h.
+**Allowed now (HOLD above):** step 1, step 2 with `--steps index,submissions` (≈22,100 requests, ≈1 h 20 min) and
+step 5 `alpaca-actions-v2` (≈418 requests, ≈8 min in one run).

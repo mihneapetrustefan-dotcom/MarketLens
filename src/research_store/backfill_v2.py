@@ -11,13 +11,20 @@ never requested again) and honours the per-run request cap (`RequestBudget`).
 | `security-master-build` | none | one build (`security-master-build`) | listing forms |
 | `alpaca-bars-v2` | Alpaca | one asof request series per (security, symbol, asof) (`alpaca-bars-v2`); minute bars on demand | a master build |
 | `alpaca-actions-v2` | Alpaca | one month of all action types (`alpaca-actions-v2`) | — |
-| `sec-subtype-docs` | SEC | one document per 8-K with 5.02/1.01/2.01 (`sec-subtype-docs`) | the M09 8-K step, a master build |
 | `universe-v2-build` | none | one session (`universe-v2-build`) | a master build, bars v2 |
+| `sec-subtype-docs` | SEC | one document per 8-K with 5.02/1.01/2.01 of a universe-v2 member (`sec-subtype-docs`) | the M09 8-K step, universe-v2 |
 
 After bars v2, run `security-master-build` again (no request): trading cessation then corroborates
 delistings, and in `static-reference` mode the validated `vendor-asof` links enter the build.
 The universe is built for DEVELOPMENT dates only: holdout dates are refused by the sealed bar
 reads, and are built after the one-time unseal (a later mission).
+
+`subtype-scope-v2` (M10A gate G1 addendum, replacing `subtype-scope-v1` before any run): a subtype
+document is fetched only for an original 8-K whose CIK is a universe-v2 member (allowed link
+confidence) on the event's decision session, read exactly as the engines attach events
+(`events_m10.decision_session`, `attach_securities`). So `sec-subtype-docs` runs AFTER
+`universe-v2-build` and is refused for a development session the universe was not built for.
+Holdout filings are counted and left for after the one-time unseal (their universe is sealed).
 """
 
 from __future__ import annotations
@@ -28,11 +35,11 @@ from datetime import date, timedelta
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from src.research_store import security_master as sm
-from src.research_store.holdout import DEV_END, DEV_START, HOLDOUT_END
+from src.research_store.holdout import DEV_END, DEV_START, HOLDOUT_END, HOLDOUT_START
 from src.research_store.timeutil import ResearchCalendar, now_utc
 
-SOURCES_V2 = ("sec-listing-forms", "security-master-build", "alpaca-bars-v2", "alpaca-actions-v2", "sec-subtype-docs",
-              "universe-v2-build")
+SOURCES_V2 = ("sec-listing-forms", "security-master-build", "alpaca-bars-v2", "alpaca-actions-v2", "universe-v2-build",
+              "sec-subtype-docs")
 #: The checkpoint `source` names each CLI source writes (for the --resume refusal).
 CHECKPOINT_SOURCES = {"sec-listing-forms": ("sec-listing-index", "sec-listing-submissions", "sec-cover"),
                       "security-master-build": ("security-master-build",), "alpaca-bars-v2": ("alpaca-bars-v2",),
@@ -44,6 +51,7 @@ LISTING_START = "1996-01-01"
 LISTING_STEPS = ("index", "submissions", "cover")
 BENCHMARK = ("benchmark:SPY", "SPY")
 SUBTYPE_ITEM_CODES = ("5.02", "1.01", "2.01")
+SUBTYPE_SCOPE = "subtype-scope-v2"
 MERGER_TYPES = ("cash_merger", "stock_merger", "stock_and_cash_merger")
 ALLOWED_LINKS = sm.DEFAULT_ALLOWED_CONFIDENCE
 
@@ -141,7 +149,8 @@ def master_build(writer, *, mode: str, run_id: str, emit: Emit, build_time: Opti
         sessions = reader.bar_sessions({r["security_id"] for r in master}, DEV_END.isoformat())
         if sessions:   # trading cessation corroborates delistings (bars v2 present; development dates only)
             master, links, counts = sm.build(evidence, mode=mode, build_time=build_time,
-                                             sessions_by_security=sessions, vendor=vendor)
+                                             sessions_by_security=sessions, vendor=vendor,
+                                             sessions_until=DEV_END.isoformat())
         candidates = sm.link_candidates(master, evidence, vendor, build_time[:10]) if vendor else []
     written = sm.write_build(writer, master, links, build_id=build_id, mode=mode, build_cutoff=build_time,
                              fetched_at=build_time, run_id=run_id)
@@ -267,30 +276,104 @@ def actions(client, writer, *, start: str, end: str, run_id: str, emit: Emit) ->
     return counts
 
 
-def subtype_targets(reader, *, mode: str, build_id: str, start: str, end: str,
-                    cik_filter: Optional[set] = None, limit: Optional[int] = None) -> List[dict]:
-    """8-K filings with 5.02/1.01/2.01 of issuers whose security is on an allowed exchange with an allowed
-    link in the build (`subtype-scope-v1`); originals only (an 8-K/A never creates an event)."""
+def _subtype_targets_v1(reader, *, mode: str, build_id: str, start: str, end: str,
+                        cik_filter: Optional[set] = None) -> List[dict]:
+    """`subtype-scope-v1` (Part A; superseded before any run, kept ONLY to report the reduction):
+    E6 items of issuers on an allowed exchange with an allowed link at any time in the build."""
     from src.research_store.universe import ALLOWED_EXCHANGES
-    if not reader.filing_ciks():
-        raise BackfillRefused("no 8-K filings in the store: run the M09 --source sec step first")
     master, links = master_and_links(reader, mode, build_id)
     linked = {l["security_id"] for l in links if l["symbol"] and l["confidence"] in ALLOWED_LINKS}
     ciks = {r["cik"] for r in master if r.get("exchange") in ALLOWED_EXCHANGES and r["security_id"] in linked}
     if cik_filter is not None:
         ciks &= cik_filter
     rows = reader.as_of_v2(now_utc()).item_filings(SUBTYPE_ITEM_CODES)
-    out = [{"cik": r["cik"], "accession": r["accession"], "item_code": r["item_code"], "primary_document": None,
-            "knowable_at": r["knowable_at"]} for r in rows
-           if r["form"] == "8-K" and r["cik"] in ciks and start <= r["filed_date"] <= end]
-    out.sort(key=lambda t: (t["accession"], t["item_code"]))
-    return out[:limit] if limit else out
+    return [r for r in rows if r["form"] == "8-K" and r["cik"] in ciks and start <= r["filed_date"] <= end]
+
+
+def subtype_scope(reader, *, mode: str, build_id: str, start: str, end: str, cik_filter: Optional[set] = None,
+                  calendar: Optional[ResearchCalendar] = None) -> Tuple[List[dict], dict]:
+    """
+    `subtype-scope-v2` targets and counts. One target per (original 8-K, E6 subtype item) whose filing has
+    a universe-v2 member CIK (allowed link confidence) on the event's decision session, as the engines
+    attach events: no member -> `no-universe-member`; member CIKs of different securities ->
+    `co-registrant-ambiguous` (the engines exclude both). A decision session after the development period
+    -> `holdout-after-unseal` (counted; fetched after the one-time unseal). An 8-K/A never creates an event.
+    Refused (fail closed) when the universe of this build is missing for a development decision session.
+    """
+    from src.research_store.events_m10 import decision_session
+    from src.research_store.universe_v2 import RULE_VERSION as UNIVERSE_RULE
+    calendar = calendar or ResearchCalendar()
+    if not reader.filing_ciks():
+        raise BackfillRefused("no 8-K filings in the store: run the M09 --source sec step first")
+    view = reader.as_of_v2(now_utc())
+    filings: Dict[str, dict] = {}
+    counts: Counter = Counter()
+    for row in view.item_filings(SUBTYPE_ITEM_CODES):
+        if not start <= row["filed_date"] <= end:
+            continue
+        if row["form"] != "8-K":
+            counts["amendments_not_fetched"] += 1
+            continue
+        entry = filings.setdefault(row["accession"], {"acceptance": row["acceptance_datetime"], "ciks": set(),
+                                                      "items": set(), "knowable_at": row["knowable_at"]})
+        entry["ciks"].add(row["cik"])
+        entry["items"].add(row["item_code"])
+    if cik_filter is not None:
+        filings = {a: f for a, f in filings.items() if f["ciks"] & cik_filter}
+    dev_end = DEV_END.isoformat()
+    sessions = {a: decision_session(f["acceptance"], calendar)[2] for a, f in filings.items()}
+    members: Dict[str, Dict[str, dict]] = {}
+    missing = []
+    for session in sorted(set(sessions.values())):
+        if session > dev_end:
+            continue
+        if not view.universe_v2_counts(session, UNIVERSE_RULE, mode, build_id):
+            missing.append(session)
+            continue
+        members[session] = {m["cik"]: m for m in view.universe_v2(session, UNIVERSE_RULE, mode, build_id)}
+    if missing:
+        raise BackfillRefused(f"universe-v2 ({mode}) is not built for {len(missing)} decision session(s) of the "
+                              f"range (first {missing[0]}): run --source universe-v2-build for the same period first")
+    targets: List[dict] = []
+    counts["filings_in_range"] = len(filings)
+    for accession in sorted(filings):
+        entry, session = filings[accession], sessions[accession]
+        if session > dev_end:
+            counts["excluded_holdout-after-unseal"] += 1
+            continue
+        found = [members[session][c] for c in sorted(entry["ciks"]) if c in members[session]]
+        found = [m for m in found if (m.get("inputs") or {}).get("confidence") in ALLOWED_LINKS]
+        if not found:
+            counts["excluded_no-universe-member"] += 1
+            continue
+        if len({m["security_id"] for m in found}) > 1:
+            counts["excluded_co-registrant-ambiguous"] += 1
+            continue
+        counts["filings_kept"] += 1
+        for code in sorted(entry["items"]):
+            targets.append({"cik": found[0]["cik"], "accession": accession, "item_code": code,
+                            "primary_document": None, "knowable_at": entry["knowable_at"],
+                            "decision_session": session})
+    counts["targets"] = len(targets)
+    counts["v1_targets"] = len(_subtype_targets_v1(reader, mode=mode, build_id=build_id, start=start, end=end,
+                                                   cik_filter=cik_filter))
+    targets.sort(key=lambda t: (t["accession"], t["item_code"]))
+    return targets, {"scope": SUBTYPE_SCOPE, **dict(sorted(counts.items()))}
+
+
+def subtype_targets(reader, *, mode: str, build_id: str, start: str, end: str,
+                    cik_filter: Optional[set] = None, limit: Optional[int] = None,
+                    calendar: Optional[ResearchCalendar] = None) -> List[dict]:
+    """The `subtype-scope-v2` targets (see `subtype_scope`), at most `limit`."""
+    targets, _counts = subtype_scope(reader, mode=mode, build_id=build_id, start=start, end=end,
+                                     cik_filter=cik_filter, calendar=calendar)
+    return targets[:limit] if limit else targets
 
 
 def subtype_documents(client, writer, *, targets: List[dict], run_id: str, emit: Emit) -> dict:
     from src.research_store.subtypes import ingest_subtype_documents
     counts = ingest_subtype_documents(client, writer, targets=targets, run_id=run_id)
-    emit({"source": "sec-subtype-docs", "targets": len(targets), **counts})
+    emit({"source": "sec-subtype-docs", "scope": SUBTYPE_SCOPE, "targets": len(targets), **counts})
     return counts
 
 
@@ -335,12 +418,42 @@ ALPACA_PER_SECOND = 150 / 60.0
 SESSION_HOURS = 6.5
 
 
-def plan_v2(start: str, end: str, sample_size: int = 0) -> Dict[str, dict]:
+#: `subtype-scope-v1` estimate (Part A): 8-Ks 2016-01..2026-11 with items 5.02/1.01/2.01 of linked
+#: allowed-exchange issuers (SECURITY_MASTER_V2_DESIGN.md section 6).
+SUBTYPE_V1_ESTIMATE = 165_000
+#: `subtype-scope-v2` ASSUMPTIONS (NOT VERIFIED; the run prints the exact count before any request):
+#: the share of in-scope filings whose issuer is a liquid universe-v2 member on the decision session
+#: (price >= $5, median dollar volume >= $5M; assumed 0.45..0.65, mid 0.55), and the first month with
+#: strict `sec-tagged` links (dei cover tags of large accelerated filers from mid-2019).
+SUBTYPE_MEMBER_SHARE = (0.45, 0.55, 0.65)
+STRICT_LINKS_FROM = "2019-07-01"
+
+
+def _months(first: str, last: str) -> int:
+    a, b = date.fromisoformat(first), date.fromisoformat(last)
+    return max(0, (b.year - a.year) * 12 + b.month - a.month + 1)
+
+
+def subtype_estimate(mode: str = "strict") -> Dict[str, object]:
+    """`subtype-scope-v2` request estimate for a full run of development dates: the v1 estimate x the
+    share of its months that can have members in `mode` x the assumed member share."""
+    v1_months = _months(DEV_START.isoformat(), HOLDOUT_END.isoformat())
+    first = STRICT_LINKS_FROM if mode == "strict" else DEV_START.isoformat()
+    months = _months(first, DEV_END.isoformat())
+    low, mid, high = (round(SUBTYPE_V1_ESTIMATE * months / v1_months * share, -2) for share in SUBTYPE_MEMBER_SHARE)
+    holdout = round(SUBTYPE_V1_ESTIMATE * _months(HOLDOUT_START.isoformat(), HOLDOUT_END.isoformat()) / v1_months
+                    * SUBTYPE_MEMBER_SHARE[1], -2)
+    return {"requests": int(mid), "low": int(low), "high": int(high), "was": SUBTYPE_V1_ESTIMATE, "mode": mode,
+            "months_with_members": months, "v1_months": v1_months, "holdout_after_unseal": int(holdout)}
+
+
+def plan_v2(start: str, end: str, sample_size: int = 0, mode: str = "strict") -> Dict[str, dict]:
     """Request and time ESTIMATES per v2 source (SECURITY_MASTER_V2_DESIGN.md section 6; NOT VERIFIED
     until the Part B sample measures them). A sample scales the per-issuer steps."""
     months = len(quarters(start, end)) * 3
     listing_quarters = len(quarters(LISTING_START, end))
     n = sample_size
+    sub = subtype_estimate(mode)
     sources = {
         "sec-listing-forms": {"requests": listing_quarters + (round(1.3 * n) + 12 * n if n else 22_000 + 58_000),
                               "per_second": SEC_PER_SECOND,
@@ -350,9 +463,13 @@ def plan_v2(start: str, end: str, sample_size: int = 0) -> Dict[str, dict]:
                            "basis": "one asof series per linked security and candidate (+ SPY)"},
         "alpaca-actions-v2": {"requests": months * 4, "per_second": ALPACA_PER_SECOND,
                               "basis": "one month of all 16 action types, about 4 pages"},
-        "sec-subtype-docs": {"requests": (20 if n else 165_000), "per_second": SEC_PER_SECOND,
-                             "basis": "one document per 8-K with 5.02/1.01/2.01 of linked issuers"},
         "universe-v2-build": {"requests": 0, "per_second": None, "basis": "reads the store; CPU time NOT VERIFIED"},
+        "sec-subtype-docs": {"requests": (20 if n else sub["requests"]), "per_second": SEC_PER_SECOND,
+                             "was": (None if n else sub["was"]),
+                             "basis": (f"{SUBTYPE_SCOPE}: one document per 8-K with 5.02/1.01/2.01 of a universe-v2 "
+                                       f"member on the decision session ({mode}; range {sub['low']:,}-{sub['high']:,}; "
+                                       f"was {sub['was']:,} under subtype-scope-v1; holdout ~{sub['holdout_after_unseal']:,} "
+                                       f"after the unseal; exact count printed by the run before any request)")},
     }
     for entry in sources.values():
         rate = entry["per_second"]
@@ -366,4 +483,5 @@ def plan_v2(start: str, end: str, sample_size: int = 0) -> Dict[str, dict]:
 
 __all__ = ["SOURCES_V2", "CHECKPOINT_SOURCES", "VENDOR_OF", "LISTING_START", "LISTING_STEPS", "BackfillRefused",
            "listing_forms", "master_build", "latest_build", "bars_targets", "bars", "parse_minute_pairs", "actions",
-           "subtype_targets", "subtype_documents", "universe", "plan_v2", "vendor_reference", "build_id_for"]
+           "subtype_scope", "subtype_targets", "subtype_documents", "universe", "plan_v2", "subtype_estimate",
+           "vendor_reference", "build_id_for", "SUBTYPE_SCOPE", "SUBTYPE_V1_ESTIMATE"]
