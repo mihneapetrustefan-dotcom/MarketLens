@@ -21,7 +21,8 @@ from __future__ import annotations
 import json
 from typing import Iterable, Optional
 
-from src.research_store.holdout import SEAL_VERSION, SealedReadError, UnsealToken, guard_range
+from src.research_store.holdout import (DEV_END, HOLDOUT_END, SEAL_VERSION, SealedReadError, UnsealToken,
+                                        guard_range, guard_rows)
 from src.research_store.reader import AsOfView, ResearchStoreReadError, ResearchStoreReader, _as_store_time, _latest
 from src.research_store.schema_v2 import BARS_V1_SCOPE, FACT_TABLES_V2, TABLES_V2, has_v2
 
@@ -300,6 +301,12 @@ class AsOfViewV2(AsOfView):
 
     # ------------------------------------------------------------------ vendor data v2
     def corporate_actions_v2(self, symbols: Optional[Iterable[str]] = None) -> list:
+        """
+        Corporate actions v2 knowable at the cutoff. Sealed (M10A B3, finding F6): merger rates and dividends
+        are prices, so an action EFFECTIVE in the holdout is returned only with a valid unseal, and one effective
+        after the M10 window never. Development runs never need them (`holdout-horizon-v1`).
+        """
+        last = (HOLDOUT_END if self.unsealed else DEV_END).isoformat()
         if symbols is None:
             rows = self._rows_v2("rs_corporate_actions_v2")
         else:
@@ -309,7 +316,8 @@ class AsOfViewV2(AsOfView):
             marks = ",".join("?" for _ in wanted)
             rows = self._rows_v2("rs_corporate_actions_v2", f"(symbol IN ({marks}) OR other_symbol IN ({marks}))",
                                  tuple(wanted) * 2)
-        out = _latest(rows, ("action_type", "vendor_action_id", "symbol", "effective_date"))
+        out = [r for r in _latest(rows, ("action_type", "vendor_action_id", "symbol", "effective_date"))
+               if (r["effective_date"] or "")[:10] <= last]
         for row in out:
             row["details"] = json.loads(row["details"] or "{}")
         return sorted(out, key=lambda r: (r["effective_date"], r["id"]))
@@ -321,6 +329,7 @@ class AsOfViewV2(AsOfView):
         guard_range(start, end, unsealed=self.unsealed, what="daily bars")
         rows = self._rows_v2("rs_bars_daily_v2", "security_id = ? AND session_date >= ? AND session_date <= ?",
                              (security_id, start, end))
+        rows = guard_rows(rows, unsealed=self.unsealed, what="daily bars")
         return sorted(_latest(rows, ("security_id", "session_date")), key=lambda r: r["session_date"])
 
     def close_by_symbol(self, symbol: str, session_date: str) -> Optional[float]:
@@ -335,18 +344,27 @@ class AsOfViewV2(AsOfView):
     def minute_bars(self, security_id: str, session_date: str) -> list:
         guard_range(session_date, session_date, unsealed=self.unsealed, what="minute bars")
         rows = self._rows_v2("rs_bars_minute", "security_id = ? AND session_date = ?", (security_id, session_date))
+        rows = guard_rows(rows, unsealed=self.unsealed, what="minute bars")
         return sorted(_latest(rows, ("security_id", "minute_utc")), key=lambda r: r["minute_utc"])
 
     def v1_bars_labelled(self, symbol: str, start: str, end: str) -> list:
         """M09 bars, labelled `bars-v1-unscoped` (the v2 engines refuse them). Sealed like v2."""
         guard_range(start, end, unsealed=self.unsealed, what="v1 bars")
-        rows = AsOfView.raw_bars(self, symbol, start=start, end=end)
+        rows = guard_rows(AsOfView.raw_bars(self, symbol, start=start, end=end), unsealed=self.unsealed,
+                          what="v1 bars")
         for row in rows:
             row["scope"] = BARS_V1_SCOPE
         return rows
 
     # ------------------------------------------------------------------ derived sets
+    def universe(self, as_of_date: str, rule_version: str) -> list:
+        """M09 membership; its inputs hold prices, so sealed like every v2 price path (F6)."""
+        guard_range(as_of_date, as_of_date, unsealed=self.unsealed, what="universe inputs")
+        return AsOfView.universe(self, as_of_date, rule_version)
+
     def universe_v2(self, as_of_date: str, rule_version: str, mode: str, build_id: Optional[str] = None) -> list:
+        """Members on `as_of_date`; their inputs hold the prior close and dollar volume, so the date is sealed."""
+        guard_range(as_of_date, as_of_date, unsealed=self.unsealed, what="universe inputs")
         clauses = "as_of_date = ? AND rule_version = ? AND mode = ?"
         params: tuple = (as_of_date, rule_version, mode)
         if build_id:

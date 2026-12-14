@@ -114,7 +114,7 @@ without a result enters with p = 1.
   rules, and is run through the same backtest. The placebo p-value is the share of draws whose net
   return is at least the strategy's.
 * **Deflated Sharpe (E10):** used for every strategy-level result. The number of trials is the total
-  number of variants registered under this hash (section 11).
+  number of non-sample variants registered under this hash **and every earlier hash** (section 11).
 
 ## 6. The Stage B gate (E11), `stage-gate-e11-v1`
 
@@ -176,16 +176,23 @@ The backtest is paper only and never connects to a broker.
 
 * The holdout is 2025-12-01 .. 2026-11-30. Every reader path that returns prices, returns or outcomes
   for these dates refuses, unless `rs_unseal_log` holds the one row for the exact hash of this file.
+* The hash is `prereg-hash-v1`: the SHA-256 of this file's committed text with CRLF written as LF, so it
+  is the same on every checkout. It is recorded once, when M10B starts, with
+  `python scripts/research_engines.py record-prereg --store <store> --confirm-m10b-start`, from the
+  committed file only (no other file can be named) and refused while the file has uncommitted changes.
 * The procedure is the owner's act, in a later mission, after the Stage B development verdict:
   `python scripts/research_unseal_holdout.py --store <store> --prereg-sha256 <hash> --i-understand-this-is-one-time`.
 * The tool refuses if:
   * no hash is recorded;
   * the hash is not the latest recorded hash;
-  * the file does not match the hash;
+  * the file does not match the hash, or has uncommitted changes;
   * the holdout was already unsealed for that hash.
 * It prints the consequences and appends one row. **The holdout is read once per hash.**
 * Only the hypotheses that passed the development gate are evaluated on the holdout, with the same
-  code and the same parameters.
+  code and the same parameters, and with the trade direction d chosen on the development period
+  (section 5): the holdout event study is run with `--direction-from <the development event study of
+  the same hash and mode>` and never re-chooses d from holdout data; the holdout backtest refuses an
+  event study without it.
 
 ## 10. Named relaxations
 
@@ -209,7 +216,9 @@ The backtest is paper only and never connects to a broker.
   * secondary and exploratory variants;
   * re-runs with a different spec;
   * variants registered under earlier hashes, which are reported beside the current count.
-* The deflated Sharpe ratio uses the total registered under the current hash as the number of
-  trials.
+* The deflated Sharpe ratio uses the total registered under the current hash **and every earlier
+  hash** as the number of trials (sample variants excluded), so recording a new hash never restarts
+  the count. (M10A B3 review: changed in this draft from "the current hash only"; the architect
+  confirms it when M10B is planned.)
 * A changed pre-registration is a new version with a new hash. The registry keeps the variants of
   every version.

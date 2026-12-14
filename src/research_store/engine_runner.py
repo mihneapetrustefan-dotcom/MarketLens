@@ -77,25 +77,62 @@ def listed_to_of(reader, *, mode: str, build_id: str, run_cutoff: str) -> Dict[s
     return out
 
 
+def development_directions(study: Optional[dict], ctx: RunContext, *, mode: str) -> Dict[str, int]:
+    """
+    {hypothesis id: d} from the DEVELOPMENT event study of the same pre-registration hash and mode: a
+    holdout run trades the development sign (prereg section 5) and never re-chooses it (B3 review, F2).
+    """
+    if not study or study.get("run_kind") != "development" or not ctx.prereg_sha256 \
+            or study.get("prereg_sha256") != ctx.prereg_sha256 or study.get("mode") != mode:
+        raise RefusedRun("refused: a holdout event study takes each direction from the development event study "
+                         "of the same pre-registration hash and mode (--direction-from)")
+    out = {}
+    for summary in study.get("summaries", []):
+        d = (summary.get("result") or {}).get("direction")
+        if summary.get("hypothesis_id", "").startswith("direction:") and d in (1, -1):
+            out[summary["hypothesis_id"]] = d
+    return out
+
+
+def trial_count(reader, ctx: RunContext) -> int:
+    """
+    E10 trials for the deflated Sharpe: every variant registered so far, plus this one. A development or
+    holdout run counts every non-sample variant under EVERY recorded pre-registration hash, so recording a
+    new hash never restarts the count (B3 review, F3); a sample run counts sample variants.
+    """
+    counts = reader.variant_counts()
+    if ctx.run_kind == "sample":
+        n = sum(counts.get("sample", {}).values())
+    else:
+        n = sum(v for family, kinds in counts.items() if family != "sample"
+                for kind, v in kinds.items() if kind != "sample")
+    return n + 1
+
+
 def event_study(reader, writer, ctx: RunContext, *, run_cutoff: str, mode: str, build_id: str, variant: str = "B",
-                calendar: Optional[ResearchCalendar] = None) -> dict:
+                calendar: Optional[ResearchCalendar] = None, development_study: Optional[dict] = None) -> dict:
+    directions = development_directions(development_study, ctx, mode=mode) if ctx.run_kind == "holdout" else None
     events, counts = load_events(reader, ctx, run_cutoff=run_cutoff, mode=mode, build_id=build_id, variant=variant,
                                  calendar=calendar)
     prices = event_study_v2.Prices(reader, ctx, run_cutoff)
     out = event_study_v2.run([e for e in events if e.excluded is None], prices, ctx, registry_of(writer),
                              variant=variant, listed_to=listed_to_of(reader, mode=mode, build_id=build_id,
-                                                                     run_cutoff=run_cutoff), calendar=calendar)
-    out.update(event_counts=counts, run_kind=ctx.run_kind, mode=mode, build_id=build_id, run_cutoff=run_cutoff)
+                                                                     run_cutoff=run_cutoff), calendar=calendar,
+                             directions=directions)
+    out.update(event_counts=counts, run_kind=ctx.run_kind, mode=mode, build_id=build_id, run_cutoff=run_cutoff,
+               prereg_sha256=ctx.prereg_sha256, direction_source="development" if directions is not None else "data")
     return out
 
 
 def _universe_by_month(reader, ctx: RunContext, *, run_cutoff: str, mode: str, build_id: str, start: str, end: str,
-                       calendar: ResearchCalendar) -> Dict[str, List[Tuple[str, str]]]:
+                       calendar: ResearchCalendar) -> Dict[str, List[Tuple[str, str, str]]]:
+    """{month: [(session, security id, symbol)]}: the placebo draws a member OF the drawn session (F9)."""
     view = reader.as_of_v2(run_cutoff, unseal=ctx.unseal)
     out: Dict[str, set] = {}
     for day in calendar.sessions(date.fromisoformat(start), date.fromisoformat(end)):
-        for m in view.universe_v2(day.isoformat(), UNIVERSE_RULE, mode, build_id):
-            out.setdefault(day.isoformat()[:7], set()).add((m["security_id"], m["symbol"]))
+        session = day.isoformat()
+        for m in view.universe_v2(session, UNIVERSE_RULE, mode, build_id):
+            out.setdefault(session[:7], set()).add((session, m["security_id"], m["symbol"]))
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -106,6 +143,11 @@ def backtest(reader, writer, ctx: RunContext, *, study: dict, run_cutoff: str, m
     calendar = calendar or ResearchCalendar()
     if study.get("label") != ctx.label or study.get("run_kind") != ctx.run_kind:
         raise RefusedRun("refused: the event-study output belongs to another run kind or label")
+    if ctx.run_kind != "sample" and study.get("prereg_sha256") != ctx.prereg_sha256:
+        raise RefusedRun("refused: the event-study output belongs to another pre-registration hash")
+    if ctx.run_kind == "holdout" and study.get("direction_source") != "development":
+        raise RefusedRun("refused: a holdout backtest needs the holdout event study run with the development "
+                         "directions")
     directions = {s["hypothesis_id"]: (s["result"] or {}).get("direction")
                   for s in study.get("summaries", []) if s["hypothesis_id"].startswith("direction:")
                   and s["hypothesis_id"].endswith(":B") and s.get("subtype") is None}
@@ -141,12 +183,13 @@ def backtest(reader, writer, ctx: RunContext, *, study: dict, run_cutoff: str, m
                                                                                             calendar).entry_session],
                                               contrary_decisions=[contrary] if contrary else [],
                                               listed_to=listed_to.get(e.security_id)))
-        trials = sum(sum(v.values()) for v in reader.variant_counts(ctx.prereg_sha256 or "0" * 64).values()) + 1
+        trials = trial_count(reader, ctx)
         out[hid] = backtest_v2.run(signals, prices, ctx, registry, start=start, end=end, hypothesis_id=hid,
                                    family="primary-direction" if not long_short else "secondary",
                                    universe_by_month=universe, long_short=long_short, placebo_draws=placebo_draws,
-                                   trials=trials, calendar=calendar)
+                                   trials=trials, calendar=calendar, listed_to=listed_to, earnings=earnings)
     return out
 
 
-__all__ = ["load_events", "event_study", "backtest", "registry_of", "listed_to_of", "ALL_8K_ITEMS"]
+__all__ = ["load_events", "event_study", "backtest", "registry_of", "listed_to_of", "development_directions",
+           "trial_count", "ALL_8K_ITEMS"]

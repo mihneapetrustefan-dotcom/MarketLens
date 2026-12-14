@@ -393,7 +393,7 @@ def ingest_cover_facts(client, writer, *, targets: Iterable[dict], run_id: str,
     failing with a 5xx (`server-error-skip-v1`)."""
     from src.research_store.http import ServerErrorStop, ServerFailureCounter
     counts = {"filings": 0, "already_stored": 0, "requests": 0, "r1": 0, "ixbrl": 0, "no_cover": 0, "facts": 0,
-              "r1_5xx": 0, "failed_5xx": 0}
+              "r1_5xx": 0, "failed_5xx": 0, "r1_5xx_retry": 0}
     failures = ServerFailureCounter()
     for target in targets:
         if writer.has_cover_facts(target["accession"]):
@@ -427,6 +427,12 @@ def ingest_cover_facts(client, writer, *, targets: Iterable[dict], run_id: str,
             continue
         failures.ok()
         stamp = fetched_at or now_utc()
+        if not facts and r1_stop is not None:
+            # R1 failed with a 5xx and the primary document gave no dei fact: R1 may still hold the cover,
+            # so no permanent `none` row is written (it would skip the filing for ever); a later run
+            # retries it (M10A B3 review, finding F10).
+            counts["r1_5xx_retry"] += 1
+            continue
         if not facts:
             counts["no_cover"] += 1
             writer.add_cover_fact(cik=target["cik"], accession=target["accession"], form=target["form"],

@@ -11,8 +11,8 @@ store in M10A, and no workflow runs it.
 Before it writes, it checks that:
 * the store is a research store migrated to research-store-v2;
 * HASH is 64 hex characters and is the LATEST pre-registration hash recorded in the store
-  (`rs_prereg_registry`, recorded when M10B starts) and equals the hash of the committed
-  pre-registration file now;
+  (`rs_prereg_registry`, recorded when M10B starts) and equals the hash (`prereg-hash-v1`) of the
+  committed pre-registration file now, which has no uncommitted change (no other file can be named);
 * the holdout was never unsealed for HASH (a second unseal for the same hash is refused).
 It prints the consequences, then appends ONE row to `rs_unseal_log` (through the writer).
 
@@ -32,7 +32,7 @@ if REPO_ROOT not in sys.path:
 
 from src.research_store import location  # noqa: E402
 from src.research_store.holdout import HOLDOUT_END, HOLDOUT_START, SEAL_VERSION, UnsealToken  # noqa: E402
-from src.research_store.prereg import PREREG_RELPATH, current_prereg_sha256  # noqa: E402
+from src.research_store.prereg import PREREG_RELPATH, current_prereg_sha256, prereg_uncommitted  # noqa: E402
 
 TOOL_VERSION = "research-unseal-holdout-v1"
 ACKNOWLEDGEMENT = "i-understand-this-is-one-time"
@@ -59,7 +59,6 @@ def main(argv=None) -> int:
     parser.add_argument("--store", required=True)
     parser.add_argument("--prereg-sha256", required=True)
     parser.add_argument("--i-understand-this-is-one-time", dest="acknowledged", action="store_true")
-    parser.add_argument("--prereg-file", default=None, help=argparse.SUPPRESS)   # tests only
     args = parser.parse_args(argv)
 
     digest = args.prereg_sha256.strip().lower()
@@ -89,7 +88,11 @@ def main(argv=None) -> int:
     if recorded[-1] != digest:
         print("REFUSED: the hash is not the latest pre-registration hash recorded in the store", file=sys.stderr)
         return EXIT_REFUSED
-    if current_prereg_sha256(args.prereg_file) != digest:
+    problem = prereg_uncommitted()
+    if problem:
+        print(f"REFUSED: {problem}", file=sys.stderr)
+        return EXIT_REFUSED
+    if current_prereg_sha256() != digest:
         print("REFUSED: the pre-registration file does not match the hash", file=sys.stderr)
         return EXIT_REFUSED
     if already:

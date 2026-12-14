@@ -156,6 +156,50 @@ def window_return(bars: List[dict], actions: Iterable[dict], *, entry_session: s
     return (shares * by_session[exit_session]["close"] + cash) / entry_price - 1.0, RETURN_RULE
 
 
+def holding_effect(actions_today: Iterable[dict], *, day: str, price_of: Optional[PriceOf] = None) -> dict:
+    """
+    What the actions taking effect on `day` do to ONE share held since the previous close, with the order
+    and the field semantics of `return-convention-v1` (backtest-v2 applies it to open positions at the open
+    of `day`). `ratio`: shares now per share before; `cash`: cash per share before (dividends,
+    distributions, the spin-off value); `terminal`: (consideration per share before, basis) when the
+    security is taken out; `missing`: the named reason when an effect has no documented value (never zero).
+    """
+    shares, cash = 1.0, 0.0
+
+    def result(terminal=None, missing=None) -> dict:
+        return {"ratio": shares, "cash": cash, "terminal": terminal, "missing": missing}
+
+    for action in sorted(actions_today, key=lambda a: a["action_type"]):
+        kind, d = action["action_type"], action.get("details") or {}
+        if kind in TERMINAL:
+            value, basis = _terminal_value(action, shares, day, price_of)
+            return result(missing=basis) if value is None else result(terminal=(value + cash, basis))
+        if kind in UNVALUED:
+            return result(missing=UNVALUED[kind])
+        if kind in ("forward_split", "reverse_split", "unit_split"):
+            old, new = _f(d, "old_rate"), _f(d, "new_rate")
+            if not old or not new:
+                return result(missing=f"{kind}-rate-missing")
+            shares *= new / old
+        elif kind == "stock_dividend":
+            rate = _f(d, "rate")
+            if rate is None:
+                return result(missing="stock-dividend-rate-missing")
+            shares *= 1.0 + rate
+        elif kind in ("cash_dividend", "capital_gains_distribution"):
+            rate = _f(d, "rate")
+            if rate is None:
+                return result(missing=f"{kind}-rate-missing")
+            cash += shares * rate
+        elif kind == "spin_off":
+            new_rate, source_rate = _f(d, "new_rate"), _f(d, "source_rate") or 1.0
+            close = price_of(action.get("other_symbol"), day) if price_of and action.get("other_symbol") else None
+            if new_rate is None or close is None:
+                return result(missing="spin-off-value-unavailable")
+            cash += shares * new_rate / source_rate * close
+    return result()
+
+
 def delisting_return(last_bar: dict, actions: Iterable[dict], *, listed_to: str,
                      price_of: Optional[PriceOf] = None, calendar: Optional[ResearchCalendar] = None
                      ) -> Tuple[Optional[float], str]:
@@ -194,4 +238,5 @@ def daily_returns(bars: List[dict], actions: Iterable[dict], calendar: Optional[
 
 
 __all__ = ["window_return", "delisting_return", "daily_returns", "require_v2_scope", "effects_by_session",
+           "holding_effect",
            "ScopeError", "RETURN_RULE", "DELISTING_RULE"]

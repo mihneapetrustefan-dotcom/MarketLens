@@ -19,8 +19,9 @@ A development event whose horizon would cross into the holdout is excluded (rule
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 
 SEAL_VERSION = "holdout-seal-m10-v1"
@@ -36,10 +37,22 @@ class SealedReadError(RuntimeError):
     """A read of sealed holdout (or post-window) data was refused. The message names the rule only."""
 
 
+#: A date given as text must be the canonical `YYYY-MM-DD` (optionally followed by a time after `T` or a
+#: space). Readers compare these strings with stored `YYYY-MM-DD` text in SQL, so a form that
+#: `date.fromisoformat` also accepts (`20251130`, `2025-W48-7`) would pass the seal check here and then
+#: select a different range there. Any other form is refused (M10A B3 review, finding F1).
+_CANONICAL = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ].*)?\Z", re.S)
+
+
 def _d(value) -> date:
+    if isinstance(value, datetime):
+        return value.date()
     if isinstance(value, date):
         return value
-    return date.fromisoformat(str(value)[:10])
+    text = str(value)
+    if not _CANONICAL.match(text):
+        raise SealedReadError(f"{SEAL_VERSION}: a date must be written YYYY-MM-DD")
+    return date.fromisoformat(text[:10])
 
 
 def period_of(day) -> str:
@@ -77,13 +90,32 @@ def guard_range(start, end, *, unsealed: bool, what: str = "prices") -> None:
     Refuse a read of `what` over [start, end] that touches the holdout without a valid
     unseal, or that reaches past the M10 window. `unsealed` must come from the reader's
     check of `rs_unseal_log` for the exact hash (never from the caller's word alone).
+    Text dates must be canonical (`_d`); the start is checked too, so a malformed start fails closed.
     """
+    if start is not None:
+        _d(start)
     hi = _d(end) if end is not None else date.max
     if hi > M10_LAST_DATE:
         raise SealedReadError(f"{SEAL_VERSION}: {what} after {M10_LAST_DATE.isoformat()} are not used in M10")
     if intersects_holdout(start, end) and not unsealed:
         raise SealedReadError(f"{SEAL_VERSION}: {what} in the sealed holdout "
                               f"{HOLDOUT_START.isoformat()}..{HOLDOUT_END.isoformat()} need a valid unseal")
+
+
+def guard_rows(rows, *, unsealed: bool, what: str = "prices", key: str = "session_date") -> list:
+    """
+    Row-level check after a read (defence in depth beside `guard_range`): refuse if any returned row is
+    dated in the sealed holdout without a valid unseal, or after the M10 window. Returns the rows.
+    """
+    rows = list(rows)
+    for row in rows:
+        period = period_of(row[key])
+        if period == "post-window":
+            raise SealedReadError(f"{SEAL_VERSION}: {what} after {M10_LAST_DATE.isoformat()} are not used in M10")
+        if period == "holdout" and not unsealed:
+            raise SealedReadError(f"{SEAL_VERSION}: {what} in the sealed holdout "
+                                  f"{HOLDOUT_START.isoformat()}..{HOLDOUT_END.isoformat()} need a valid unseal")
+    return rows
 
 
 def horizon_allowed(entry_session, exit_session, *, unsealed: bool) -> Optional[str]:
@@ -98,5 +130,5 @@ def horizon_allowed(entry_session, exit_session, *, unsealed: bool) -> Optional[
 
 
 __all__ = ["SEAL_VERSION", "DEV_START", "DEV_END", "HOLDOUT_START", "HOLDOUT_END", "M10_LAST_DATE",
-           "SealedReadError", "UnsealToken", "guard_range", "intersects_holdout", "period_of",
+           "SealedReadError", "UnsealToken", "guard_range", "guard_rows", "intersects_holdout", "period_of",
            "horizon_allowed", "HORIZON_RULE"]

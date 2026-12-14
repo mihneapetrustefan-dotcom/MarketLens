@@ -103,3 +103,52 @@ The 5 protected untracked files were never staged:
   with `--report v2|both`.
 - **The owner view reads a JSON file, not the store.** This keeps `scripts/build_owner_dashboard.py` within the P7
   criterion and outside the store-name guard.
+
+## 7. Part B (2026-12-14): live-sample fixes, gate G1 addendum, B3 review fixes
+
+Part B commits: `edb7edf` (live-sample fixes, the G1 addendum, the sample verifications), `4884de6` (merge of
+`origin/main`, no conflict), and the B3 review-fix commit recorded in `COMMIT_RECORD.md`. No workflow file, no
+`src/safety/` file and no production-pipeline file changed.
+
+### 7.1 Code (`edb7edf`)
+
+| Path | Change |
+|---|---|
+| `src/research_store/backfill_v2.py` | `subtype-scope-v2` (G1 addendum item 2: subtype documents only for universe-v2 members, allowed link confidence, on the event's decision date; after universe-v2-build); `subtype_estimate`; `--plan` by mode; the master build passes the development end to cessation |
+| `src/research_store/security_master.py` | `delisting-corroborated-v1` fix: trading cessation needs its 5 sessions to end on or before the last development day (it read the absence of sealed holdout bars as a delisting) |
+| `src/research_store/http.py`, `sec_edgar.py`, `sec_listing.py`, `subtypes.py` | `server-error-skip-v1`: one document that keeps answering 5xx is counted and retried by a later run; 3 failing documents in a row stop the run (an outage); 403/429/network errors unchanged |
+| `src/research_store/events_m10.py` | `decision_session` shared by the events and the subtype scope |
+| `src/research_store/reader_v2.py`, `writer.py` | universe-v2 counts by `build_id`; the universe-v2 fact hash includes `build_id` (two builds no longer collide) |
+| `src/research_store/bars_v2.py` | module text corrected: validation is a finding for `sec-tagged` links, not read by universe-v2 (F-B3) |
+| `scripts/research_backfill.py` | the scope line of `sec-subtype-docs`; `--plan` by `--mode` |
+
+### 7.2 Code (B3 review fixes; details and finding numbers in `docs/TECHNICAL_DEBT_REGISTER.md`)
+
+| Path | Change |
+|---|---|
+| `src/research_store/holdout.py` | canonical `YYYY-MM-DD` text dates only (F1); `guard_rows`, a row-level check after a read |
+| `src/research_store/reader_v2.py`, `reader.py` | row-level checks on the bar paths; corporate actions v2 sealed by effective date; universe inputs sealed by date (F1, F6) |
+| `src/research_store/event_study_v2.py`, `engine_runner.py` | the holdout trades the development direction (`--direction-from`; F2); trials counted under every hash (F3); the placebo pool per session with earnings and delisting exits (F9) |
+| `src/research_store/prereg.py`, `scripts/research_engines.py`, `scripts/research_unseal_holdout.py` | `prereg-hash-v1`; no `--prereg-file`; `record-prereg --confirm-m10b-start`; refusal while the pre-registration has uncommitted changes; the sample-run refusal compares real paths (F3, F11) |
+| `src/research_store/returns_v2.py`, `backtest_v2.py` | `holding_effect`; corporate actions applied to open positions, action-adjusted volatility, SPY total return (F4); late exits and kept liquidation (F5); the missing-exit sensitivity (F8); placebo draws per session (F9); liquidity over the 60 sessions before the entry (F11) |
+| `src/research_store/sec_listing.py` | an R1 5xx is never recorded as "no cover" (F10) |
+
+### 7.3 Tests
+
+| Path | Tests |
+|---|---|
+| `tests/research_store/test_m10a_subtype_scope.py` (new) | 9 |
+| `tests/research_store/test_m10a_server_errors.py` (new in Part B) | 9 (8 + 1 for F10) |
+| `tests/research_store/test_m10a_security_master.py` | +1 (cessation needs visible sessions) |
+| `tests/research_store/test_m10a_backfill_v2.py` | updated for the scope and plan |
+| `tests/research_store/test_m10a_review_fixes.py` (new, B3) | 17 (F1–F6, F8, F9, F11) |
+| `tests/research_store/test_m10a_prereg_gate.py`, `test_m10a_engines_dry_run.py` | +2 (F3); the tests patch the repository root instead of `--prereg-file` |
+
+### 7.4 Documentation and records
+
+| Path | What |
+|---|---|
+| `docs/quanonic/research/preregistration/M10B_STAGE_B_PREREG.md` | still a DRAFT (no hash recorded): section 9 states `prereg-hash-v1`, `record-prereg --confirm-m10b-start`, the development direction on the holdout; section 11 counts trials under every hash (Q-M10A-16) |
+| `docs/quanonic/research/RESEARCH_STORE_DESIGN.md` | the seal paragraph of section 8 extended (one paragraph added) |
+| `docs/TECHNICAL_DEBT_REGISTER.md` | two appended Part B sections (sample findings; B3 review) |
+| mission folder | `RUNBOOK_RESEARCH_BACKFILL.md` (HOLD and measured rates), `OWNER_QUESTIONS.md` (Q-M10A-15 to -17, status after G1), `PART_A_REPORT.md` (committed in Part B), `evidence/B1_B2_SAMPLE.md`, `evidence/B3_CHECKS_AND_REVIEW.md`, `00_MISSION_REPORT.md`, `CHECKPOINT.md`, `COMMIT_RECORD.md`, `POSTFLIGHT_HASHES.md` |

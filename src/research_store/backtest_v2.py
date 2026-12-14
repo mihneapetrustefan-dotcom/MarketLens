@@ -13,23 +13,36 @@ Rules (labels stored with every result and every fill):
   -15% from the month's start blocks the rest of the month; -30% from the initial capital is a
   FULL STOP (every position closed at the next open, no new entry).
 * costs `ibkr-tiered-v1` + `slippage-v1` (0.1% per side) on every fill; the 2x stress reruns.
-* liquidity: prior raw close >= $5; median 60-session dollar volume >= $5M (>= 50 bars); a
-  position <= 1% of that median.
+* liquidity: the prior session's raw close >= $5 (no bar on the prior session -> no entry); median
+  dollar volume over the 60 sessions before the entry >= $5M (>= 50 bars in them); a position <= 1%
+  of that median.
+* corporate actions (`return-convention-v1`, the event study's rules, `returns_v2.holding_effect`):
+  at the open of their effect session, splits and stock dividends rescale an open position's shares,
+  entry and stop; cash dividends and distributions are credited (a short pays them); a merger or a
+  redemption closes it at the documented consideration; an effect without a documented value closes
+  it at the last close and is counted (`backtest-missing-exit-v1`). The volatility estimate uses
+  action-adjusted returns. (M10A B3 review, finding F4.)
 * exits (`exit-rules-v1`): the horizon close; the wide volatility stop (daily low/high crosses
   it -> filled at the stop, or at the open on a gap through it); a contrary new event (next open
   after its decision); before the next earnings release (the close before the session of a later
   2.02 — historical 2.02 dates stand in for scheduled dates: a NAMED RELAXATION). No take-profit,
-  no trailing stop. A position whose security stops trading without a documented consideration
-  is closed at its last close and counted (`backtest-missing-exit-v1`), with a -100% sensitivity.
+  no trailing stop. A planned exit session without a bar closes the position at the next open with a
+  bar (`late`, counted; F5). A position whose security stops trading without a documented
+  consideration is closed at its last close and counted (`backtest-missing-exit-v1`), and the metrics
+  carry the -100% sensitivity of those long positions (`net_return_missing_exits_worthless`).
 * long-only or long/short (paper only); short borrow costs are not modelled (named gap). USD only.
-* benchmarks: zero; SPY buy-and-hold; `random-entry-placebo-v1` (draws of random entries matched
-  in count per calendar month, from the same universe, same sizing and rules).
+* benchmarks: zero; SPY buy-and-hold with its dividends and splits; `random-entry-placebo-v1` (draws
+  of random entries matched in count per calendar month, each a (session, security) pair drawn from the
+  universe OF THAT SESSION, with the same sizing and rules, the security's earnings and delisting
+  exits; a random entry has no event of its own, so no contrary-event exit: a NAMED RELAXATION; F9).
+* long/short: short-sale proceeds are cash that can fund longs; no margin model (named gap).
 * one row per fill with every input, for later paper reconciliation.
 Prices come only through the sealed reader (`event_study_v2.Prices`): the holdout is refused.
 """
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import math
 import random
@@ -42,6 +55,7 @@ from src.research_store.costs import COST_VERSION, SLIPPAGE_VERSION, CostParams,
 from src.research_store.event_clock import entry_from_minutes, entry_plan, horizon_sessions
 from src.research_store.holdout import SealedReadError
 from src.research_store.prereg import RefusedRun, RunContext, register
+from src.research_store.returns_v2 import effects_by_session, holding_effect
 from src.research_store.timeutil import ResearchCalendar
 
 ENGINE = "backtest-v2"
@@ -50,6 +64,7 @@ EXIT_RULES = "exit-rules-v1"
 STOP_RULE = "wide-vol-stop-v1"
 PLACEBO_RULE = "random-entry-placebo-v1"
 MISSING_EXIT_RULE = "backtest-missing-exit-v1"
+BENCHMARK_SYMBOL = "SPY"
 
 
 @dataclass(frozen=True)
@@ -102,23 +117,64 @@ class Position:
     exit_session: str
     exit_reason: str
     last_close: float
+    income: float = 0.0
 
 
 class BarData:
-    """Daily bars per security, preloaded through the sealed reader for [first, last]."""
+    """
+    Daily bars per security, preloaded through the sealed reader for [first, last], and the corporate
+    actions of each security's symbols (sealed reader; keyed by effect session).
+    """
 
-    def __init__(self, prices, security_ids: Iterable[str], first: str, last: str):
+    def __init__(self, prices, security_ids: Iterable[str], first: str, last: str,
+                 symbols: Optional[Dict[str, Iterable[str]]] = None, calendar: Optional[ResearchCalendar] = None):
         self.prices = prices
+        self.calendar = calendar or ResearchCalendar()
         self.by: Dict[str, Dict[str, dict]] = {}
+        self._dates: Dict[str, List[str]] = {}
+        self._rows: Dict[str, List[dict]] = {}
         for sid in sorted(set(security_ids)):
-            self.by[sid] = {b["session_date"]: b for b in prices.bars(sid, first, last)}
+            rows = sorted(prices.bars(sid, first, last), key=lambda b: b["session_date"])
+            self.by[sid] = {b["session_date"]: b for b in rows}
+            self._rows[sid] = list(self.by[sid].values())
+            self._dates[sid] = list(self.by[sid])
+        self.symbols = {sid: sorted({s for s in syms if s}) for sid, syms in (symbols or {}).items()}
+        self._effects: Dict[str, Dict[str, List[dict]]] = {}
+        self._price_of = None
+        self._before: Dict[Tuple[str, int], List[str]] = {}
 
     def bar(self, sid: str, session: str) -> Optional[dict]:
         return self.by.get(sid, {}).get(session)
 
     def before(self, sid: str, session: str, n: int) -> List[dict]:
-        rows = [b for d, b in self.by.get(sid, {}).items() if d < session]
-        return sorted(rows, key=lambda b: b["session_date"])[-n:]
+        """The last `n` bars strictly before `session`."""
+        dates = self._dates.get(sid, [])
+        i = bisect.bisect_left(dates, session)
+        return self._rows.get(sid, [])[max(0, i - n):i]
+
+    def sessions_before(self, session: str, n: int) -> List[str]:
+        """The `n` sessions before `session`, nearest first."""
+        key = (session, n)
+        if key not in self._before:
+            out, day = [], date.fromisoformat(session)
+            for _ in range(n):
+                day = self.calendar.previous_session(day)
+                out.append(day.isoformat())
+            self._before[key] = out
+        return self._before[key]
+
+    def effects(self, sid: str) -> Dict[str, List[dict]]:
+        """{effect session: corporate actions v2} of the security's symbols (empty without symbols)."""
+        if sid not in self._effects:
+            syms = self.symbols.get(sid) or []
+            actions = self.prices.actions(syms) if syms else []
+            self._effects[sid] = effects_by_session(actions, self.calendar)
+        return self._effects[sid]
+
+    def price_of(self):
+        if self._price_of is None:
+            self._price_of = self.prices.price_of()
+        return self._price_of
 
 
 def _fill_id(*parts) -> str:
@@ -136,13 +192,29 @@ class Backtest:
 
     # ------------------------------------------------------------------ helpers
     def _sigma(self, sid: str, session: str) -> Optional[float]:
+        """The sd of action-adjusted daily returns over the last bars before `session` (F4)."""
         bars = self.data.before(sid, session, self.rules.vol_lookback + 1)
-        rets = [b["close"] / a["close"] - 1 for a, b in zip(bars, bars[1:]) if a["close"] > 0]
+        effects = self.data.effects(sid)
+        rets = []
+        for a, b in zip(bars, bars[1:]):
+            if a["close"] <= 0:
+                continue
+            todays = effects.get(b["session_date"])
+            if not todays:
+                rets.append(b["close"] / a["close"] - 1)
+                continue
+            effect = holding_effect(todays, day=b["session_date"])
+            if effect["missing"] is None and effect["terminal"] is None:
+                rets.append((effect["ratio"] * b["close"] + effect["cash"]) / a["close"] - 1)
         return stats_v2.sd(rets) if len(rets) >= self.rules.min_vol_bars else None
 
     def _liquidity(self, sid: str, session: str) -> Tuple[Optional[float], Optional[float], int]:
-        bars = self.data.before(sid, session, self.rules.liquidity_lookback)
-        prior = bars[-1]["close"] if bars else None
+        """The prior SESSION's close (None without a bar on it) and the median dollar volume of the bars in
+        the 60 sessions before `session` (F11)."""
+        window = self.data.sessions_before(session, self.rules.liquidity_lookback)
+        bars = [b for b in self.data.before(sid, session, self.rules.liquidity_lookback)
+                if b["session_date"] >= window[-1]]
+        prior = bars[-1]["close"] if bars and bars[-1]["session_date"] == window[0] else None
         dollar = stats_v2.median([b["close"] * b["volume"] for b in bars]) if bars else None
         return prior, dollar, len(bars)
 
@@ -174,8 +246,8 @@ class Backtest:
         prev_close_equity = self.rules.initial
         week_start = month_start = self.rules.initial
         block_until = {"day": "", "week": "", "month": ""}
-        halted, liquidate, days_blocked, unresolved = False, False, 0, 0
-        exposure_sum, costs_total = 0.0, 0.0
+        halted, liquidate, days_blocked, unresolved, late = False, False, 0, 0, 0
+        exposure_sum, costs_total, income_total = 0.0, 0.0, 0.0
         triggers: List[dict] = []
 
         def trade(pos: Position, session: str, price: float, basis: str, reason: str, side: str, shares: int):
@@ -201,27 +273,62 @@ class Backtest:
                               "slippage_version": SLIPPAGE_VERSION, "rules": CAPITAL_RULES, "label": self.ctx.label})
             return cost
 
-        def close_position(pos: Position, session: str, price: float, basis: str, reason: str):
+        def close_position(pos: Position, session: str, price: float, basis: str, reason: str,
+                           missing: bool = False):
             side = "sell" if pos.direction == 1 else "buy"
             cost = trade(pos, session, price, basis, reason, side, pos.shares)
-            pnl = pos.direction * (price - pos.entry_price) * pos.shares - cost.total
+            pnl = pos.direction * (price - pos.entry_price) * pos.shares - cost.total + pos.income
             trades.append({"signal_id": pos.signal.signal_id, "entry_session": pos.entry_session,
                            "exit_session": session, "reason": reason, "pnl_after_exit_costs": pnl,
-                           "gross_return": pos.direction * (price / pos.entry_price - 1)})
+                           "gross_return": pos.direction * (price / pos.entry_price - 1)
+                           + pos.income / (pos.entry_price * pos.shares),
+                           "direction": pos.direction, "income": pos.income, "missing_exit": missing,
+                           "exit_value": pos.shares * price})
             positions.remove(pos)
 
         for session in sessions:
+            # A0. corporate actions taking effect today, at the open, for positions held from an earlier session
+            for pos in list(positions):
+                todays = self.data.effects(pos.signal.security_id).get(session)
+                if not todays or session <= pos.entry_session:
+                    continue
+                effect = holding_effect(todays, day=session, price_of=self.data.price_of())
+                if effect["missing"]:
+                    unresolved += 1
+                    close_position(pos, session, pos.last_close, "last-close",
+                                   f"{MISSING_EXIT_RULE}:{effect['missing']}", missing=True)
+                    continue
+                if effect["terminal"]:
+                    value, basis = effect["terminal"]
+                    close_position(pos, session, value, "consideration", basis)
+                    continue
+                if effect["cash"]:
+                    income = pos.direction * pos.shares * effect["cash"]
+                    cash += income
+                    pos.income += income
+                    income_total += income
+                if effect["ratio"] != 1.0:
+                    ratio = effect["ratio"]
+                    pos.shares *= ratio
+                    pos.entry_price /= ratio
+                    pos.stop_price /= ratio
+                    pos.last_close /= ratio
             bars_today = {p.signal.security_id: self.data.bar(p.signal.security_id, session) for p in positions}
-            # A. open: liquidation after a full stop, contrary-event exits
+            # A. open: liquidation after a full stop, an exit overdue because its session had no bar,
+            # contrary-event exits
             for pos in list(positions):
                 bar = bars_today.get(pos.signal.security_id)
                 if liquidate and bar:
                     close_position(pos, session, bar["open"], "open", "full-stop")
                     continue
+                if bar and session > pos.exit_session:
+                    late += 1
+                    close_position(pos, session, bar["open"], "open", f"{pos.exit_reason}:late")
+                    continue
                 if bar and any(entry_plan(d, "B", self.calendar).entry_session == session
                                for d in pos.signal.contrary_decisions if d > pos.signal.decision_utc):
                     close_position(pos, session, bar["open"], "open", "contrary-event")
-            liquidate = False
+            liquidate = liquidate and bool(positions)   # a position without a bar today is closed at its next open
             # B. entries
             blocked = halted or any(block_until[k] and session <= block_until[k] for k in block_until)
             if blocked and plans.get(session):
@@ -241,7 +348,7 @@ class Backtest:
                 if bar is None:
                     if pos.signal.listed_to and session >= pos.signal.listed_to:
                         unresolved += 1
-                        close_position(pos, session, pos.last_close, "last-close", MISSING_EXIT_RULE)
+                        close_position(pos, session, pos.last_close, "last-close", MISSING_EXIT_RULE, missing=True)
                     continue
                 hit = bar["low"] <= pos.stop_price if pos.direction == 1 else bar["high"] >= pos.stop_price
                 if hit and session >= pos.entry_session:
@@ -285,7 +392,8 @@ class Backtest:
             curve[-1]["equity"] = cash
         return {"curve": curve, "fills": fills, "trades": trades, "skipped": skipped, "days_blocked": days_blocked,
                 "loss_limit_triggers": triggers,
-                "halted": halted, "costs_total": costs_total, "unresolved_exits": unresolved,
+                "halted": halted, "costs_total": costs_total, "unresolved_exits": unresolved, "late_exits": late,
+                "income_total": income_total,
                 "exposure": exposure_sum / len(curve) if curve else 0.0, "label": self.ctx.label}
 
     def _enter(self, signal, plan, session, positions, blocked, cash, equity, trade) -> Optional[str]:
@@ -306,7 +414,9 @@ class Backtest:
                 exit_reason = "before-earnings"
                 break
         prior, dollar, nbars = self._liquidity(signal.security_id, session)
-        if prior is None or prior < rules.min_prior_close:
+        if prior is None:
+            return "no-prior-bar"
+        if prior < rules.min_prior_close:
             return "prior-close-below-5"
         if nbars < rules.min_liquidity_bars or dollar is None or dollar < rules.min_median_dollar_volume:
             return "liquidity"
@@ -364,6 +474,7 @@ def metrics(result: dict, *, initial: float, trials: int = 1) -> dict:
         [t["gross_return"] for t in result["trades"] if t["gross_return"] <= 0]
     traded = sum(f["shares"] * f["reference_price"] for f in result["fills"])
     sd = stats_v2.sd(daily)
+    lost = sum(t["exit_value"] for t in result["trades"] if t.get("missing_exit") and t.get("direction") == 1)
     return {"net_return": final / initial - 1, "cagr": (final / initial) ** (1 / years) - 1 if final > 0 else -1.0,
             "volatility": sd * math.sqrt(252) if sd else None, "sharpe": stats_v2.sharpe(daily),
             "deflated_sharpe": stats_v2.deflated_sharpe(daily, trials=max(1, trials)), "max_drawdown": max_dd,
@@ -371,7 +482,9 @@ def metrics(result: dict, *, initial: float, trials: int = 1) -> dict:
             "trades": len(result["trades"]), "hit_rate": len(wins) / len(pnl) if pnl else None,
             "average_win": stats_v2.mean(wins), "average_loss": stats_v2.mean(losses),
             "exposure": result["exposure"], "costs": result["costs_total"], "days_blocked": result["days_blocked"],
-            "unresolved_exits": result["unresolved_exits"], "halted": result["halted"]}
+            "unresolved_exits": result["unresolved_exits"], "late_exits": result.get("late_exits", 0),
+            "net_return_missing_exits_worthless": (final - lost) / initial - 1,
+            "income": result.get("income_total", 0.0), "halted": result["halted"]}
 
 
 def spy_buy_and_hold(data: BarData, *, start: str, end: str, initial: float, params: CostParams,
@@ -383,19 +496,38 @@ def spy_buy_and_hold(data: BarData, *, start: str, end: str, initial: float, par
     if not first or not last:
         return {"net_return": None, "reason": "benchmark-bars-missing"}
     shares = math.floor(initial / (first["open"] * (1 + 2 * params.slippage)))
+    held, income = float(shares), 0.0
+    effects = data.effects(security_id)
+    for session in sessions:     # dividends and splits after the first session (total return, F4)
+        if not first["session_date"] < session <= last["session_date"] or session not in effects:
+            continue
+        effect = holding_effect(effects[session], day=session)
+        if effect["missing"] or effect["terminal"]:
+            return {"net_return": None, "reason": effect["missing"] or "benchmark-taken-out"}
+        income += held * effect["cash"]
+        held *= effect["ratio"]
     buy = order_cost(shares=shares, price=first["open"], side="buy", month_volume_before=0, params=params)
-    sell = order_cost(shares=shares, price=last["close"], side="sell", month_volume_before=0, params=params)
-    final = initial - shares * first["open"] - buy.total + shares * last["close"] - sell.total
-    return {"net_return": final / initial - 1}
+    sell = order_cost(shares=held, price=last["close"], side="sell", month_volume_before=0, params=params)
+    final = initial - shares * first["open"] - buy.total + held * last["close"] + income - sell.total
+    return {"net_return": final / initial - 1, "income": income}
 
 
-def placebo(make_backtest, signals: Sequence[Signal], universe_by_month: Dict[str, List[Tuple[str, str]]], *,
+def _pool_entries(pool) -> List[Tuple[str, str, str]]:
+    """Normalise a month's pool to (session, security id, symbol); a (security id, symbol) pair has no session."""
+    return [tuple(p) if len(p) == 3 else ("", p[0], p[1]) for p in pool]
+
+
+def placebo(make_backtest, signals: Sequence[Signal], universe_by_month: Dict[str, list], *,
             start: str, end: str, draws: int = 1000, seed: int = 20261213, initial: float,
-            calendar: Optional[ResearchCalendar] = None) -> dict:
+            calendar: Optional[ResearchCalendar] = None, listed_to: Optional[Dict[str, Optional[str]]] = None,
+            earnings: Optional[Dict[str, List[str]]] = None) -> dict:
     """
-    `random-entry-placebo-v1`: per draw, for every calendar month, as many random (security, session)
-    entries as the strategy's signals in that month, from that month's universe, with the strategy's
-    directions and horizons; the same engine, sizing and rules. -> the net-return distribution.
+    `random-entry-placebo-v1`: per draw, for every calendar month, as many random entries as the strategy's
+    signals in that month, with the strategy's directions and horizons; the same engine, sizing and rules.
+    Each entry is a (session, security) pair drawn from the members OF THAT SESSION when the pool gives
+    (session, security id, symbol) members (engine_runner does); a pool of (security id, symbol) pairs is
+    drawn with a random session of the month. A drawn security keeps its earnings and delisting exits.
+    -> the net-return distribution.
     """
     calendar = calendar or ResearchCalendar()
     rng = random.Random(seed)
@@ -403,22 +535,33 @@ def placebo(make_backtest, signals: Sequence[Signal], universe_by_month: Dict[st
     for signal in signals:
         by_month.setdefault(entry_plan(signal.decision_utc, "B", calendar).entry_session[:7], []).append(signal)
     nets = []
+    pools: Dict[str, tuple] = {}
     for draw in range(draws):
         fake = []
         for month, members in sorted(by_month.items()):
-            pool = universe_by_month.get(month, [])
+            pool = pools.get(month)
+            if pool is None:
+                entries = _pool_entries(universe_by_month.get(month, []))
+                dated = [e for e in entries if e[0] and start <= e[0] <= end]
+                undated = [e for e in entries if not e[0]]
+                pool = pools[month] = (dated, undated)
+            dated, undated = pool
             days = [d.isoformat() for d in calendar.sessions(date.fromisoformat(month + "-01"),
                                                              date.fromisoformat(_month_end(month + "-01")))
                     if start <= d.isoformat() <= end]
-            if not pool or not days:
+            if not (dated or (undated and days)):
                 continue
             for i, real in enumerate(members):
-                sid, symbol = rng.choice(pool)
-                day = rng.choice(days)
+                if dated:
+                    day, sid, symbol = rng.choice(dated)
+                else:
+                    _blank, sid, symbol = rng.choice(undated)
+                    day = rng.choice(days)
                 prev = calendar.previous_session(date.fromisoformat(day))
                 decision = calendar.close_utc(prev).strftime("%Y-%m-%dT%H:%M:%SZ")
                 fake.append(Signal(f"placebo-{draw}-{month}-{i}", sid, symbol, decision, real.direction,
-                                   real.horizon))
+                                   real.horizon, earnings_sessions=list((earnings or {}).get(sid, [])),
+                                   listed_to=(listed_to or {}).get(sid)))
         result = make_backtest().run(fake, start=start, end=end)
         curve = result["curve"]
         nets.append(curve[-1]["equity"] / initial - 1 if curve else 0.0)
@@ -429,10 +572,11 @@ def placebo(make_backtest, signals: Sequence[Signal], universe_by_month: Dict[st
 
 
 def run(signals: Sequence[Signal], prices, ctx: RunContext, registry, *, start: str, end: str,
-        hypothesis_id: str, family: str, universe_by_month: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+        hypothesis_id: str, family: str, universe_by_month: Optional[Dict[str, list]] = None,
         rules: CapitalRules = CapitalRules(), params: CostParams = CostParams(), long_short: bool = False,
         entry_variant: str = "B", benchmark_id: str = "benchmark:SPY", placebo_draws: int = 1000,
-        trials: int = 1, calendar: Optional[ResearchCalendar] = None) -> dict:
+        trials: int = 1, calendar: Optional[ResearchCalendar] = None,
+        listed_to: Optional[Dict[str, Optional[str]]] = None, earnings: Optional[Dict[str, List[str]]] = None) -> dict:
     """Register the test, then run the strategy, the 2x-slippage stress and the benchmarks."""
     calendar = calendar or ResearchCalendar()
     spec = {"engine": ENGINE, "rules": CAPITAL_RULES, "costs": COST_VERSION, "exits": EXIT_RULES,
@@ -441,8 +585,13 @@ def run(signals: Sequence[Signal], prices, ctx: RunContext, registry, *, start: 
     first = calendar.previous_session(date.fromisoformat(start))
     for _ in range(rules.liquidity_lookback + 5):
         first = calendar.previous_session(first)
-    ids = {s.security_id for s in signals} | {sid for pool in (universe_by_month or {}).values() for sid, _ in pool}
-    data = BarData(prices, ids | {benchmark_id}, first.isoformat(), end)
+    symbols: Dict[str, set] = {benchmark_id: {BENCHMARK_SYMBOL}}
+    for s in signals:
+        symbols.setdefault(s.security_id, set()).add(s.symbol)
+    for pool in (universe_by_month or {}).values():
+        for _day, sid, symbol in _pool_entries(pool):
+            symbols.setdefault(sid, set()).add(symbol)
+    data = BarData(prices, symbols, first.isoformat(), end, symbols=symbols, calendar=calendar)
 
     def make(p=params, record=True):
         return Backtest(data, rules=rules, params=p, ctx=ctx, long_short=long_short, entry_variant=entry_variant,
@@ -459,7 +608,8 @@ def run(signals: Sequence[Signal], prices, ctx: RunContext, registry, *, start: 
                                                                calendar=calendar)}}
     if universe_by_month is not None and placebo_draws:
         dist = placebo(lambda: make(params, False), signals, universe_by_month, start=start, end=end,
-                       draws=placebo_draws, initial=rules.initial, calendar=calendar)
+                       draws=placebo_draws, initial=rules.initial, calendar=calendar, listed_to=listed_to,
+                       earnings=earnings)
         strat = out["metrics"]["net_return"]
         dist["p_value"] = sum(1 for n in dist["nets"] if n >= strat) / len(dist["nets"]) if dist["nets"] else None
         dist.pop("nets")

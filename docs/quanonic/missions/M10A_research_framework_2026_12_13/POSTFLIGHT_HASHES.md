@@ -99,3 +99,67 @@ The check that the committed blobs equal these is in `COMMIT_RECORD.md`.
 | `tests/research_store/test_m10a_universe_v2.py` | `b58a402851af5c3756a501b97e2d3a56bbc9ed65` |
 | `tests/safety/test_m09_research_store_guards.py` | `9e42371350c3c3823f6caec3f6e1d1a59526e287` |
 | `tests/safety/test_m10a_research_guards.py` | `43cfd7f278ceea9a8fa034d160a537d90641f6ec` |
+
+# Part B postflight (2026-12-14)
+
+Recorded **2026-12-14** by the same helper (`baseline_m10a.py`, `os.stat` only), after the review fixes and before the
+B3 commit. No protected file was opened, read or hashed.
+
+## B.1 Code
+
+| Ref | Commit | Tree |
+|---|---|---|
+| `origin/main` (unchanged since the B3 merge; `git ls-remote` checked) | `689c99896481beb78eec9ed943adff7041bb77f4` | `0ebe344987c258a026172655c51936520f8f7a55` |
+| `HEAD` before the B3 commit: the merge `4884de6` | `4884de693ff7c0b9614d3e61f3b1ef6c3b0cc342` | `5533136f2b7920f91a2e1e082475bc5a31c38a52` (= CI-parity run 1 tree) |
+| CI-parity candidate of the B3 change set (dangling, `git commit-tree` from the index; no branch moved) | `9cb9ba506ce521178177d90afdeaad7ed6780cca` | `f9e25eb7ca546464f5899fd5e0fcdf776f881153` (= `merge-tree origin/main` of it, CI-parity run 2) |
+
+## B.2 Protected paths — metadata only
+
+**Identical to the B0 re-entry record and to the first Part B postflight** (VERIFIED, 15 of 15 entries: existence,
+kind, size or direct-entry count, mtime); no `-wal` or `-shm` file; the 5 untracked protected files unchanged and
+never staged.
+
+## B.3 The Part B change set as tested
+
+The git blob id, in the candidate `9cb9ba5`, of each path changed by Part B (`edb7edf`) and by the B3 review fixes,
+except the five records the B3 commit still completes after the candidate (`CHECKPOINT.md`, `COMMIT_RECORD.md`, this
+file, `00_MISSION_REPORT.md`, `evidence/B3_CHECKS_AND_REVIEW.md`). The check that the committed blobs equal these is
+in `COMMIT_RECORD.md`.
+
+| Path | Git blob id |
+|---|---|
+| `docs/TECHNICAL_DEBT_REGISTER.md` | `df6cdebdd6563fc3b63876dcc09560ba9dc0fc43` |
+| `docs/quanonic/missions/M10A_research_framework_2026_12_13/CHANGE_MANIFEST.md` | `83d136a4364f4253d03ac436a5ba102703923fa4` |
+| `docs/quanonic/missions/M10A_research_framework_2026_12_13/OWNER_QUESTIONS.md` | `d8253f00642e0fdb6aa03a9b5fcb2781e29bce5c` |
+| `docs/quanonic/missions/M10A_research_framework_2026_12_13/PART_A_REPORT.md` | `f06f3328abc1094c29f41e2a8c337c96ebb291dd` |
+| `docs/quanonic/missions/M10A_research_framework_2026_12_13/RUNBOOK_RESEARCH_BACKFILL.md` | `61d61a7151e953c466b49202999eb3ebfb8db773` |
+| `docs/quanonic/missions/M10A_research_framework_2026_12_13/evidence/B1_B2_SAMPLE.md` | `47bc10425748aeda36133bf3f179bfc1c9bb91ef` |
+| `docs/quanonic/research/RESEARCH_STORE_DESIGN.md` | `00e3dcb6051641959ddc756da77414ec2ef3de3c` |
+| `docs/quanonic/research/preregistration/M10B_STAGE_B_PREREG.md` | `b9293992ef1124882127ea56891dd1694e0dac8d` |
+| `scripts/research_backfill.py` | `358f32bf9e4d68eb53cd7e98eb074f7d800b974e` |
+| `scripts/research_engines.py` | `ca21d6306ebc74cf5f49a129eb553b21db4f9874` |
+| `scripts/research_unseal_holdout.py` | `788db5340697d8dc61b39a1c82d45ccc7ae5a4e1` |
+| `src/research_store/backfill_v2.py` | `e7c435e0b7f8cf01232e30ded51bb83af8163280` |
+| `src/research_store/backtest_v2.py` | `9789d65cbbf66338f3e690451ce3c4fd2d155c0f` |
+| `src/research_store/bars_v2.py` | `330d6c065902fb342b1996610d4fc92e153f7f6e` |
+| `src/research_store/engine_runner.py` | `10c430312a9243769b637feb2d946e87e1d8db26` |
+| `src/research_store/event_study_v2.py` | `30cb719ce00605ee2671a7b6e0e847c142bf46e3` |
+| `src/research_store/events_m10.py` | `44136c2994f69a79463801b648d8b30a2272064b` |
+| `src/research_store/holdout.py` | `6fea4f7f84a5b53e0fae14ba83178b82c6160c89` |
+| `src/research_store/http.py` | `c00968c575ac3a5acd32fe590147bb115ea80e9a` |
+| `src/research_store/prereg.py` | `dd383de0eed2728321666056e5127609cd30dd07` |
+| `src/research_store/reader.py` | `84d7f2233110dc8e84090c764e942bf8939dd519` |
+| `src/research_store/reader_v2.py` | `cd1b9bcec144baa7a4367e4ca8beac58e1ff2837` |
+| `src/research_store/returns_v2.py` | `0d8fa2eadbc744368572833e684930a73702e605` |
+| `src/research_store/sec_edgar.py` | `0d0844d72512ddf65fa5be2526da350eea8fd807` |
+| `src/research_store/sec_listing.py` | `de9de218bc5b8c0923dda9e53844d712545015da` |
+| `src/research_store/security_master.py` | `a8e6d6e526d9c4a81c425930ae666d222436a89b` |
+| `src/research_store/subtypes.py` | `e47bf17f53db730433e0aa1a4a26d07ca6b2b412` |
+| `src/research_store/writer.py` | `d97222c8c1bcdc304f11d6fc386620f03c9c5f76` |
+| `tests/research_store/test_m10a_backfill_v2.py` | `d41939c890e4d37609798c8123c7710d7f7e2216` |
+| `tests/research_store/test_m10a_engines_dry_run.py` | `34f38f302d25a797bb283deb08f830895a0862c3` |
+| `tests/research_store/test_m10a_prereg_gate.py` | `6c4adff1844f628c524401339ddb93850849e464` |
+| `tests/research_store/test_m10a_review_fixes.py` | `56eaae7772915e108237e5c58bba70b54298e8ca` |
+| `tests/research_store/test_m10a_security_master.py` | `d4a3e6a1d5b404c3ec1989f420de65029db30f9e` |
+| `tests/research_store/test_m10a_server_errors.py` | `15c18e556946d78f517441e8b84fc34ebd05985b` |
+| `tests/research_store/test_m10a_subtype_scope.py` | `7a673d6526ad8c4bcb9f2f7c387cfd718fd62d01` |

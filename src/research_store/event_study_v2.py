@@ -282,18 +282,23 @@ def _net_test(used: List[dict], direction: int, stress: bool) -> dict:
             else None, "rule": NET_COST_RULE}
 
 
-def direction_summary(rows: List[dict]) -> dict:
+def direction_summary(rows: List[dict], direction: Optional[int] = None) -> dict:
     """
     The gross market-adjusted AR test, plus the E11 NET test: the trade direction d is the sign of the
-    gross CAAR (+1 when it is zero) and the net p-value is TWO-SIDED, which pays for choosing d from
-    the data (pre-registered, M10B_STAGE_B_PREREG.md section 5).
+    gross DEVELOPMENT CAAR (+1 when it is zero) and the net p-value is TWO-SIDED, which pays for choosing d
+    from the data (pre-registered, M10B_STAGE_B_PREREG.md section 5). A development or sample run takes d
+    from its own rows; a holdout run passes the development d (`direction`) and never re-chooses it from
+    holdout data (M10A B3 review, finding F2).
     """
     used = [r for r in rows if not r.get("excluded") and r.get("ar") is not None]
     ars = [r["ar"] for r in used]
     clusters = [r["entry_session"] for r in used]
     test = stats_v2.clustered_mean(ars, clusters)
     years = stats_v2.per_year((r["year"], r["ar"]) for r in used)
-    direction = -1 if (test["mean"] or 0.0) < 0 else 1
+    if direction in (1, -1):
+        source = "development"
+    else:
+        direction, source = (-1 if (test["mean"] or 0.0) < 0 else 1), "data"
     mm = [r["ar_mm"] for r in used if r.get("ar_mm") is not None]
     mm_test = stats_v2.clustered_mean(mm, [r["entry_session"] for r in used if r.get("ar_mm") is not None])
     excluded: Dict[str, int] = {}
@@ -310,7 +315,8 @@ def direction_summary(rows: List[dict]) -> dict:
             "car_mean": stats_v2.mean([r["car"] for r in used if r.get("car") is not None]),
             "market_model": {"n": mm_test["n"], "mean": mm_test["mean"], "p": mm_test["p"]},
             "confounded": sum(1 for r in used if any(f.startswith("confound:") for f in r["flags"])),
-            "excluded": excluded, "direction": direction, "net": _net_test(used, direction, False) if used else None,
+            "excluded": excluded, "direction": direction, "direction_source": source,
+            "net": _net_test(used, direction, False) if used else None,
             "net_2x_slippage": _net_test(used, direction, True) if used else None}
 
 
@@ -363,8 +369,13 @@ def volatility_summary(rows: List[dict]) -> dict:
             "rule": WALK_FORWARD_RULE}
 
 
-def summarize(rows: List[dict], ctx: RunContext, registry, *, by_subtype: bool = False) -> List[dict]:
-    """Register, then compute, every (type[, subtype], horizon) summary of both families."""
+def summarize(rows: List[dict], ctx: RunContext, registry, *, by_subtype: bool = False,
+              directions: Optional[Dict[str, int]] = None) -> List[dict]:
+    """
+    Register, then compute, every (type[, subtype], horizon) summary of both families. With `directions`
+    (a holdout run: {hypothesis id: development d}), a direction hypothesis without a development
+    direction is not evaluated (prereg section 9) and is not registered.
+    """
     groups: Dict[tuple, List[dict]] = {}
     for row in rows:
         key = (row["event_type"], row["subtype"] if by_subtype else None, row["horizon"], row["variant"])
@@ -376,8 +387,13 @@ def summarize(rows: List[dict], ctx: RunContext, registry, *, by_subtype: bool =
             spec = {"spec": SPEC_VERSION, "type": etype, "subtype": subtype, "horizon": h, "variant": variant,
                     "measure": "ar-market-adjusted" if kind == "direction" else WALK_FORWARD_RULE}
             hypothesis = f"{kind}:{etype}{':' + subtype if subtype else ''}:h{h}:{variant}"
+            fixed = None
+            if kind == "direction" and directions is not None:
+                fixed = directions.get(hypothesis)
+                if fixed not in (1, -1):
+                    continue
             key = register(registry, engine=ENGINE, family=family, hypothesis_id=hypothesis, spec=spec, ctx=ctx)
-            result = direction_summary(members) if kind == "direction" else volatility_summary(members)
+            result = direction_summary(members, fixed) if kind == "direction" else volatility_summary(members)
             out.append({"variant_key": key, "family": family, "hypothesis_id": hypothesis, "label": ctx.label,
                         "run_kind": ctx.run_kind, **spec, "result": result})
     return out
@@ -385,14 +401,15 @@ def summarize(rows: List[dict], ctx: RunContext, registry, *, by_subtype: bool =
 
 def run(events, prices: Prices, ctx: RunContext, registry, *, variant: str = "B",
         horizons: Sequence[int] = HORIZONS, listed_to: Optional[Dict[str, Optional[str]]] = None,
-        calendar: Optional[ResearchCalendar] = None) -> dict:
+        calendar: Optional[ResearchCalendar] = None, directions: Optional[Dict[str, int]] = None) -> dict:
     rows = []
     for event in events:
         rows.extend(measure_event(event, prices, variant=variant, horizons=horizons,
                                   listed_to=(listed_to or {}).get(event.security_id), calendar=calendar))
-    summaries = summarize(rows, ctx, registry)
+    summaries = summarize(rows, ctx, registry, directions=directions)
     if any(r.get("subtype") for r in rows):
-        summaries += summarize([r for r in rows if r.get("subtype")], ctx, registry, by_subtype=True)
+        summaries += summarize([r for r in rows if r.get("subtype")], ctx, registry, by_subtype=True,
+                               directions=directions)
     return {"label": ctx.label, "engine": ENGINE, "spec": SPEC_VERSION, "rows": rows, "summaries": summaries}
 
 

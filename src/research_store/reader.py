@@ -463,6 +463,10 @@ class AsOfView:
 
     # ------------------------------------------------------------------ universe
     def universe(self, as_of_date: str, rule_version: str) -> list:
+        """M09 membership. Its inputs hold the prior close and dollar volume (prices), so a date in the
+        sealed holdout is refused, like v1 bars (M10A B3 review, finding F6); v1 is never unsealed."""
+        if HOLDOUT_START.isoformat() <= str(as_of_date)[:10] <= HOLDOUT_END.isoformat():
+            raise SealedReadError("holdout-seal-m10-v1: universe inputs in the sealed holdout are not returned")
         rows = self._rows("rs_universe_membership", "as_of_date = ? AND rule_version = ?",
                           (as_of_date, rule_version))
         out = _latest(rows, ("as_of_date", "security_key", "rule_version"))

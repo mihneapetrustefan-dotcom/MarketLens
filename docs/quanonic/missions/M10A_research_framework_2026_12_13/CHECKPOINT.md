@@ -6,7 +6,7 @@
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m10a-research-framework` (from `origin/main` `f7fae48`; tracks `origin/main`) |
-| Status | **Part B RESUMED 2026-12-14 (paused 2026-12-13 during B1). Gate G1 passed (owner addendum). Nothing committed or pushed in Part B yet** |
+| Status | **Part B in B3 (2026-12-14): Part B committed (`edb7edf`), `origin/main` merged (`4884de6`), the independent review's findings fixed; the review-fix commit, CI parity run 2, the zip and the pre-push summary follow. NOTHING PUSHED** |
 | Part A commit | `0bdcd9f` (parent `babd5b4`); not pushed, not merged |
 | Next step | see **"Part B: exact next step"** below. Resume with `Resume Mission 10A Part B from CHECKPOINT.md under exactly the same rules.` |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m10a_helpers\` (`ci_parity_m10a.py`, `baseline_m10a.py`, `precommit_scan_m10a.py`, `redact_user_paths.py`); CI-parity workspaces in `_m10a_ci_parity\`; preflight snapshot in `_snapshots\M10A_preflight_20261213T093046Z\` |
@@ -55,3 +55,24 @@
 2. B2.7: `--plan` (strict) and the measured rates; evidence file `evidence/B1_B2_SAMPLE.md`; Q-M10A-15 addendum for F-B2/F-B3.
 3. Tests (research_store discover), local Part B commit (noreply check), `git merge origin/main`, CI parity on the
    merged tree, Pages check, actionlint, scan, independent review, records, zip, pre-push summary.
+
+## B3 progress (2026-12-14)
+
+| Step | State | Evidence / notes |
+|---|---|---|
+| Part B commit | DONE | `edb7edf` (22 files; scan 0 hits; noreply yes/yes) |
+| Merge `origin/main` | DONE | `4884de6` (parents `edb7edf`, `689c998`), no conflict; `origin/main` still `689c998` at the last check |
+| CI parity run 1 (tree `5533136`) | DONE (TESTED) | 7,620 ran; only the known capture-lock non-ok; 155 skipped; collisions exit 0 |
+| actionlint, Pages guard, full-range scan, noreply, protected metadata | DONE | `evidence/B3_CHECKS_AND_REVIEW.md` §3 |
+| Independent review | DONE | no blocking breach; F1–F6, F8–F11 fixed with tests (`test_m10a_review_fixes.py` 17, prereg 2, server errors 1); F7 and the `class_key` look-ahead joined Q-M10A-15; Q-M10A-16, -17 added |
+| Tests after the fixes | DONE (TESTED) | research_store 271 OK; guard and Pages modules 45 OK; the 17 new tests fail or error on the pre-fix code |
+| Sample dry run on the fixed engines | DONE | all exit 0; `evidence/B3_CHECKS_AND_REVIEW.md` §7 |
+
+## B3: exact next step
+
+1. DONE: staged (23 paths), scan 0 hits, candidate `9cb9ba5`, CI parity run 2: 7,640 ran, only the known
+   capture-lock non-ok, collisions exit 0.
+2. Records of run 2 (evidence §8, the mission report, `POSTFLIGHT_HASHES.md` Part B, `COMMIT_RECORD.md`, this file);
+   the local commit (noreply check; it must equal the candidate plus those records only).
+3. The zip of the mission folder in `$env:USERPROFILE\Documents\marketlens\` (scanned), its path reported.
+4. The pre-push summary; wait for exactly `APPROVE M10A PUSH`; then push and `gh pr create` (never merge).

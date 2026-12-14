@@ -262,6 +262,11 @@ as-of reads (`reader_v2.ResearchStoreReaderV2.as_of_v2(T)`), local only, never p
 2026-11-30 is used. Every v2 reader path that returns prices or outcomes calls `holdout.guard_range` and refuses a
 holdout date unless the run context carries a valid unseal: one `rs_unseal_log` row for the exact pre-registration
 hash, written only by `scripts/research_unseal_holdout.py` (one unseal per hash). The v1 reader is sealed as well.
+Since the M10A B3 review: text dates must be canonical `YYYY-MM-DD` (another form is refused, because SQL compares
+the text); the bar and minute paths check every returned row again (`holdout.guard_rows`); corporate actions v2 are
+returned only up to the readable period (by effective date); universe inputs (prior close, dollar volume) are
+sealed by date in v1 and v2. The v1 bar paths used by the M09 tools still return bars after 2026-11-30 (never
+read by an M10 engine, which refuses v1 bars); recorded in the technical debt register.
 Data-quality reports show the holdout as **one count** with no outcome (`research-data-quality-v2`).
 
 **Engines.** `event-study-v2` (`EVENT_STUDY_V2_SPEC.md`) and `backtest-v2` (IBKR Tiered costs `ibkr-tiered-v1`,

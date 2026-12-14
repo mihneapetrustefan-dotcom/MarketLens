@@ -13,9 +13,11 @@ import shutil
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
+from unittest import mock
 
 from scripts import research_engines, research_stage_gate
 from src.research_store.event_study_v2 import BENCHMARK_ID
+from src.research_store import prereg as prereg_module
 from src.research_store.prereg import PREREG_RELPATH, SAMPLE_LABEL, repo_root
 from src.research_store.reader_v2 import ResearchStoreReaderV2
 from src.research_store.timeutil import ResearchCalendar
@@ -116,19 +118,27 @@ class TestDryRun(unittest.TestCase):
                                               "--out", self.out])
         self.assertEqual(code, 2)
         self.assertIn("no pre-registration hash", err)
-        prereg = self.tmp.join("prereg.md")
+        root = self.tmp.join("repo")
+        prereg = os.path.join(root, *PREREG_RELPATH.split("/"))
+        os.makedirs(os.path.dirname(prereg))
         shutil.copyfile(repo_root() / PREREG_RELPATH, prereg)
-        code, out, _ = run(research_engines, ["record-prereg", "--store", self.store, "--prereg-file", prereg])
+        patcher = mock.patch.object(prereg_module, "repo_root", return_value=__import__("pathlib").Path(root))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        code, _, err = run(research_engines, ["record-prereg", "--store", self.store])
+        self.assertEqual(code, 2)
+        self.assertIn("--confirm-m10b-start", err)
+        code, out, _ = run(research_engines, ["record-prereg", "--store", self.store, "--confirm-m10b-start"])
         self.assertEqual(code, 0)
         self.assertIn("RECORDED", out)
         code, out, err = run(research_engines, ["event-study", "--store", self.store, "--run-kind", "development",
-                                                "--prereg-file", prereg, "--out", self.out])
+                                                "--out", self.out])
         self.assertEqual(code, 0, err)
         self.assertIn("DEVELOPMENT", out)
         with open(prereg, "a", encoding="utf-8") as handle:
             handle.write("\nedited after the hash was recorded\n")
         code, _, err = run(research_engines, ["event-study", "--store", self.store, "--run-kind", "development",
-                                              "--prereg-file", prereg, "--out", self.out])
+                                              "--out", self.out])
         self.assertEqual(code, 2)
         self.assertIn("does not match", err)
         code, _, err = run(research_engines, ["event-study", "--store", self.store, "--run-kind", "holdout",

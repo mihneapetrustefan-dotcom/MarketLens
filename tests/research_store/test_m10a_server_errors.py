@@ -139,6 +139,20 @@ class TestCoverStep(unittest.TestCase):
         self.assertNotIn(r1_path(targets[3]), touched)              # stopped after the third
         self.assertEqual(self.facts(), [])
 
+    def test_an_r1_failure_is_never_recorded_as_no_cover(self):
+        # B3 review F10: R1 answers 5xx, the primary document has no dei fact -> no permanent `none` row.
+        bad = cover_target(1)
+        transport = FakeTransport({r1_path(bad): [E504], doc_path(bad): [ok_text("<html>no cover</html>")]})
+        with ResearchStoreWriter(self.path) as writer:
+            counts = sl.ingest_cover_facts(_client(transport), writer, targets=[bad], run_id="r", fetched_at=FETCHED)
+            self.assertFalse(writer.has_cover_facts(bad["accession"]))
+        self.assertEqual((counts["r1_5xx"], counts["r1_5xx_retry"], counts["no_cover"]), (1, 1, 0))
+        again = FakeTransport({r1_path(bad): [ok_text(R1)]})
+        with ResearchStoreWriter(self.path) as writer:
+            counts = sl.ingest_cover_facts(_client(again), writer, targets=[bad], run_id="r2", fetched_at=FETCHED)
+        self.assertEqual((counts["already_stored"], counts["r1"]), (0, 1))
+        self.assertEqual([f["trading_symbol"] for f in self.facts()], ["AAA"])
+
     def test_an_r1_failure_without_a_primary_document_is_skipped(self):
         bad = cover_target(1, primary=None)
         transport = FakeTransport({r1_path(bad): [E504]})

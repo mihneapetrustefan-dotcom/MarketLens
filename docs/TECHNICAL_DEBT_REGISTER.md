@@ -6078,3 +6078,71 @@ entry corrects it where the review found it wrong.
     3 of 4). Errors: "Named Executive Officers" read as an appointment (KO), board-leadership changes not covered
     (ORLY), disposition agreements not covered (GE); the complete submission includes exhibits (3 of 17 sections ran
     into them). Candidate `subtype-rules-v2` (owner decision).
+
+## 2026-12-14 — M10A B3: independent read-only review of `origin/main..HEAD` (findings and fixes)
+
+An independent read-only review of the four M10A commits found no blocking breach: no guard weakened, no workflow
+changed, research data local, the production pipeline reading no research data, no secret. Its should-fix findings
+were checked against the code and fixed with tests before the push (`tests/research_store/test_m10a_review_fixes.py`,
+17 tests; all 17 fail or error on the code before the fix: 3 on the behaviour itself, 14 because the parameters
+and functions they use came with the fix; the reviewer's own inline runs showed those behaviours).
+
+- **F1, fixed (seal):** `holdout._d` accepted any text `date.fromisoformat` accepts (`20251130`, `2025-W48-7`) while
+  the readers compared the raw text in SQL, so `daily_bars_v2(sid, '2025-11-01', '20251130')` passed the check and
+  returned holdout bars. Text dates must now be canonical `YYYY-MM-DD` (refused otherwise, start included), and the
+  daily, minute and v1-labelled bar paths check every returned row again (`holdout.guard_rows`). No caller passed such
+  a form; the CLIs check their own dates.
+- **F2, fixed (holdout direction):** the holdout event study chose the trade direction d from holdout rows, although
+  the pre-registration (section 5) defines d as the sign of the development CAAR; a holdout run could "confirm" a
+  flipped hypothesis. A holdout event study now needs `--direction-from` (the development event study of the same
+  hash and mode) and never re-chooses d; a direction hypothesis without a development d is not evaluated on the
+  holdout; a holdout backtest refuses a study without development directions or of another hash.
+- **F3, fixed (pre-registration binding):** the suppressed "tests only" option `--prereg-file` of
+  `research_engines.py` and `research_unseal_holdout.py` let any document's hash be recorded, checked and unsealed.
+  The option is removed (tests patch the repository root instead); the hash is `prereg-hash-v1` (CRLF written as LF,
+  so one committed text has one hash on every checkout, the trap `.gitattributes` documents for another file);
+  `record-prereg` needs `--confirm-m10b-start` and, like the unseal, refuses while the committed file has uncommitted
+  changes (`git status`; a failing git refuses; code run from a copy that is not a git working tree is not checked).
+  The deflated-Sharpe trial count now counts every non-sample variant under every recorded hash (it restarted with
+  each new hash); the draft pre-registration text is aligned and marked for the architect to confirm.
+- **F4, fixed (backtest corporate actions):** `backtest-v2` traded raw bars without actions: a 2:1 split tripped the
+  wide stop and booked -50%; dividends were never credited; SPY buy-and-hold was price-only; a split in the 20-session
+  lookback inflated the volatility estimate. Open positions now take `return-convention-v1` effects at the open of
+  the effect session (`returns_v2.holding_effect`, shared rules with the event study): splits rescale shares, entry
+  and stop; cash dividends are credited (a short pays them); a merger or redemption closes at the documented
+  consideration; an effect without a documented value closes at the last close and is counted. The volatility uses
+  action-adjusted returns; SPY is a total return. Costs are charged on a consideration exit (conservative).
+- **F5, fixed (exits):** a missing bar on the planned exit session held the position to the end of the window; it now
+  closes at the next open with a bar (`<reason>:late`, counted as `late_exits`). A full-stop liquidation is kept until
+  every position is closed (a position without a bar that day was dropped from the liquidation).
+- **F6, fixed (unsealed reader paths):** corporate actions v2 were returned for holdout effective dates (merger rates and
+  dividends are prices), and universe inputs (prior close, dollar volume) for any date. Actions are now returned only
+  up to the readable period (development end, or holdout end with the unseal); `universe_v2` and the inherited v1
+  `universe` are sealed by date in v2, and the v1 `universe` refuses holdout dates. **Recorded, not changed:** the v1
+  bar paths (`raw_bars`, `adjusted_bars`, `iter_bar_closes`) still return bars after 2026-11-30; they serve the M09
+  tools only and no M10 engine reads v1 bars (`require_v2_scope`).
+- **F7, recorded, not fixed (part of Q-M10A-15):** trading cessation can be "corroborated" by a gap in what was fetched:
+  bars are requested only inside a link's interval, so a Form 25 effective after a `sec-tagged` link's `valid_to`
+  finds no bar after it and closes the segment. The Part B `sessions_until` fix covers only the holdout. With
+  Q-M10A-15 option (a): cessation counts only sessions the fetched series covers (one series per link and segment).
+- **F8, fixed and corrected:** the `-100%` sensitivity of missing exits promised by the backtest docstring is now
+  computed (`net_return_missing_exits_worthless`, long positions closed by `backtest-missing-exit-v1` valued at zero).
+  Corrections of claims, recorded here rather than by editing the reports: `PART_A_REPORT.md` row A1 ("seal enforced
+  in the v1 and v2 readers", TESTED) was incomplete until F1 and F6 were fixed; its section 3 ("every v2 price path
+  calls guard_range") was checked by name only, and the behaviour is now tested; `evidence/B1_B2_SAMPLE.md` section
+  5.4 tags the subtype precision 14/17 TESTED, but it is a manual judgement (REPORTED).
+- **F9, fixed (placebo):** the placebo drew any member of the month on any day of it (a security could be drawn on a
+  day it was not a member) and its entries had no earnings or delisting exits. Each draw is now a (session, security)
+  pair from that session's members, and the security's earnings and delisting exits apply. A random entry has no
+  event of its own, so it has no contrary-event exit (a named relaxation in the module text).
+- **F10, fixed:** a cover whose R1 page failed with a 5xx and whose primary document had no dei fact was recorded for
+  ever as `parse_source=none` (skipped by every later run). It is now retried by a later run (`r1_5xx_retry`).
+- **F11, partly fixed:** the backtest's liquidity check used the last 60 bars and the last bar's close; it now uses the
+  bars in the 60 sessions before the entry and the prior SESSION's close (`no-prior-bar` otherwise). The sample-run
+  refusal now also compares real paths (`os.path.realpath`, `samefile`), but a COPY of the full store cannot be told
+  apart (recorded). Recorded, not changed: in long/short, short-sale proceeds fund longs (no margin model; named in
+  the module text); `class_key` is decided from all cover facts, including later ones (a minor look-ahead in security
+  ids; part of Q-M10A-15, `class-key-v2`); the repository owner's GitHub handle appears in three changed mission
+  records, as in many files on `main` (owner decision whether to keep it).
+- The Part B sample dry run was re-run on the fixed engines (sample store, development dates, `SAMPLE: NOT EVIDENCE`);
+  its outputs stay local in `_research_store\reports\`.

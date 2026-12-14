@@ -11,9 +11,10 @@ import os
 import shutil
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from scripts import research_stage_gate, research_unseal_holdout
-from src.research_store import holdout, stage_gate
+from src.research_store import holdout, prereg as prereg_module, stage_gate
 from src.research_store.events_m10 import EVENT_TYPES
 from src.research_store.prereg import (PREREG_RELPATH, PREREG_VERSION, RefusedRun, SAMPLE_LABEL, check_run,
                                        current_prereg_sha256, repo_root)
@@ -41,7 +42,8 @@ class TestPreregistrationDocument(unittest.TestCase):
                        stage_gate.GATE_VERSION, "**300**", "Holm-adjusted p < 0.05", "≥ 60%", "2× slippage",
                        "placebo p ≤ 0.05", "1,000 draws", "ibkr-tiered-v1", "capital-rules-draft-v1",
                        "--i-understand-this-is-one-time", "holdout-horizon-v1", "event-net-cost-v1",
-                       "vol-walk-forward-v1", "naive-abs-move-v1", "subtype-rules-v1", "event-overlap-v1"):
+                       "vol-walk-forward-v1", "naive-abs-move-v1", "subtype-rules-v1", "event-overlap-v1",
+                       prereg_module.PREREG_HASH_RULE, "--confirm-m10b-start", "--direction-from"):
             with self.subTest(needle):
                 self.assertIn(needle, self.text)
         for etype in EVENT_TYPES:
@@ -58,14 +60,26 @@ class TestPreregistrationDocument(unittest.TestCase):
         self.assertIn("no data", self.text)
 
 
+def fake_repo(tmp):
+    """A copy of the pre-registration at its committed relative path in a folder that is not a git working
+    tree; the scripts read only the committed path (`prereg.repo_root` is patched to this folder)."""
+    root = tmp.join("repo")
+    target = os.path.join(root, *PREREG_RELPATH.split("/"))
+    os.makedirs(os.path.dirname(target))
+    shutil.copyfile(PREREG, target)
+    return root, target
+
+
 class TestPreregHashAndUnseal(unittest.TestCase):
     def setUp(self):
         self.tmp = TempDir()
         self.store = self.tmp.join("research.db")
         with ResearchStoreWriter(self.store) as writer:
             writer.commit()
-        self.prereg = self.tmp.join("prereg.md")
-        shutil.copyfile(PREREG, self.prereg)
+        root, self.prereg = fake_repo(self.tmp)
+        patcher = mock.patch.object(prereg_module, "repo_root", return_value=__import__("pathlib").Path(root))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.digest = current_prereg_sha256(self.prereg)
 
     def tearDown(self):
@@ -78,7 +92,7 @@ class TestPreregHashAndUnseal(unittest.TestCase):
             writer.commit()
 
     def unseal(self, *extra, digest=None):
-        argv = ["--store", self.store, "--prereg-sha256", digest or self.digest, "--prereg-file", self.prereg, *extra]
+        argv = ["--store", self.store, "--prereg-sha256", digest or self.digest, *extra]
         return run_script(research_unseal_holdout, argv)
 
     def test_development_run_requires_the_matching_recorded_hash(self):
@@ -132,6 +146,43 @@ class TestPreregHashAndUnseal(unittest.TestCase):
             ctx = check_run(reader, run_kind="holdout", store_path=self.store, prereg_path=self.prereg)
         self.assertEqual((ctx.first_date, ctx.last_date), (holdout.HOLDOUT_START.isoformat(),
                                                            holdout.HOLDOUT_END.isoformat()))
+
+    def test_the_scripts_hash_only_the_committed_path(self):
+        # B3 review F3: no option names another file; the hash ignores CRLF vs LF (one hash per text).
+        other = self.tmp.join("other.md")
+        with open(other, "w", encoding="utf-8") as handle:
+            handle.write("any other document\n")
+        with self.assertRaises(SystemExit):
+            run_script(research_unseal_holdout, ["--store", self.store, "--prereg-sha256", self.digest,
+                                                 "--prereg-file", other, "--i-understand-this-is-one-time"])
+        with open(self.prereg, "rb") as handle:
+            data = handle.read()
+        crlf = self.tmp.join("crlf.md")
+        with open(crlf, "wb") as handle:
+            handle.write(data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        self.assertEqual(current_prereg_sha256(crlf), self.digest)
+        self.assertEqual(prereg_module.prereg_text_sha256(crlf), self.digest)
+        self.assertIsNone(prereg_module.prereg_uncommitted())          # not a git working tree: nothing to compare
+        os.remove(self.prereg)
+        self.assertIn("missing", prereg_module.prereg_uncommitted())
+
+    def test_the_committed_file_check_in_a_git_working_tree(self):
+        root = self.tmp.join("repo")
+        os.makedirs(os.path.join(root, ".git"))
+        with mock.patch.object(prereg_module.subprocess, "run",
+                               return_value=mock.Mock(returncode=0, stdout=" M " + PREREG_RELPATH + "\n")) as git:
+            self.assertIn("uncommitted", prereg_module.prereg_uncommitted(root))
+            self.assertIn("--no-optional-locks", git.call_args[0][0])
+        with mock.patch.object(prereg_module.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")):
+            self.assertIsNone(prereg_module.prereg_uncommitted(root))
+        with mock.patch.object(prereg_module.subprocess, "run", side_effect=OSError("no git")):
+            self.assertIn("not available", prereg_module.prereg_uncommitted(root))
+        self.record()
+        with mock.patch.object(prereg_module.subprocess, "run",
+                               return_value=mock.Mock(returncode=0, stdout="?? x\n")):
+            code, _, err = self.unseal("--i-understand-this-is-one-time")
+        self.assertEqual(code, 2)
+        self.assertIn("uncommitted", err)
 
     def test_a_sample_run_never_reads_the_full_store(self):
         from src.research_store import location

@@ -5,8 +5,11 @@ M10A A9: run the research engines on a LOCAL research store and write their outp
 `_research_store\\reports\\` (or --out, never inside a git working tree). OWNER-RUN ONLY: no
 workflow runs it; outputs are never published or committed (E13).
 
-    record-prereg  --store PATH                    record the pre-registration hash (M10B START ONLY)
-    event-study    --store PATH --run-kind KIND    event-study-v2 (all types, horizons 1/3/5/10)
+    record-prereg  --store PATH --confirm-m10b-start   record the pre-registration hash (M10B START ONLY;
+                   the committed file only, refused while it has uncommitted changes)
+    event-study    --store PATH --run-kind KIND    event-study-v2 (all types, horizons 1/3/5/10); a
+                   holdout run also needs --direction-from DEV.json (the development event study of the
+                   same pre-registration: each trade direction is the development sign, prereg section 5)
     backtest       --store PATH --run-kind KIND --event-study ES.json [--hypothesis ID ...] [--long-short]
 
 KIND: `sample` (Part B: a sample store only, development dates, every output labelled
@@ -52,7 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--from", dest="start", default=None)
     parser.add_argument("--to", dest="end", default=None)
     parser.add_argument("--out", default=None)
-    parser.add_argument("--prereg-file", default=None, help=argparse.SUPPRESS)   # tests only
+    parser.add_argument("--confirm-m10b-start", dest="confirm_start", action="store_true")
+    parser.add_argument("--direction-from", default=None)
     return parser
 
 
@@ -69,7 +73,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     from src.research_store import backfill_v2, engine_runner
     from src.research_store.prereg import (PREREG_RELPATH, PREREG_VERSION, RefusedRun, check_run,
-                                           current_prereg_sha256)
+                                           current_prereg_sha256, prereg_uncommitted)
     from src.research_store.reader import ResearchStoreReadError
     from src.research_store.reader_v2 import ResearchStoreReaderV2
     from src.research_store.timeutil import now_utc
@@ -81,7 +85,12 @@ def main(argv=None) -> int:
         return EXIT_REFUSED
     try:
         if args.command == "record-prereg":
-            digest = current_prereg_sha256(args.prereg_file)
+            if not args.confirm_start:
+                raise RefusedRun("record-prereg starts M10B: it needs --confirm-m10b-start")
+            problem = prereg_uncommitted()
+            if problem:
+                raise RefusedRun(problem)
+            digest = current_prereg_sha256()
             with ResearchStoreWriter(args.store) as writer:
                 new = writer.record_prereg(prereg_sha256=digest, prereg_version=PREREG_VERSION,
                                            document_name=os.path.basename(PREREG_RELPATH))
@@ -94,15 +103,20 @@ def main(argv=None) -> int:
         if args.placebo_draws < 0:
             raise RefusedRun("--placebo-draws must be >= 0")
         with ResearchStoreReaderV2(args.store) as reader:
-            ctx = check_run(reader, run_kind=args.run_kind, store_path=args.store, prereg_path=args.prereg_file)
+            ctx = check_run(reader, run_kind=args.run_kind, store_path=args.store)
             build = args.build_id or backfill_v2.latest_build(reader, args.mode)
             if not build:
                 raise RefusedRun(f"no {args.mode} security-master build in the store")
             cutoff = now_utc()
             with ResearchStoreWriter(args.store) as writer:
                 if args.command == "event-study":
+                    development = None
+                    if args.direction_from:
+                        with open(args.direction_from, encoding="utf-8") as handle:
+                            development = json.load(handle)
                     result = engine_runner.event_study(reader, writer, ctx, run_cutoff=cutoff, mode=args.mode,
-                                                       build_id=build, variant=args.variant)
+                                                       build_id=build, variant=args.variant,
+                                                       development_study=development)
                     writer.commit()
                     path = _write(out_dir, f"event-study-v2_{ctx.run_kind}", result)
                     print(f"{ctx.label} | event-study-v2: {result['event_counts'].get('attached', 0)} attached "

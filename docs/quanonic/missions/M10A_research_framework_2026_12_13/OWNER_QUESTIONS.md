@@ -128,3 +128,11 @@ at its acceptance); bars requested from 90 days before the first link, one serie
 inside the segment; `bar-validation-v2` (first bar near the requested start; `covers-asof` measured against the last
 trade before a Form 25) enforced by universe-v2. **Recommendation unchanged:** (a) before the full cover step and the
 builds; the runbook HOLD stays until then.
+
+## Additions after the B3 independent review (2026-12-14)
+
+| # | Question | Blocks | Recommendation |
+|---|---|---|---|
+| Q-M10A-15 (addendum 2) | Two more review findings belong to the same fix: trading cessation "corroborated" by a gap in what was fetched (bars are requested only inside a link's interval; review F7), and `class_key` decided from all cover facts, including later ones (a minor look-ahead in security ids) | as Q-M10A-15 | include both in option (a): cessation counts only sessions the fetched series covers; `class-key-v2` uses the cover facts knowable at each segment's start |
+| Q-M10A-16 | The draft pre-registration now counts deflated-Sharpe trials under every recorded hash (it said "the current hash only", which let a new hash restart the count; review F3) | M10B pre-registration | confirm the conservative count (E10: every variant is counted) when M10B is planned |
+| Q-M10A-17 | The repository owner's GitHub handle appears in three changed mission records (the M09 checkpoint and commit record, the M10A mission prompt), as in many files already on `main` | nothing | keep: it is the public handle of the repository itself; remove it only by a separate, owner-approved change across all records |
