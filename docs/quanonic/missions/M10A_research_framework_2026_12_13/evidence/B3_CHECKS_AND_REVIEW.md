@@ -104,7 +104,7 @@ securities; the run times are within 10% of Part B's.
 The staged change set was written to a candidate commit object `9cb9ba5` (`git write-tree` + `git commit-tree`, no
 branch moved; tree `f9e25eb7ca546464f5899fd5e0fcdf776f881153`). `git merge-tree --write-tree origin/main 9cb9ba5`
 gives the same tree (`origin/main` `689c998` is already merged). Prepare: 1,262 entries, 1,212 written, 50
-filtered, no problems (18 notes: older records on `main` that name a `C:\Users\` path; none in the M10A folder);
+filtered, no problems (18 notes: older records already on `main` that contain an absolute Windows user-profile path; none in the M10A folder);
 pip exit 0 with the constraints. Run (TESTED):
 
 | Ran | Result | Non-ok | Collision check | Time |

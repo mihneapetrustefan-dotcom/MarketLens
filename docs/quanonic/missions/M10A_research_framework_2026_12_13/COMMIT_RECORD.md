@@ -9,7 +9,8 @@ owner types exactly `APPROVE M10A PUSH`.
 | 2 | `0bdcd9f` | `M10A Part A: security master v2, universe-v2, event-study-v2, backtest-v2, prereg and seal` | 62 | both `…@users.noreply.github.com` (VERIFIED after the commit) | parent `babd5b4`; tree `9c64f3b30e8b7f5f44b6a8d5a0a89a9f396bbc68`; Co-Authored-By trailer |
 | 3 | `edb7edf` | `M10A Part B: G1 addendum (subtype-scope-v2), live-sample fixes, sample verifications` | 22 | both noreply (VERIFIED) | parent `0bdcd9f`; pre-commit scan `--cached` 0 hits; Co-Authored-By trailer |
 | 4 | `4884de6` | `Merge origin/main into quanonic-m10a-research-framework (M10A B3.1)` | — | both noreply (VERIFIED) | parents `edb7edf`, `689c998`; no conflict; tree `5533136f` = CI-parity run 1 |
-| 5 | the B3 commit | `M10A B3: independent review fixes (seal, holdout direction, prereg binding, backtest actions and exits) and records` | 25 | checked after the commit (row in the next commit) | parent `4884de6`; = candidate `9cb9ba5` (CI-parity run 2) plus 5 records |
+| 5 | `e3b680e` | `M10A B3: independent review fixes (seal, holdout direction, prereg binding, backtest actions and exits) and records` | 25 | both noreply (VERIFIED after the commit) | parent `4884de6`; = candidate `9cb9ba5` (CI-parity run 2) plus 5 records; Co-Authored-By trailer |
+| 6 | the records commit | `M10A records: B3 commit checks` | 3 | checked before the push (pre-push summary) | parent `e3b680e`; mission records only |
 
 ## Commit 2 checks (2026-12-13, VERIFIED)
 
@@ -35,3 +36,15 @@ owner types exactly `APPROVE M10A PUSH`.
 - **After the run.** Five records state the results: `00_MISSION_REPORT.md`, `evidence/B3_CHECKS_AND_REVIEW.md`,
   `POSTFLIGHT_HASHES.md`, `CHECKPOINT.md` and this file. The commit must equal the candidate plus exactly those five
   (`git diff --name-only 9cb9ba5 <commit>`); the result is recorded in the next records commit.
+
+## Commit 5 checks after the commit (VERIFIED)
+
+- `git diff --name-only 9cb9ba5 e3b680e` lists exactly the 5 records; all 35 blob ids of `POSTFLIGHT_HASHES.md` §B.3
+  equal `git rev-parse e3b680e:<path>` (0 mismatches). Author and committer `…@users.noreply.github.com`.
+- **A process slip, recorded.** The second pre-commit scan (`--cached`, 25 files, 1,436 added lines) reported one hit,
+  `never:absolute_user_path` in `evidence/B3_CHECKS_AND_REVIEW.md` line 107, and the commit command ran before the hit
+  was reviewed (the scan's exit status was hidden by a pipe). The hit is a false positive: the line described the
+  CI-parity notes with the bare prefix `C:\` + `Users\`, with no user name (checked: the local user name does not
+  occur in it). Commit 6 rewords the line, so the pushed range carries no such line in its final state; commit
+  `e3b680e` is local and keeps it in its history.
+- Branch: 5 commits ahead of `origin/main` `689c998`, 0 behind; nothing pushed.

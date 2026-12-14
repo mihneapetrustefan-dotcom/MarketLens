@@ -72,7 +72,7 @@
 
 1. DONE: staged (23 paths), scan 0 hits, candidate `9cb9ba5`, CI parity run 2: 7,640 ran, only the known
    capture-lock non-ok, collisions exit 0.
-2. Records of run 2 (evidence §8, the mission report, `POSTFLIGHT_HASHES.md` Part B, `COMMIT_RECORD.md`, this file);
-   the local commit (noreply check; it must equal the candidate plus those records only).
+2. DONE: the B3 commit `e3b680e` (candidate + 5 records, 0 blob mismatches, noreply yes/yes) and the records commit
+   (`COMMIT_RECORD.md`, this file, one reworded evidence line).
 3. The zip of the mission folder in `$env:USERPROFILE\Documents\marketlens\` (scanned), its path reported.
 4. The pre-push summary; wait for exactly `APPROVE M10A PUSH`; then push and `gh pr create` (never merge).
