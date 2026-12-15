@@ -6,7 +6,7 @@
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m09-data-expansion` (from `origin/main` `3887c45`; tracks `origin/main`, see `COMMIT_RECORD.md`) |
-| Status | Part A committed (`f462a73`). G1 passed (owner addendum, 2026-12-09). Part B committed (`ec4f6b0`), merged with `origin/main` (`e319523`), review fixes committed (`d7f1f1e`), CI parity run 2 passed (the known non-ok only), records committed. **Waiting for exactly `APPROVE M09 PUSH`.** Nothing pushed |
+| Status | Part A committed (`f462a73`). G1 passed (owner addendum, 2026-12-09). Part B committed (`ec4f6b0`), merged with `origin/main` (`e319523`), review fixes committed (`d7f1f1e`), CI parity run 2 passed (the known non-ok only), records committed. Owner typed `APPROVE M09 PUSH` (2026-12-10). **Branch pushed (`c46da3d`) and PR mihneapetrustefan-dotcom/MarketLens#7 opened into `main`; not merged (never merged by Claude).** Next: the owner's checklist in the PR body, item 1 before the merge |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m09_helpers\` (`ci_parity_m09.py`, `baseline_m09.py`; Part B scripts and outputs in `partB\`); CI-parity workspaces in `_m09_ci_parity\`; sample store `_research_store\sample\` |
 | Next step | see the last row below |
 
@@ -64,5 +64,8 @@
 | B5 fixes commit | DONE (VERIFIED) | `d7f1f1e` `M09 B5: independent review fixes and record corrections` (15 files, parent `e319523`); staged scan 0 hits; noreply PASS. `COMMIT_RECORD.md` |
 | B5.2 CI parity run 2 | DONE (VERIFIED) | on `d7f1f1e` (its own tree `2ef9cbdf` = merged with `origin/main` `dd62954`): **7,476 tests, 1 non-ok = the known Windows capture-lock test, 155 skipped; registry collisions exit 0**; +3 = the three new tests. Run 1 on `e319523`: 7,473, the same non-ok. `evidence/B5_VERIFICATION.md` |
 | B5.8 report and records | DONE | `00_MISSION_REPORT.md`, `evidence/B5_VERIFICATION.md`, `COMMIT_RECORD.md`, `POSTFLIGHT_HASHES.md` (Part B), this file; in the records commit (id in `COMMIT_RECORD.md`) |
-| B5.5 pre-push summary | NEXT | shown to the owner; then wait for exactly `APPROVE M09 PUSH`. After it: `git push -u origin quanonic-m09-data-expansion`, `gh pr create` with the B5.7 checklist (item 0 first); never merge |
+| B5.5 pre-push summary | DONE | shown to the owner; the owner typed exactly `APPROVE M09 PUSH` (2026-12-10) |
+| B5.6 push and PR | DONE | 2026-12-10 16:06 UTC: `git fetch` first showed `origin/main` moved `dd62954` -> `751b169` (6 automated run commits: `docs/index.html` and one article archive only; the branch touches neither; `git merge-tree` clean). The approved commits were pushed unchanged: `git push -u origin quanonic-m09-data-expansion` (remote head `c46da3d`); `gh pr create` opened mihneapetrustefan-dotcom/MarketLens#7, base `main`, state open, mergeable. Details in `COMMIT_RECORD.md` B5.6 |
+| B5.7 PR checklist | DONE | in the PR body, items 0-6 in the B5.7 order (item 0 from the owner addendum) |
+| Merge | OWNER | never by Claude; item 1 (`DB_ENCRYPTION_KEY` secret and USB backup) comes **before** it |
 | D15 | POST-MERGE OWNER CHECK | the 2026-12-13 `pipeline.yml` run has not happened (today 2026-12-09). Read-only: the latest scheduled run (2026-12-09 14:30 UTC, success) has no HTTP 403 in its log |

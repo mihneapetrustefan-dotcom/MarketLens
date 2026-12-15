@@ -9,12 +9,31 @@ reads what it writes (D2, A7).
     --plan                 dry run: requests, time and storage per source, and the free-disk
                            check. NO call is made and no store is opened.
     --status               progress: row counts per table and checkpoint states (counts only).
-    --source SOURCE        one of: sec, sec-symbology, alpaca-assets, alpaca-news, alpaca-bars,
-                           alpaca-actions (see RUNBOOK_RESEARCH_BACKFILL.md for the order).
-    --from / --to          the period (YYYY-MM-DD; default 2016-01-01 to today, D4).
+    --source SOURCE        M09: sec, sec-symbology, alpaca-assets, alpaca-news, alpaca-bars (SUPERSEDED by
+                           alpaca-bars-v2: do not run), alpaca-actions.
+                           M10A (research-store-v2, src/research_store/backfill_v2.py): sec-listing-forms,
+                           security-master-build, alpaca-bars-v2, alpaca-actions-v2, universe-v2-build,
+                           sec-subtype-docs (see RUNBOOK_RESEARCH_BACKFILL.md in the M10A folder for the order).
+    --migrate              open the store once with the writer: the additive research-store-v2 migration
+                           (idempotent; also done by every v2 source). No request.
+    --from / --to          the period (YYYY-MM-DD; default 2016-01-01 to today, D4). For the v2 sources the
+                           default end is 2026-11-30 and a later end is refused (E9: nothing after it is
+                           used in M10); sec-listing-forms starts its quarter indexes at 1996-01-01.
+    --mode MODE            v2: strict (default) or static-reference (a named relaxation): the master build
+                           to make or to use.
+    --build-id ID          v2: the master build to use (default: the latest build of --mode).
+    --steps LIST           sec-listing-forms only: index,submissions,cover (default all three).
+    --minute-pairs @FILE   alpaca-bars-v2 only: fetch MINUTE bars for `security_id,symbol,YYYY-MM-DD` lines
+                           (on demand, entry variants A and C) instead of daily bars.
+    --limit N              sec-subtype-docs only: at most N documents (the Part B sample: about 20).
+                           sec-subtype-docs (`subtype-scope-v2`) fetches only 8-Ks of universe-v2 members on the
+                           decision session: run it AFTER universe-v2-build; it prints the exact target count
+                           (`"step": "scope"`) before its first request.
     --sample LIST          a comma-separated sample: `SYMBOL`, `SYMBOL:CIK` or `CIK:<digits>`
                            (or `@file` with one entry per line). Writes go to the SAMPLE store
-                           and the D11 budgets apply (SEC 2,000, Alpaca 1,500 requests).
+                           and the D11 budgets apply (SEC 2,000, Alpaca 1,500 requests). For the v2
+                           sources the E14 caps apply CUMULATIVELY over every v2 run of the sample
+                           store (SEC 1,000, Alpaca 500 requests in all).
     --resume               continue a run that stopped (a checkpoint not `done`). Without it a
                            source with unfinished checkpoints is refused, so a resume is always
                            deliberate. Finished windows are never requested again.
@@ -48,17 +67,21 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from src.research_store import location, local_secrets, sizing  # noqa: E402
+from src.research_store import backfill_v2, location, local_secrets, sizing  # noqa: E402
 from src.research_store.http import TransportError, VendorStop  # noqa: E402
 from src.research_store.rate_limit import BudgetExceeded, RequestBudget  # noqa: E402
 
-SOURCES = ("sec", "sec-symbology", "alpaca-assets", "alpaca-news", "alpaca-bars", "alpaca-actions")
+SOURCES_V1 = ("sec", "sec-symbology", "alpaca-assets", "alpaca-news", "alpaca-bars", "alpaca-actions")
+SOURCES = SOURCES_V1 + backfill_v2.SOURCES_V2
 #: The checkpoint `source` names each CLI source writes (for the --resume refusal).
 CHECKPOINT_PREFIX = {"sec": "sec-edgar", "sec-symbology": "sec-submissions", "alpaca-assets": "alpaca-assets",
                      "alpaca-news": "alpaca-news", "alpaca-bars": "alpaca-bars", "alpaca-actions": "alpaca-actions"}
 #: D11 / §B1 hard caps for a sample run (per run, per vendor).
 SAMPLE_BUDGETS = {"sec": 2000, "alpaca": 1500}
+#: M10A E14: hard caps for the v2 sources on a sample store, CUMULATIVE over every v2 run of that store.
+SAMPLE_BUDGETS_V2 = {"sec": 1000, "alpaca": 500}
 DEFAULT_START = "2016-01-01"
+V2_LAST_DAY = "2026-11-30"
 SYMBOLS_PER_REQUEST = 100
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_SECRET, EXIT_BUDGET, EXIT_VENDOR, EXIT_INTERRUPTED = 0, 1, 2, 3, 4, 5, 130
@@ -169,6 +192,15 @@ def run_plan(args, sample) -> int:
     print(f"  total storage {sizing.human_bytes(result['total_stored_bytes'])}; required free "
           f"{sizing.human_bytes(result['required_free_bytes'])}; free on the store drive "
           f"{sizing.human_bytes(disk['free_bytes'])}: {'ENOUGH' if disk['enough'] else 'NOT ENOUGH'}")
+    v2 = backfill_v2.plan_v2(start.isoformat(), min(end.isoformat(), V2_LAST_DAY), n, mode=args.mode)
+    print(f"PLAN research-store-v2 sources (M10A; ESTIMATES from SECURITY_MASTER_V2_DESIGN.md, NOT VERIFIED; "
+          f"SEC 8/s, Alpaca 150/min; mode {args.mode})")
+    for name, entry in v2.items():
+        label = "total" if name == "_total" else name
+        extra = f"   daytime sessions {entry['daytime_sessions']}" if name == "_total" else ""
+        was = f"   (was {entry['was']:,})" if entry.get("was") else ""
+        print(f"  {label:22} requests {entry['requests']:>10,}{was}   time {sizing.human_seconds(entry['seconds']):>12}"
+              f"{extra}   ({entry['basis']})")
     print("  no request was made; no store was opened")
     return EXIT_OK
 
@@ -185,6 +217,20 @@ def run_status(args, sample) -> int:
     except ResearchStoreReadError as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    return EXIT_OK
+
+
+def run_migrate(args, sample) -> int:
+    """The additive research-store-v2 migration (idempotent; the writer runs it on open). No request."""
+    from src.research_store.writer import ResearchStoreWriter
+    store = args.store or str(location.sample_store_path() if sample or args.sample_store else location.full_store_path())
+    try:
+        with ResearchStoreWriter(store) as writer:
+            writer.commit()
+    except location.ResearchStoreLocationError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    emit({"migrate": "research-store-v2", "status": "done"})
     return EXIT_OK
 
 
@@ -247,7 +293,88 @@ def _universe_symbols(store) -> List[str]:
     return symbols
 
 
+def _v2_cap(args, sample, writer, vendor: str) -> Optional[int]:
+    """The request cap of a v2 run: --max-requests, and on a sample store the E14 cap minus what earlier v2
+    runs of that store used (cumulative; refused when nothing is left)."""
+    cap = args.max_requests
+    if sample or args.sample_store:
+        from src.research_store.reader_v2 import ResearchStoreReaderV2
+        with ResearchStoreReaderV2(writer.path) as reader:
+            used = reader.requests_used_by(s for s, v in backfill_v2.VENDOR_OF.items() if v == vendor)
+        left = SAMPLE_BUDGETS_V2[vendor] - used
+        if left <= 0:
+            raise Refused(f"the E14 {vendor} cap for this sample store is used up")
+        cap = left if cap is None else min(cap, left)
+    return cap
+
+
+def run_source_v2(args, sample, ctx, writer, run_id, totals) -> None:
+    start, end = args.start, args.end
+    source = args.source
+    vendor = backfill_v2.VENDOR_OF[source]
+    budget = RequestBudget(vendor, _v2_cap(args, sample, writer, vendor)) if vendor else None
+    ctx["budget"] = budget
+    cik_filter = None
+    if sample and source in ("sec-listing-forms", "sec-subtype-docs", "alpaca-bars-v2"):
+        cik_filter = {e["cik"] for e in sample if e["cik"]} or None
+        if cik_filter is None:
+            raise Refused("a v2 sample needs CIKs (SYMBOL:CIK or CIK:<digits>)")
+    collect = lambda record: (emit(record), backfill_v2._add(totals, {k: v for k, v in record.items()
+                                                                      if k not in ("scope",)}))
+    try:
+        if source == "sec-listing-forms":
+            steps = tuple(x.strip() for x in (args.steps or ",".join(backfill_v2.LISTING_STEPS)).split(",") if x.strip())
+            if not steps or set(steps) - set(backfill_v2.LISTING_STEPS):
+                raise Refused("--steps is a comma list of index, submissions, cover")
+            backfill_v2.listing_forms(_sec_client(ctx, budget), writer, start=start, end=end, run_id=run_id,
+                                      emit=collect, cik_filter=cik_filter, steps=steps)
+        elif source == "security-master-build":
+            backfill_v2.master_build(writer, mode=args.mode, run_id=run_id, emit=collect)
+        elif source == "alpaca-actions-v2":
+            client, _source = _alpaca_source(ctx, budget)
+            backfill_v2.actions(client, writer, start=start, end=end, run_id=run_id, emit=collect)
+        elif source == "alpaca-bars-v2":
+            client, _source = _alpaca_source(ctx, budget)
+            if args.minute_pairs:
+                from src.research_store.bars_v2 import fetch_minute_bars
+                if not args.minute_pairs.startswith("@"):
+                    raise Refused("--minute-pairs takes @FILE")
+                with open(args.minute_pairs[1:], encoding="utf-8") as handle:
+                    pairs = backfill_v2.parse_minute_pairs(handle)
+                collect({"source": "alpaca-bars-v2", "step": "minute",
+                         **fetch_minute_bars(client, writer, pairs=pairs, run_id=run_id)})
+            else:
+                targets = _with_build(writer, args, lambda reader, build: backfill_v2.bars_targets(
+                    reader, mode=args.mode, build_id=build, start=start, end=end, cik_filter=cik_filter))
+                backfill_v2.bars(client, writer, targets=targets, run_id=run_id, emit=collect)
+        elif source == "sec-subtype-docs":
+            targets, scope = _with_build(writer, args, lambda reader, build: backfill_v2.subtype_scope(
+                reader, mode=args.mode, build_id=build, start=start, end=end, cik_filter=cik_filter))
+            emit({"source": "sec-subtype-docs", "step": "scope", "mode": args.mode, **scope,
+                  "limit": args.limit})    # the exact count, before any request (Ctrl+C here costs nothing)
+            targets = targets[:args.limit] if args.limit else targets
+            backfill_v2.subtype_documents(_sec_client(ctx, budget), writer, targets=targets, run_id=run_id,
+                                          emit=collect)
+        elif source == "universe-v2-build":
+            build = _with_build(writer, args, lambda reader, build: build)
+            backfill_v2.universe(writer, mode=args.mode, build_id=build, start=start, end=end, run_id=run_id,
+                                 emit=collect)
+    except backfill_v2.BackfillRefused as exc:
+        raise Refused(str(exc)) from None
+
+
+def _with_build(writer, args, use):
+    from src.research_store.reader_v2 import ResearchStoreReaderV2
+    with ResearchStoreReaderV2(writer.path) as reader:
+        build = args.build_id or backfill_v2.latest_build(reader, args.mode)
+        if not build:
+            raise Refused(f"no {args.mode} security-master build: run --source security-master-build first")
+        return use(reader, build)
+
+
 def run_source(args, sample, ctx, writer, run_id, totals) -> None:
+    if args.source in backfill_v2.SOURCES_V2:
+        return run_source_v2(args, sample, ctx, writer, run_id, totals)
     start, end = parse_day(args.start), parse_day(args.end)
     vendor = "sec" if args.source.startswith("sec") else "alpaca"
     cap = args.max_requests if args.max_requests is not None else (SAMPLE_BUDGETS[vendor] if sample else None)
@@ -320,8 +447,14 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--plan", action="store_true")
     mode.add_argument("--status", action="store_true")
     mode.add_argument("--source", choices=SOURCES)
-    parser.add_argument("--from", dest="start", default=DEFAULT_START)
-    parser.add_argument("--to", dest="end", default=date.today().isoformat())
+    mode.add_argument("--migrate", action="store_true")
+    parser.add_argument("--from", dest="start", default=None)
+    parser.add_argument("--to", dest="end", default=None)
+    parser.add_argument("--mode", dest="mode", choices=("strict", "static-reference"), default="strict")
+    parser.add_argument("--build-id", default=None)
+    parser.add_argument("--steps", default=None)
+    parser.add_argument("--minute-pairs", default=None)
+    parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--sample", default=None)
     parser.add_argument("--sample-store", action="store_true", help="--status of the sample store")
     parser.add_argument("--resume", action="store_true")
@@ -335,7 +468,16 @@ def main(argv=None, *, transport=None, sec_contact=None, alpaca_keys=None, sec_l
          alpaca_limiter=None, sleep=None) -> int:
     """`transport`, secrets, limiters and `sleep` are injected by tests; the owner run uses the real ones."""
     args = build_parser().parse_args(argv)
+    v2 = args.source in backfill_v2.SOURCES_V2
+    if args.start is None:
+        args.start = backfill_v2.LISTING_START if args.source == "sec-listing-forms" else DEFAULT_START
+    if args.end is None:
+        args.end = V2_LAST_DAY if v2 else date.today().isoformat()
     try:
+        if v2 and args.end > V2_LAST_DAY:
+            raise Refused("the v2 sources use nothing after 2026-11-30 (E9)")
+        if args.limit is not None and args.limit < 1:
+            raise Refused("--limit must be at least 1")
         sample = parse_sample(args.sample)
         if args.max_requests is not None and args.max_requests < 1:
             raise Refused("--max-requests must be at least 1")
@@ -348,6 +490,8 @@ def main(argv=None, *, transport=None, sec_contact=None, alpaca_keys=None, sec_l
             return run_plan(args, sample)
         if args.status:
             return run_status(args, sample)
+        if args.migrate:
+            return run_migrate(args, sample)
     except Refused as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -361,7 +505,8 @@ def main(argv=None, *, transport=None, sec_contact=None, alpaca_keys=None, sec_l
         return EXIT_USAGE
     totals: dict = {}
     with writer:
-        unfinished = writer.unfinished_scopes(CHECKPOINT_PREFIX[args.source])
+        prefixes = backfill_v2.CHECKPOINT_SOURCES.get(args.source) or (CHECKPOINT_PREFIX[args.source],)
+        unfinished = [scope for prefix in prefixes for scope in writer.unfinished_scopes(prefix)]
         if unfinished and not args.resume:
             print(f"REFUSED: {len(unfinished)} unfinished window(s) of {args.source} from an earlier run; "
                   f"pass --resume to continue them", file=sys.stderr)

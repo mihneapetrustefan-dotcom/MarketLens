@@ -5986,3 +5986,163 @@ entry corrects it where the review found it wrong.
   - `.gitignore` has no rule for a renamed copy of the research store (`*.db`) or SQLite sidecar files inside the
     working tree. The store lives outside the repository by design and publication refuses it, but nothing scans
     tracked files for the store marker.
+
+## 2026-12-13 — M10A Part A: research framework (security master v2, universe-v2, engines, seal) (local work; not pushed, not deployed)
+
+- **Scope (implemented, TESTED on synthetic fixtures only; not run on real data, not deployed):** research-store-v2
+  (17 additive tables), the point-in-time security master, as-of bars v2, actions v2, returns and delisting returns,
+  universe-v2, M10 events and subtypes, event-study-v2, backtest-v2 with IBKR Tiered costs, the pre-registration, the
+  holdout seal and unseal tool, the Stage B gate, research-data-quality-v2 and the local "Research (local)" owner-view
+  section. No vendor call was made in Part A. Synthetic-fixture success is not evidence of real-market value.
+- **Recorded, not fixed:**
+  - `research-data-quality-v1` still checks day-to-day price jumps over the whole store; with the seal it reads only
+    development dates, so a jump that spans 2025-11-30 is not checked (v2 does not repeat the v1 jump check).
+  - `universe-v2-build` evaluates every security per session with per-date queries; its CPU time on the full store is
+    NOT VERIFIED (the runbook says so). A slow build is resumable per day.
+  - Security-master cessation evidence (trading stopped) uses bars up to 2025-11-30 only, so a delisting inside the
+    holdout is corroborated by SEC forms alone.
+  - Not modelled in backtest-v2: short borrow fees and availability (long/short is secondary only); the exchange fee
+    is an assumption of 0.0030 USD a share (NOT VERIFIED); FINRA TAF is applied at the published rate although a fee
+    holiday was announced for October–December 2026 (NOT VERIFIED).
+  - NOT VERIFIED until the Part B sample: CERT* certification forms as listing evidence, the Form 25 effective date
+    (+10 days), the R1 cover page for `dei` values, the stock-dividend semantics and the worthless-removal and unit
+    fields of the vendor's corporate actions.
+  - The M09 runbook (`missions/M09_data_expansion_2026_12_08/RUNBOOK_RESEARCH_BACKFILL.md`) still lists the unscoped
+    `alpaca-bars` step; it was left unchanged as an M09 record. The M10A runbook supersedes it and the CLI help marks
+    the source SUPERSEDED (owner question Q-M10A-14).
+
+## 2026-12-13 — M10A Part B: findings of the live sample (local work; not pushed, not deployed)
+
+- **Finding F-B1, recorded, not fixed (owner question Q-M10A-15; VERIFIED on the Part B sample store, SAMPLE: NOT
+  EVIDENCE of market-wide rates):** `security-master-v2` attributes every 8-A12B, CERT\*, Form 25 / 25-NSE and 15-\*
+  of a CIK to its common stock, but large issuers file them mostly for notes and preferred shares (132 Form 25 /
+  25-NSE in the sample against about 11 common-stock delistings). Result in the strict sample build: false
+  delistings (JPM, PG, XOM, Sprint) and the note exchange taken as the common stock's (AAPL, MSFT, BKNG). The R1 cover
+  parser (`dei-cover-v1`) misaligns multi-class covers (XOM: no class title in 43 of 43 rows, so `uncertain` and no
+  link; PG: no exchange before 2024-08); the symbols `*` and a replacement character became links; `class-key-v1`
+  splits META on the par-value wording. The runbook now holds the cover step, the master builds and everything after
+  them until Q-M10A-15 is resolved. The Form 25 + 10-day effective date is consistent with the five acquisitions of
+  the sample.
+- **Fixed in Part B (TESTED):**
+  - universe-v2 member and count rows left the master build id out of their fact hash, so a universe built again
+    under a newer master build was dropped as duplicates and reads by build were incomplete; the hash now covers the
+    build id (no real store held such rows);
+  - one SEC document answering HTTP 5xx on every attempt (measured: an R1 page, HTTP 504) stopped the cover step on
+    every resume; `server-error-skip-v1` gives an R1 page one 5xx back-off then reads the primary document, skips a
+    document that still fails without writing a fact, and stops after three in a row (also for subtype documents);
+    403, 429 and network-error stops are unchanged.
+- **Changed by the owner's G1 addendum (TESTED):** `subtype-scope-v2` fetches subtype documents only for 8-Ks of
+  universe-v2 members on the decision session, after universe-v2-build (estimate ≈53,300 strict requests, was
+  ≈165,000); holdout filings wait for the one-time unseal (≈8,300 requests, estimate).
+- **Further Part B sample findings (2026-12-14; VERIFIED on the sample store, SAMPLE: NOT EVIDENCE of market-wide
+  rates):**
+  - **Fixed (TESTED):** `delisting-corroborated-v1` read trading cessation from bars the build cannot see: the master
+    reads bars up to 2025-11-30 (the seal), so a Form 25 dated in the holdout found "no bar in 5 sessions" and was
+    corroborated (sample: two false PG ends in 2026). Cessation now needs the 5 sessions to end on or before the last
+    development day (or an explicit later limit). This contradicted the Part A note above, which says holdout
+    delistings are corroborated by SEC forms alone. Sample builds made before the fix are superseded by later builds.
+  - **F-B2, recorded, not fixed (part of Q-M10A-15):** with a wrong open segment (F-B1: an 8-A12B of Sprint notes in
+    2024), the bars of Sprint's link `S` were requested as of 2026-11-30 and the vendor returned SentinelOne's bars
+    (from 2021-06-30); `bar-validation-v1` passed them, because a segment with an unknown start skips the start check
+    and no check compares the first bar with the requested start. The vendor `asof` itself is correct (minute bars
+    of `S` on 2020-03-31 are Sprint's full session; on 2021-06-30 SentinelOne's IPO day). Proposed with Q-M10A-15: a
+    validation check that the first bar is within 5 sessions of the requested start when the security was listed
+    then, and one series per (link, segment) with `asof` inside that segment.
+  - Recorded: SEC's current ticker list (static-reference candidates) is class-blind: JPM's preferred and ETN symbols
+    (`JPM-PC`, `VYLD`, `AMJB`) became candidates for the common stock; a symbol with a hyphen gets HTTP 400 from the
+    vendor, which stops the bars run (fail closed, resumable, but the same target stops every resume).
+  - Recorded: the vendor's corporate actions v2 hold almost no mergers or symbol changes in the sampled months before
+    2020-04 (none for CELG 2019-11, TWX 2018-06, PCLN to BKNG 2018-02), nor Sprint's 2020-04 merger; their delisting
+    returns are missing with a named reason (never imputed).
+  - Recorded: `--minute-pairs` takes (security, symbol, session) as given and does not check them against the master;
+    the sample store holds one deliberate reused-ticker probe (`SHLD` on 2024-06-03, a later instrument, stored under
+    the Sears security id). The engines do not read minute bars in M10A.
+  - **F-B3, recorded, not fixed (part of Q-M10A-15):** `bar-validation-v1` outcomes are not enforced for `sec-tagged`
+    links (universe-v2 and the engines never read them), although the A3 module text said the universe uses only
+    validated links (text corrected in Part B). Enforcing the check as it stands would cause survivorship bias: the
+    bars target of a delisted security takes `asof` = the day before `listed_to`, and `listed_to` is the Form 25
+    effective date (filing + 10 days), after the last trade, so `covers-asof` failed for CELG, XLNX, ATVI, CTXS, TWTR,
+    JCP and RAD in the sample. Sample consequences of the three findings together: META counted twice (2,725
+    strict member-days over 2,492 sessions; the class-key split), and Sprint a static-reference member on 391
+    sessions from 2024-05 with SentinelOne's bars (F-B2).
+  - Measured on the sample (CPU, no request): universe-v2-build over the 2,492 development sessions took 95 s
+    (strict) and 111 s (static-reference) for 32 securities, about 1.2 ms per security and session; a linear
+    extrapolation to 10,000 securities is about 8 hours (NOT VERIFIED; resumable per day).
+  - **F-B4, recorded, not fixed (part of Q-M10A-15):** in strict mode a company listed before the evidence window that
+    files no 8-A12B in it (sample: XLNX, CTXS) has only a `listed-before-evidence` segment, knowable when its
+    delisting is proven, and a dei cover opens a segment only for a CIK with no segment at all: such companies are
+    never strict members while they trade (survivorship bias against later-acquired companies). F-B4b: bars are
+    requested from the link start, so every security waits about 50 sessions for the 50-of-60 lookback after its
+    first link (MSFT not a member on 2019-11-21); prices before the link are knowable and could be requested.
+  - Measured (manual judgement of 17 sample documents): `subtype-rules-v1` precision 14 of 17 (5.02: 11 of 13; 1.01:
+    3 of 4). Errors: "Named Executive Officers" read as an appointment (KO), board-leadership changes not covered
+    (ORLY), disposition agreements not covered (GE); the complete submission includes exhibits (3 of 17 sections ran
+    into them). Candidate `subtype-rules-v2` (owner decision).
+
+## 2026-12-14 — M10A B3: independent read-only review of `origin/main..HEAD` (findings and fixes)
+
+An independent read-only review of the four M10A commits found no blocking breach: no guard weakened, no workflow
+changed, research data local, the production pipeline reading no research data, no secret. Its should-fix findings
+were checked against the code and fixed with tests before the push (`tests/research_store/test_m10a_review_fixes.py`,
+17 tests; all 17 fail or error on the code before the fix: 3 on the behaviour itself, 14 because the parameters
+and functions they use came with the fix; the reviewer's own inline runs showed those behaviours).
+
+- **F1, fixed (seal):** `holdout._d` accepted any text `date.fromisoformat` accepts (`20251130`, `2025-W48-7`) while
+  the readers compared the raw text in SQL, so `daily_bars_v2(sid, '2025-11-01', '20251130')` passed the check and
+  returned holdout bars. Text dates must now be canonical `YYYY-MM-DD` (refused otherwise, start included), and the
+  daily, minute and v1-labelled bar paths check every returned row again (`holdout.guard_rows`). No caller passed such
+  a form; the CLIs check their own dates.
+- **F2, fixed (holdout direction):** the holdout event study chose the trade direction d from holdout rows, although
+  the pre-registration (section 5) defines d as the sign of the development CAAR; a holdout run could "confirm" a
+  flipped hypothesis. A holdout event study now needs `--direction-from` (the development event study of the same
+  hash and mode) and never re-chooses d; a direction hypothesis without a development d is not evaluated on the
+  holdout; a holdout backtest refuses a study without development directions or of another hash.
+- **F3, fixed (pre-registration binding):** the suppressed "tests only" option `--prereg-file` of
+  `research_engines.py` and `research_unseal_holdout.py` let any document's hash be recorded, checked and unsealed.
+  The option is removed (tests patch the repository root instead); the hash is `prereg-hash-v1` (CRLF written as LF,
+  so one committed text has one hash on every checkout, the trap `.gitattributes` documents for another file);
+  `record-prereg` needs `--confirm-m10b-start` and, like the unseal, refuses while the committed file has uncommitted
+  changes (`git status`; a failing git refuses; code run from a copy that is not a git working tree is not checked).
+  The deflated-Sharpe trial count now counts every non-sample variant under every recorded hash (it restarted with
+  each new hash); the draft pre-registration text is aligned and marked for the architect to confirm.
+- **F4, fixed (backtest corporate actions):** `backtest-v2` traded raw bars without actions: a 2:1 split tripped the
+  wide stop and booked -50%; dividends were never credited; SPY buy-and-hold was price-only; a split in the 20-session
+  lookback inflated the volatility estimate. Open positions now take `return-convention-v1` effects at the open of
+  the effect session (`returns_v2.holding_effect`, shared rules with the event study): splits rescale shares, entry
+  and stop; cash dividends are credited (a short pays them); a merger or redemption closes at the documented
+  consideration; an effect without a documented value closes at the last close and is counted. The volatility uses
+  action-adjusted returns; SPY is a total return. Costs are charged on a consideration exit (conservative).
+- **F5, fixed (exits):** a missing bar on the planned exit session held the position to the end of the window; it now
+  closes at the next open with a bar (`<reason>:late`, counted as `late_exits`). A full-stop liquidation is kept until
+  every position is closed (a position without a bar that day was dropped from the liquidation).
+- **F6, fixed (unsealed reader paths):** corporate actions v2 were returned for holdout effective dates (merger rates and
+  dividends are prices), and universe inputs (prior close, dollar volume) for any date. Actions are now returned only
+  up to the readable period (development end, or holdout end with the unseal); `universe_v2` and the inherited v1
+  `universe` are sealed by date in v2, and the v1 `universe` refuses holdout dates. **Recorded, not changed:** the v1
+  bar paths (`raw_bars`, `adjusted_bars`, `iter_bar_closes`) still return bars after 2026-11-30; they serve the M09
+  tools only and no M10 engine reads v1 bars (`require_v2_scope`).
+- **F7, recorded, not fixed (part of Q-M10A-15):** trading cessation can be "corroborated" by a gap in what was fetched:
+  bars are requested only inside a link's interval, so a Form 25 effective after a `sec-tagged` link's `valid_to`
+  finds no bar after it and closes the segment. The Part B `sessions_until` fix covers only the holdout. With
+  Q-M10A-15 option (a): cessation counts only sessions the fetched series covers (one series per link and segment).
+- **F8, fixed and corrected:** the `-100%` sensitivity of missing exits promised by the backtest docstring is now
+  computed (`net_return_missing_exits_worthless`, long positions closed by `backtest-missing-exit-v1` valued at zero).
+  Corrections of claims, recorded here rather than by editing the reports: `PART_A_REPORT.md` row A1 ("seal enforced
+  in the v1 and v2 readers", TESTED) was incomplete until F1 and F6 were fixed; its section 3 ("every v2 price path
+  calls guard_range") was checked by name only, and the behaviour is now tested; `evidence/B1_B2_SAMPLE.md` section
+  5.4 tags the subtype precision 14/17 TESTED, but it is a manual judgement (REPORTED).
+- **F9, fixed (placebo):** the placebo drew any member of the month on any day of it (a security could be drawn on a
+  day it was not a member) and its entries had no earnings or delisting exits. Each draw is now a (session, security)
+  pair from that session's members, and the security's earnings and delisting exits apply. A random entry has no
+  event of its own, so it has no contrary-event exit (a named relaxation in the module text).
+- **F10, fixed:** a cover whose R1 page failed with a 5xx and whose primary document had no dei fact was recorded for
+  ever as `parse_source=none` (skipped by every later run). It is now retried by a later run (`r1_5xx_retry`).
+- **F11, partly fixed:** the backtest's liquidity check used the last 60 bars and the last bar's close; it now uses the
+  bars in the 60 sessions before the entry and the prior SESSION's close (`no-prior-bar` otherwise). The sample-run
+  refusal now also compares real paths (`os.path.realpath`, `samefile`), but a COPY of the full store cannot be told
+  apart (recorded). Recorded, not changed: in long/short, short-sale proceeds fund longs (no margin model; named in
+  the module text); `class_key` is decided from all cover facts, including later ones (a minor look-ahead in security
+  ids; part of Q-M10A-15, `class-key-v2`); the repository owner's GitHub handle appears in three changed mission
+  records, as in many files on `main` (owner decision whether to keep it).
+- The Part B sample dry run was re-run on the fixed engines (sample store, development dates, `SAMPLE: NOT EVIDENCE`);
+  its outputs stay local in `_research_store\reports\`.

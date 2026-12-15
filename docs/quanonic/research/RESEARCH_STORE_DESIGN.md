@@ -242,3 +242,41 @@ JSON) are listed in `sec_edgar.py` (8 requests a second, declared User-Agent).
 - O-M09-18: the `sec-current-ticker-v1` CIK link (added after G1) and what SEC confirmation proves.
 
 See `missions/M09_data_expansion_2026_12_08/OWNER_QUESTIONS.md`.
+
+## 8. `research-store-v2` (Mission M10A, 2026-12-13; implemented, not deployed, not run on real data)
+
+M10A adds 17 tables **beside** the v1 tables (additive, idempotent migration `writer.migrate_v2()`; no v1 row is
+changed). Same rules as v1: one writer, content-hashed facts with `INSERT OR IGNORE`, `knowable_at` on every fact,
+as-of reads (`reader_v2.ResearchStoreReaderV2.as_of_v2(T)`), local only, never published.
+
+| Area | Tables | Rule versions |
+|---|---|---|
+| Listing evidence (SEC) | `rs_sec_filing_index`, `rs_listing_events`, `rs_sec_cover_facts` | `start-cluster-v1`, `delisting-corroborated-v1`, `exchange-move-v1` |
+| Security master and links | `rs_security_master_v2`, `rs_ticker_intervals_v2` | `security-master-v2`, `class-key-v1`, `link-confidence-v1` (sec-tagged > vendor-asof > name-match > unresolved) |
+| Prices and actions | `rs_bars_daily_v2`, `rs_bars_minute`, `rs_bar_validation`, `rs_corporate_actions_v2`, `rs_bars_scope_marks` | `bar-validation-v1`, `return-convention-v1`, `delisting-return-v1`; v1 bars are marked `bars-v1-unscoped` and never read by a v2 engine |
+| Events | `rs_filing_documents` | `subtype-rules-v1`, `decision-time-v1`, `entry-variants-v1`, `exchange-calendar-v1` |
+| Universe | `rs_universe_v2_members`, `rs_universe_v2_counts` | `universe-v2` (modes `strict` and `static-reference`) |
+| Seal and pre-registration | `rs_holdout_seal`, `rs_unseal_log`, `rs_prereg_registry`, `rs_variant_registry` | `holdout-seal-m10-v1`, `holdout-horizon-v1`, `prereg-m10b-v1` |
+
+**The holdout seal (E9).** Development 2016-01-01..2025-11-30; holdout 2025-12-01..2026-11-30; nothing after
+2026-11-30 is used. Every v2 reader path that returns prices or outcomes calls `holdout.guard_range` and refuses a
+holdout date unless the run context carries a valid unseal: one `rs_unseal_log` row for the exact pre-registration
+hash, written only by `scripts/research_unseal_holdout.py` (one unseal per hash). The v1 reader is sealed as well.
+Since the M10A B3 review: text dates must be canonical `YYYY-MM-DD` (another form is refused, because SQL compares
+the text); the bar and minute paths check every returned row again (`holdout.guard_rows`); corporate actions v2 are
+returned only up to the readable period (by effective date); universe inputs (prior close, dollar volume) are
+sealed by date in v1 and v2. The v1 bar paths used by the M09 tools still return bars after 2026-11-30 (never
+read by an M10 engine, which refuses v1 bars); recorded in the technical debt register.
+Data-quality reports show the holdout as **one count** with no outcome (`research-data-quality-v2`).
+
+**Engines.** `event-study-v2` (`EVENT_STUDY_V2_SPEC.md`) and `backtest-v2` (IBKR Tiered costs `ibkr-tiered-v1`,
+`slippage-v1` and the 2x stress, `capital-rules-draft-v1`, `exit-rules-v1`) read only through the sealed v2 reader;
+`prereg.check_run` refuses a sample run on the full store, a development run without the recorded pre-registration
+hash, and a holdout run without the unseal. The Stage B gate (`stage-gate-e11-v1`) applies E11 and the E12 kill rule.
+
+**Local owner view.** `scripts/research_owner_view.py` writes the counts-only `research-owner-section-v1` JSON next to
+the owner view; `scripts/build_owner_dashboard.py` renders it as "Research (local)" without opening the store. The
+public dashboard never reads it (`tests/safety/test_m10a_research_guards.py`).
+
+Operation: `missions/M10A_research_framework_2026_12_13/RUNBOOK_RESEARCH_BACKFILL.md`. Request estimates and the
+security-master cost design: `SECURITY_MASTER_V2_DESIGN.md`.

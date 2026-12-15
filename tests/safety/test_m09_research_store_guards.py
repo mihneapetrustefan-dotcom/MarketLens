@@ -38,6 +38,11 @@ ALLOWED_IMPORTERS = {
     "src/pipeline/db_publication.py": "the refusal to publish a research store (location only)",
     "scripts/research_backfill.py": "the owner-run backfill orchestrator (A5), never run by a workflow",
     "scripts/research_data_quality.py": "the local data-quality report (A6), never run by a workflow",
+    # M10A (each owner-run only, never run by a workflow; tests/safety/test_m10a_research_guards.py):
+    "scripts/research_unseal_holdout.py": "M10A A8: the one-time holdout unseal (owner act, later mission)",
+    "scripts/research_stage_gate.py": "M10A A8: the local E11/E12 stage-gate verdict (reads output files only)",
+    "scripts/research_engines.py": "M10A A9: the local event-study-v2 / backtest-v2 runner (sample-only in M10A)",
+    "scripts/research_owner_view.py": "M10A A11: the local counts-only 'Research (local)' owner-view section",
 }
 #: Names that identify the research store in source text.
 STORE_NAMES = ("_research_store", "research_sample.db", "src.research_store", "src/research_store")
@@ -172,7 +177,9 @@ class TestProductionDoesNotIngestM09Data(unittest.TestCase):
             with open(os.path.join(folder, name), encoding="utf-8") as handle:
                 text = handle.read()
             for needle in STORE_NAMES + ("research_backfill", "research_data_quality", "QUANONIC_SEC_CONTACT",
-                                         "ALPACA_API_KEY", "ALPACA_API_SECRET"):
+                                         "ALPACA_API_KEY", "ALPACA_API_SECRET", "research_unseal_holdout",
+                                         "research_stage_gate", "research_engines", "research_owner_view",
+                                         "research_owner_section"):
                 with self.subTest(workflow=name, needle=needle):
                     self.assertNotIn(needle, text)
 
