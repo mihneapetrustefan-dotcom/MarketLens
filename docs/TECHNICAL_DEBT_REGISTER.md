@@ -6146,3 +6146,87 @@ and functions they use came with the fix; the reviewer's own inline runs showed 
   records, as in many files on `main` (owner decision whether to keep it).
 - The Part B sample dry run was re-run on the fixed engines (sample store, development dates, `SAMPLE: NOT EVIDENCE`);
   its outputs stay local in `_research_store\reports\`.
+
+## 2026-12-15 — M10A2 Part A: class-aware listing evidence, `security-master-v3`, universe-v3 (local work; not pushed, not deployed)
+
+Implemented offline and TESTED on synthetic fixtures only (NOT VERIFIED on live data until the M10A2 Part B sample);
+nothing deployed. Resolves the Q-M10A-15 option (a) findings F-B1..F-B4 and the B3 review's F7 and class-key
+look-ahead **in code**; their live re-verification is Part B. Design: `docs/quanonic/research/SECURITY_MASTER_V3_DESIGN.md`.
+
+- **Superseded and refused (outputs kept):** `dei-cover-v1`, `class-key-v1`, `security-master-v2`, `bars-v2-asof`,
+  `bar-validation-v1`, `universe-v2`, `subtype-scope-v2`, `stage-gate-e11-v1` (mapping in the mission's
+  `CHANGE_MANIFEST.md`). The backfill CLI refuses their steps before any request; the M09 `alpaca-bars` step stays
+  refused in the runbooks and unused by every engine.
+- **F7 (M10A B3) addressed by design:** cessation is no longer read from bars at all; segments close only on cover
+  evidence inside `cessation-coverage-v1`, and bars are scoped to the segment (`bars-window-v2`).
+- **Recorded limitation — coverage of rule (b):** `cover-selection-v1` fetches every 10-K but not every 10-Q, so a
+  10-Q inside the 120-day window of an 8-K 2.01/3.01 makes the window `coverage_gap:periodic-cover-not-fetched` and
+  the segment stays open until the next complete 10-K cover (rule a). Fail closed; counted by reason in
+  `research-evidence-v3`. A later `cover-selection-v2` could fetch the periodic filings inside those windows.
+- **Recorded limitation — split-like moves:** `bar-validation-v2` fails a move whose close ratio is split-like (±3%)
+  with no split action (for example a −50% crash). A rise is split-like only from 2× (so a +50% takeover premium is
+  kept). Counted by reason; the Part B sample measures the rate.
+- **Recorded relaxation — vendor anomalies:** `symbol-echo` and `outside-window` fail a series from its first bar (an
+  exclusion based on the vendor response, not on later prices).
+- **Recorded limitation — pre-2019 delistings:** issuers delisted before mid-2019 have no tagged cover, so neither
+  family has segments for them (owner question Q-M10A2-3; the secondary family's 2016–2019 months carry survivorship).
+- **Owner-view inputs changed, structure unchanged:** `research-owner-section-v1` now reads the latest
+  `stage-gate-e11-v2` verdict (a v1 verdict is shown only when no v2 exists, marked superseded) and the v3 table
+  counts; the JSON structure the dashboard validates is unchanged.
+- **Seal hardened (`seal-date-ny-max-v1`):** a tz-aware datetime takes the later of its written and New York dates;
+  epoch, compact and SEC-stamp forms are refused (strictly stronger). New `evidence-seal-v1`: the development master
+  reads SEC evidence knowable by 2025-11-30 only.
+- **Open (G1):** Q-M10A2-1, the accepted Q-M10A-7 rule against class-aware segments (class-aware implemented);
+  Q-M10A2-2, events of multi-class issuers (excluded as `multi-class-ambiguous` until decided).
+- **Found by the synthetic end-to-end run and fixed (TESTED, FIXTURE):** a post-delisting cover line with `*` / `*`
+  kept the class listed (now: a cover lists a class only with a valid symbol or a known exchange); `cover-selection-v1`
+  gave no cover to a CIK whose listing forms all came after its covers and that filed no 10-K after 2019-06-15
+  (`cover-selection-v2` adds the first 10-K/10-Q of every CIK); issuers without an L2 row got no cover
+  (`submissions-for-covers`); a series asked the vendor as of a day its symbol no longer mapped (a rename, an unclosed
+  delisting), which would have dropped the whole history (now `asof` = a cover date that showed the symbol).
+- **Recorded, not changed:** the synthetic M10A baseline reproduces F-B1 (JPM, XOM, AAPL/MSFT exchange, META,
+  GOOGL/GOOG) but not F-B2 or the junk links, which came from details of real covers; v3 guards against both are tested
+  directly. Rule (b) closures are knowable only at the end of their 120-day window, so a delisted security stays
+  `listed` point in time until then and is excluded by its bars (`no-prior-bar`).
+
+## 2026-12-16 — M10A2 Part B: live sample, G1 addendum and independent review (local work; not pushed, not deployed)
+
+Live sample re-verification on a NEW sample store (34 CIKs; SEC and Alpaca within the §8.2 caps; counts in the
+mission's `evidence/B_LIVE_RUNS.md`) and the §8.5 independent read-only review (`evidence/independent_review.md`).
+Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
+
+- **Fixed (live-sample defects, TESTED):** `subtype-scope-v3` read "built" from count rows, so a built strict day
+  without candidates refused the whole range (now the build's `done` checkpoints); the v3 CLI counted a scope record's
+  targets twice in the run totals; the strict subtype range now starts at 2019-07-01 like its universe.
+- **Fixed (G1-6, TESTED):** `backtest-v2` kept a position whose bars ended inside an open segment at its stale close
+  until the end of the window, uncounted (1,424 and 1,513 sessions on the sample data for Sprint and Celgene with their
+  closure unset). `exit-rules-v2`, then `exit-rules-v3` after the review (F8): `backtest-bars-ended-v1` closes it at its
+  last close on its planned exit session or the run's last session, counted, inside the sensitivities
+  (`net_return_missing_exits_adverse` covers shorts). The gate refuses `exit-rules-v1`/`-v2` backtests.
+- **Fixed (review F3, a defect of M10A code seen on the live sample):** corporate actions were matched by subject OR
+  other symbol, so an acquirer held across its target's cash merger was taken out at the target's consideration (a
+  WMT long, 2024-11-19..2024-12-03, in the sample backtest) and actions were not scoped to the symbol's window.
+  `action-subject-v1`; outputs without it are refused by the gate. Not changed: the superseded M10A
+  `research-data-quality-v2` report still prices delisting returns from unscoped actions (descriptive, superseded by v3).
+- **Fixed (review F1, F2, Q-M10A2-6):** `rule-b-chronological-v1` (a later cover no longer erases a rule (b) closure
+  that was knowable earlier) and `class-key-v3` (one key per class whatever the wording). Builds record their rules and
+  older builds are refused. On the sample: no closure, date or membership changes; one segment re-keyed (JCP
+  `common-of` -> `common`); 8 more segments carry a `coverage_gap` note (an 8-K 2.01/3.01 of a listed issuer, such as
+  a completed acquisition, whose 120-day window holds an unfetched 10-Q; they stay open). **Known consequence of F1
+  (to measure on the full build):** an issuer with an 8-K 2.01 or 3.01 and no periodic filing at all in the next 120
+  days is closed by rule (b) and gets a second segment at its next listing cover. 0 cases on the sample.
+- **Fixed (review F4, F5, F7, F9):** development-only evidence and master reads without an unseal (holdout 8-Ks had
+  entered engine `event_counts`, counts only); inverted seal ranges refused; the return scope default is
+  `bars-v3-segment` only; `stage_gate.evaluate` checks its inputs itself.
+- **Recorded, not changed:** (F6) the strict `open` row's `evidence` and `company_name` describe the segment as of the
+  build, not as of the row's `knowable_at` (descriptive; no point-in-time decision reads them). (F10) event-study
+  variant keys do not carry the universe or bar version; the outputs state family, period and `actions`, and the gate
+  refuses outputs without them. (PLAUSIBLE, not proven) `bar-validation-v2` places the rename boundary with the later
+  rename cover.
+- **Known limits seen on the sample:** `bar-validation-v2` fails a genuine move whose ratio is split-like with no split
+  action (SentinelOne, 2023-06-02); coverage gaps date two closures late (RAD +88 days: an unfetched 10-Q in the
+  window; JCP +247 days: its own 10-Q of 2020-07-21 still listed the class, then a gap) — neither changes a
+  membership; `cover-selection-v2` dates META's rename on the first fetched cover (2023-02-02).
+- **Owner options recorded:** fetching every 10-Q cover from 2019-06-15 (G1-9; about 113,400–123,700 SEC requests,
+  one session at 8/s or three at the measured 2.38/s; not done); option (b) after the full L1+L2 counts (WP8 market
+  counts: 30,672 Form 25 / 25-NSE / 8-A12B originals 2016–2025).

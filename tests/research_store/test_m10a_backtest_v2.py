@@ -12,10 +12,11 @@ from src.research_store.costs import CostParams, order_cost
 from src.research_store.event_study_v2 import BENCHMARK_ID, Prices
 from src.research_store.holdout import SealedReadError
 from src.research_store.prereg import RunContext, SAMPLE_LABEL
-from src.research_store.reader_v2 import ResearchStoreReaderV2
+from src.research_store.reader_v3 import ResearchStoreReaderV3
 from src.research_store.timeutil import ResearchCalendar
 from src.research_store.writer import ResearchStoreWriter
 from tests.research_store._helpers import TempDir
+from tests.research_store._v3_helpers import write_bars_v3
 
 CAL = ResearchCalendar()
 FETCHED = "2026-12-08T12:00:00Z"
@@ -45,9 +46,9 @@ class Store:
         self.path = self.tmp.join("r.db")
         with ResearchStoreWriter(self.path) as writer:
             for sid, (closes, opens) in series.items():
-                writer.add_bars_v2(security_id=sid, symbol=sid.split(":")[-1], asof_date="2020-12-31", feed="sip",
-                                   bars=to_bars(closes, opens), fetched_at=FETCHED, vintage="2026-12-08")
-        self.reader = ResearchStoreReaderV2(self.path)
+                write_bars_v3(writer, security_id=sid, symbol=sid.split(":")[-1], asof_date="2020-12-31",
+                              feed="sip", bars=to_bars(closes, opens), fetched_at=FETCHED, vintage="2026-12-08")
+        self.reader = ResearchStoreReaderV3(self.path)
 
     def close(self):
         self.reader.close()

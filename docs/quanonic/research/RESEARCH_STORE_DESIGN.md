@@ -280,3 +280,22 @@ public dashboard never reads it (`tests/safety/test_m10a_research_guards.py`).
 
 Operation: `missions/M10A_research_framework_2026_12_13/RUNBOOK_RESEARCH_BACKFILL.md`. Request estimates and the
 security-master cost design: `SECURITY_MASTER_V2_DESIGN.md`.
+
+## 9. `research-store-v3` (Mission M10A2, 2026-12-15; implemented, not deployed, not run on real data)
+
+An additive migration beside v1 and v2 (`schema_v3.py`, run on open by the writer): seven append-only tables for the
+class-aware listing evidence — per-class cover facts (`dei-cover-v2`), `security-master-v3` segments and their symbol
+and exchange histories, `bars-window-v2` series (scope `bars-v3-segment`), `bar-validation-v2`, and `universe-v3`
+members and counts by family (strict = primary, static-reference = secondary). No v1 or v2 table changes; the raw facts
+of the steps allowed on `main` meanwhile (the 8-K step, listing forms `index,submissions`, `alpaca-actions-v2`) are
+read, never rewritten.
+
+**Superseded (outputs kept, refused by the v3 engines):** `dei-cover-v1`, `security-master-v2`, `bars-v2-asof`,
+`bar-validation-v1`, `universe-v2`, `subtype-scope-v2`; the backfill CLI refuses their steps before any request.
+**Seals:** `evidence-seal-v1` (the master reads SEC evidence knowable by 2025-11-30 only, unless unsealed) and the
+hardened holdout date parsing `seal-date-ny-max-v1`. **Engines:** the event study and backtest read
+`bars-v3-segment` bars and universe-v3 only (`engine_runner.require_v3_build`); the Stage B gate is
+`stage-gate-e11-v2`. **Reports:** `research-evidence-v3` and `option-b-counts-v1`
+(`scripts/research_data_quality.py --report v3|option-b`; read-only, counts only).
+
+Design: `SECURITY_MASTER_V3_DESIGN.md`. Operation: `missions/M10A2_listing_evidence_2026_12_15/RUNBOOK_RESEARCH_BACKFILL_V3.md`.

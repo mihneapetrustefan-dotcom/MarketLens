@@ -12,6 +12,10 @@ tests/safety/test_m10a_research_guards.py).
 Counts, states and labels only: the backfill status (checkpoint scopes per source and state, run
 events), the store's row counts, headline quality counts, and the latest Stage B gate verdict
 (type -> PASS / FAIL, the kill-rule flag and the run label; no statistic, no return).
+M10A2 (inputs changed; the file structure and its version id are unchanged): the verdict is the latest
+`stage-gate-e11-v2` file (a `stage-gate-e11-v1` file is shown only when no v2 exists, marked superseded); a
+type that passes only on short-sign hypotheses reads `PASS (paper only)` (Q-M10A-11); the row counts include
+the research-store-v3 tables when the store has them.
 """
 
 from __future__ import annotations
@@ -37,20 +41,37 @@ def _rows(pairs) -> List[list]:
     return [[str(k)[:MAX_CELL], v] for k, v in pairs]
 
 
+#: gate verdict files, newest version first (M10A2: `stage-gate-e11-v2` supersedes v1)
+GATE_FILES = (("stage-gate-e11-v2", False), ("stage-gate-e11-v1", True))
+
+
+def _verdict_cell(v: dict) -> str:
+    if not v.get("pass"):
+        return "FAIL"
+    return "PASS (paper only)" if v.get("real_money_tradeable") is False else "PASS"
+
+
 def latest_gate_verdict(reports_dir: Optional[str]) -> Dict:
-    """The latest `stage-gate-e11-v1_*.json` in the reports folder: types PASS/FAIL and the kill-rule flag."""
+    """The latest `stage-gate-e11-v2_*.json` (else v1, marked superseded) in the reports folder: types
+    PASS/FAIL and the kill-rule flag."""
     if not reports_dir:
         return {"available": False}
-    files = sorted(glob.glob(os.path.join(reports_dir, "stage-gate-e11-v1_*.json")))
-    if not files:
+    for prefix, superseded in GATE_FILES:
+        files = sorted(glob.glob(os.path.join(reports_dir, f"{prefix}_*.json")))
+        if files:
+            break
+    else:
         return {"available": False}
     try:
         with open(files[-1], encoding="utf-8") as handle:
             verdict = json.load(handle)
-        types = [[t, "PASS" if v.get("pass") else "FAIL"] for t, v in sorted(verdict.get("types", {}).items())]
-        return {"available": True, "label": str(verdict.get("label", ""))[:MAX_CELL],
-                "file": os.path.basename(files[-1])[:MAX_CELL], "types": types,
-                "kill_rule_applies": bool(verdict.get("kill_rule_applies"))}
+        types = [[t, _verdict_cell(v)] for t, v in sorted(verdict.get("types", {}).items())]
+        out = {"available": True, "label": str(verdict.get("label", ""))[:MAX_CELL],
+               "file": os.path.basename(files[-1])[:MAX_CELL], "types": types,
+               "kill_rule_applies": bool(verdict.get("kill_rule_applies")), "gate_version": prefix}
+        if superseded:
+            out["note"] = "superseded gate version: re-run scripts/research_stage_gate.py"
+        return out
     except (OSError, ValueError, AttributeError):
         return {"available": False, "note": "the latest verdict file is unreadable"}
 
@@ -66,6 +87,9 @@ def build_section(reader, *, reports_dir: Optional[str] = None, now: Optional[da
     quality: List[list] = []
     if hasattr(reader, "counts_v2"):
         tables += sorted(reader.counts_v2().items())
+    if hasattr(reader, "counts_v3"):
+        tables += sorted(reader.counts_v3().items())
+    if hasattr(reader, "counts_v2"):
         quality = _rows([("bar-validation mismatches", reader.scalar("bar_mismatches")),
                          ("bar validations", reader.scalar("bar_validations")),
                          ("listing events", reader.scalar("listing_events")),
@@ -110,4 +134,5 @@ def write_section(section: Dict, out_dir: str) -> str:
     return path
 
 
-__all__ = ["build_section", "validate", "write_section", "latest_gate_verdict", "SECTION_VERSION", "FILE_NAME"]
+__all__ = ["build_section", "validate", "write_section", "latest_gate_verdict", "SECTION_VERSION", "FILE_NAME",
+           "GATE_FILES"]

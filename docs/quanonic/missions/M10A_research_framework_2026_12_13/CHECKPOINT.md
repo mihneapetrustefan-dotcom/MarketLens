@@ -6,9 +6,9 @@
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m10a-research-framework` (from `origin/main` `f7fae48`; tracks `origin/main`) |
-| Status | **Part B in B3 (2026-12-14): Part B committed (`edb7edf`), `origin/main` merged (`4884de6`), the independent review's findings fixed; the review-fix commit, CI parity run 2, the zip and the pre-push summary follow. NOTHING PUSHED** |
-| Part A commit | `0bdcd9f` (parent `babd5b4`); not pushed, not merged |
-| Next step | see **"Part B: exact next step"** below. Resume with `Resume Mission 10A Part B from CHECKPOINT.md under exactly the same rules.` |
+| Status | **M10A complete and merged: PR #8 merged by the owner on 2026-12-15 (merge commit `a0b676e`). These post-merge records are committed by M10A2 A0** |
+| Commits in PR #8 | `babd5b4`, `0bdcd9f` (Part A), `edb7edf` (Part B), `4884de6` (merge of `origin/main` `689c998`), `e3b680e` (review fixes), `dc7fd8c` (records) |
+| Next step | the owner's checklist in **"After the push"** below; nothing is left for Claude in M10A |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m10a_helpers\` (`ci_parity_m10a.py`, `baseline_m10a.py`, `precommit_scan_m10a.py`, `redact_user_paths.py`); CI-parity workspaces in `_m10a_ci_parity\`; preflight snapshot in `_snapshots\M10A_preflight_20261213T093046Z\` |
 
 | Step | State | Evidence / notes |
@@ -74,5 +74,35 @@
    capture-lock non-ok, collisions exit 0.
 2. DONE: the B3 commit `e3b680e` (candidate + 5 records, 0 blob mismatches, noreply yes/yes) and the records commit
    (`COMMIT_RECORD.md`, this file, one reworded evidence line).
-3. The zip of the mission folder in `$env:USERPROFILE\Documents\marketlens\` (scanned), its path reported.
-4. The pre-push summary; wait for exactly `APPROVE M10A PUSH`; then push and `gh pr create` (never merge).
+3. DONE: the zip `$env:USERPROFILE\Documents\marketlens\M10A_research_framework_2026_12_13.zip` (15 entries,
+   73,988 B, SHA-256 `b8286ebd4916e8afdbcce39810573045b8bc22215907ac5cbad8eef81765dc1b`; the folder as at `dc7fd8c`).
+4. DONE: the pre-push summary; the owner's exact `APPROVE M10A PUSH`; the push and PR #8 (not merged).
+
+## After the push (2026-12-14)
+
+- **Push.** `git push -u origin quanonic-m10a-research-framework`: a new remote branch at `dc7fd8c` (VERIFIED with
+  `git ls-remote`). `origin/main` was still `689c998` immediately before and after the push. Only this branch was
+  pushed; no force; nothing pushed to `main`.
+- **PR.** #8, "Quanonic M10A: point-in-time security master, universe-v2, event-study and backtest engines, sealed
+  holdout", base `main`. It is open and GitHub reports it mergeable; Claude does not merge it. The PR body was scanned
+  first: no user name, local path or e-mail address.
+- **CI on the PR.** The repository's `tests.yml` check `test` started on its own from the `pull_request` event; it
+  was **pending** when this was written. Its result is NOT VERIFIED here. No workflow was dispatched, re-run or
+  cancelled.
+- **This update** is a local records commit after the push. It is not in PR #8 and is pushed only on the owner's
+  instruction, or carried into M10B (as M09's post-merge rows were carried into M10A).
+
+**The owner's checklist** (the PR body):
+1. Merge PR #8 (owner).
+2. Run the backfill v2 steps in daytime sessions (`RUNBOOK_RESEARCH_BACKFILL.md`), then the USB backup. Until
+   Q-M10A-15 is decided, the hold stays: only the 8-K step, the listing forms with `--steps index,submissions`, and
+   the corporate-actions step.
+3. Send the data-quality report v2 to the architect.
+4. The architect plans M10B; the pre-registration hash is recorded at its start (`record-prereg
+   --confirm-m10b-start`). Q-M10A-5, Q-M10A-11 and Q-M10A-16 are decided before that.
+
+## After the merge (2026-12-15)
+
+PR #8 was merged by the owner (merge commit `a0b676e`). The owner's checklist above continues outside this mission;
+the listing-evidence repair (Q-M10A-15) is Mission M10A2, recorded in
+`docs/quanonic/missions/M10A2_listing_evidence_2026_12_15/`. The runbook hold stays until M10A2 is merged.

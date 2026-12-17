@@ -137,14 +137,25 @@ def build_events(item_rows: Iterable[dict], calendar: Optional[ResearchCalendar]
 
 def attach_securities(events: List[Event], members_by_session: Dict[str, Dict[str, dict]]) -> None:
     """
-    `members_by_session[session][cik] -> member row` (universe-v2 on the event's first session).
-    Sets security_id/symbol or the exclusion reason.
+    `members_by_session[session][cik] -> member row`, or a LIST of member rows (universe-v3 is class-aware:
+    one CIK may have several member classes), on the event's first session. Sets security_id/symbol or the
+    exclusion reason: `no-universe-member`; `multi-class-ambiguous` (one CIK, several member classes: excluded,
+    fail closed, OWNER_QUESTIONS Q-M10A2-4); `co-registrant-ambiguous` (several CIKs, several securities).
     """
     for event in events:
         members = members_by_session.get(event.first_session, {})
-        found = [members[c] for c in event.ciks if c in members]
+        found, multi = [], False
+        for cik in event.ciks:
+            rows = members.get(cik)
+            if rows is None:
+                continue
+            rows = rows if isinstance(rows, list) else [rows]
+            multi = multi or len({m["security_id"] for m in rows}) > 1
+            found.extend(rows)
         if not found:
             event.excluded = "no-universe-member"
+        elif multi:
+            event.excluded = "multi-class-ambiguous"
         elif len({m["security_id"] for m in found}) > 1:
             event.excluded = "co-registrant-ambiguous"
         else:

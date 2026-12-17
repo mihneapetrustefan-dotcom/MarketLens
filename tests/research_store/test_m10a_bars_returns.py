@@ -18,7 +18,7 @@ FETCHED = "2026-12-08T12:00:00Z"
 SID = "sm2:0000000001:primary"
 
 
-def bar(day, close, scope=BARS_V2_SCOPE, symbol="AAA"):
+def bar(day, close, scope="bars-v3-segment", symbol="AAA"):     # M10A2 review F7: the engines' only scope
     return {"symbol": symbol, "session_date": day, "open": close, "high": close, "low": close, "close": close,
             "volume": 1000.0, "scope": scope}
 
@@ -140,6 +140,19 @@ class TestReturns(unittest.TestCase):
                                      entry_price=10, exit_session="2020-01-02")
         with self.assertRaises(returns_v2.ScopeError):
             returns_v2.daily_returns([{"session_date": "2020-01-02", "close": 1.0}], [])
+
+    def test_v2_asof_bars_need_the_legacy_scopes_named(self):
+        """M10A2 review F7: the default accepts `bars-v3-segment` only; `bars-v2-asof` must be named explicitly."""
+        self.assertEqual(returns_v2.ENGINE_BAR_SCOPES, ("bars-v3-segment",))
+        v2 = [bar("2020-01-02", 10, scope=BARS_V2_SCOPE), bar("2020-01-03", 11, scope=BARS_V2_SCOPE)]
+        with self.assertRaises(returns_v2.ScopeError):
+            returns_v2.window_return(v2, [], entry_session="2020-01-02", entry_price=10, exit_session="2020-01-03")
+        with self.assertRaises(returns_v2.ScopeError):
+            returns_v2.daily_returns(v2, [])
+        value, _ = returns_v2.window_return(v2, [], entry_session="2020-01-02", entry_price=10,
+                                            exit_session="2020-01-03", scopes=returns_v2.LEGACY_BAR_SCOPES)
+        self.assertAlmostEqual(value, 0.1)
+        self.assertEqual(list(returns_v2.daily_returns(v2, [], scopes=returns_v2.LEGACY_BAR_SCOPES)), ["2020-01-03"])
 
     def test_split_and_dividend(self):
         bars = [bar("2020-01-02", 100), bar("2020-01-03", 50), bar("2020-01-06", 51)]

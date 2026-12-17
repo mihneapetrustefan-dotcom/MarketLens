@@ -15,10 +15,11 @@ from src.research_store import events_m10 as em
 from src.research_store import subtypes
 from src.research_store.costs import order_cost
 from src.research_store.prereg import RefusedRun, RunContext, SAMPLE_LABEL, check_run
-from src.research_store.reader_v2 import ResearchStoreReaderV2
+from src.research_store.reader_v3 import ResearchStoreReaderV3
 from src.research_store.timeutil import ResearchCalendar
 from src.research_store.writer import ResearchStoreWriter
 from tests.research_store._helpers import TempDir
+from tests.research_store._v3_helpers import write_bars_v3
 
 CAL = ResearchCalendar()
 FETCHED = "2026-12-08T12:00:00Z"
@@ -177,10 +178,10 @@ class TestEventStudy(unittest.TestCase):
             stock_open[j] = stock[j]
         stock_open[i_event] = stock[i_event - 1]   # the event-day open is the prior close
         with ResearchStoreWriter(self.path) as writer:
-            writer.add_bars_v2(security_id=es.BENCHMARK_ID, symbol="SPY", asof_date="2025-12-31", feed="sip",
-                               bars=bars(days, spy), fetched_at=FETCHED, vintage="2026-12-08")
-            writer.add_bars_v2(security_id=SID, symbol="AAA", asof_date="2025-12-31", feed="sip",
-                               bars=bars(days, stock, stock_open), fetched_at=FETCHED, vintage="2026-12-08")
+            write_bars_v3(writer, security_id=es.BENCHMARK_ID, symbol="SPY", asof_date="2025-12-31", feed="sip",
+                          bars=bars(days, spy), fetched_at=FETCHED, vintage="2026-12-08")
+            write_bars_v3(writer, security_id=SID, symbol="AAA", asof_date="2025-12-31", feed="sip",
+                          bars=bars(days, stock, stock_open), fetched_at=FETCHED, vintage="2026-12-08")
             writer.commit()
         self.spy, self.stock, self.stock_open = spy, stock, stock_open
 
@@ -196,7 +197,7 @@ class TestEventStudy(unittest.TestCase):
     def test_injected_abnormal_return_and_registry(self):
         calls = []
         ctx = RunContext("sample", None, SAMPLE_LABEL)
-        with ResearchStoreReaderV2(self.path) as reader:
+        with ResearchStoreReaderV3(self.path) as reader:
             prices = es.Prices(reader, ctx, FETCHED)
             event = self._event("2020-03-03T22:00:00Z")    # after close -> B enters at the 03-04 open
             result = es.run([event], prices, ctx, lambda **kw: calls.append(kw) or True, variant="B")
@@ -213,7 +214,7 @@ class TestEventStudy(unittest.TestCase):
 
     def test_net_of_cost_return_per_event(self):
         ctx = RunContext("sample", None, SAMPLE_LABEL)
-        with ResearchStoreReaderV2(self.path) as reader:
+        with ResearchStoreReaderV3(self.path) as reader:
             result = es.run([self._event("2020-03-03T22:00:00Z")], es.Prices(reader, ctx, FETCHED), ctx,
                             lambda **kw: True, variant="B")
         row = {r["horizon"]: r for r in result["rows"]}[1]
@@ -232,13 +233,13 @@ class TestEventStudy(unittest.TestCase):
 
     def test_summaries_refuse_without_registry(self):
         ctx = RunContext("sample", None, SAMPLE_LABEL)
-        with ResearchStoreReaderV2(self.path) as reader:
+        with ResearchStoreReaderV3(self.path) as reader:
             with self.assertRaises(RefusedRun):
                 es.run([self._event("2020-03-03T22:00:00Z")], es.Prices(reader, ctx, FETCHED), ctx, None)
 
     def test_planted_holdout_rows_are_never_read(self):
         ctx = RunContext("sample", None, SAMPLE_LABEL)
-        with ResearchStoreReaderV2(self.path) as reader:
+        with ResearchStoreReaderV3(self.path) as reader:
             prices = es.Prices(reader, ctx, FETCHED)
             crossing = self._event("2025-11-24T22:00:00Z", "h1")   # entry 11-25; h=5 exit in December
             inside = self._event("2025-12-03T15:00:00Z", "h2")
@@ -252,13 +253,13 @@ class TestEventStudy(unittest.TestCase):
 
     def test_variant_a_needs_minute_bars(self):
         ctx = RunContext("sample", None, SAMPLE_LABEL)
-        with ResearchStoreReaderV2(self.path) as reader:
+        with ResearchStoreReaderV3(self.path) as reader:
             rows = es.run([self._event("2020-03-03T22:00:00Z")], es.Prices(reader, ctx, FETCHED), ctx,
                           lambda **kw: True, variant="A")["rows"]
         self.assertEqual({r["excluded"] for r in rows}, {"no-minute-entry-bar"})
 
     def test_development_run_needs_the_recorded_prereg_hash(self):
-        with ResearchStoreReaderV2(self.path) as reader:
+        with ResearchStoreReaderV3(self.path) as reader:
             with self.assertRaises(RefusedRun):
                 check_run(reader, run_kind="development", store_path=self.path)
             self.assertEqual(check_run(reader, run_kind="sample", store_path=self.path).label, SAMPLE_LABEL)

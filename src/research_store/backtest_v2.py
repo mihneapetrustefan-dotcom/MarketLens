@@ -21,15 +21,31 @@ Rules (labels stored with every result and every fill):
   entry and stop; cash dividends and distributions are credited (a short pays them); a merger or a
   redemption closes it at the documented consideration; an effect without a documented value closes
   it at the last close and is counted (`backtest-missing-exit-v1`). The volatility estimate uses
-  action-adjusted returns. (M10A B3 review, finding F4.)
-* exits (`exit-rules-v1`): the horizon close; the wide volatility stop (daily low/high crosses
+  action-adjusted returns. (M10A B3 review, finding F4.) An action reaches a position only through
+  `returns_v2.subject_actions` (`action-subject-v1`, M10A2 review F3): the security must be the action's subject
+  and the action must fall in its symbol's bars window; an acquirer is never taken out by its target's merger.
+* exits (`exit-rules-v3`; M10A2 G1-6 and the independent review replace `exit-rules-v1` and `exit-rules-v2`, whose
+  outputs are superseded and refused by the stage gate): the horizon close; the wide volatility stop (daily low/high crosses
   it -> filled at the stop, or at the open on a gap through it); a contrary new event (next open
   after its decision); before the next earnings release (the close before the session of a later
   2.02 — historical 2.02 dates stand in for scheduled dates: a NAMED RELAXATION). No take-profit,
   no trailing stop. A planned exit session without a bar closes the position at the next open with a
   bar (`late`, counted; F5). A position whose security stops trading without a documented
   consideration is closed at its last close and counted (`backtest-missing-exit-v1`), and the metrics
-  carry the -100% sensitivity of those long positions (`net_return_missing_exits_worthless`).
+  carry the -100% sensitivity of those long positions (`net_return_missing_exits_worthless`) and, new in
+  `exit-rules-v3`, the ADVERSE sensitivity of every counted missing exit, long or short
+  (`net_return_missing_exits_adverse`: a long worth nothing, a short bought back at twice its last close).
+  `backtest-bars-ended-v1` (`exit-rules-v2`): when the bars end before the segment's closure date or
+  without one (a coverage gap, an unconfirmed closure, a closure dated late), a position still open on or after
+  its planned exit session, with no bar that session and no later bar in the run's series, is closed at its
+  last close, counted as a missing exit (`unresolved_exits`, `bars_ended_exits`) and carried by the -100%
+  sensitivity. A closure date on or before that session closes it first (`backtest-missing-exit-v1`); before
+  the planned exit session the position waits, so a documented consideration taking effect in between is still
+  applied (`delisting-return-v1`). Under `exit-rules-v1` such a position stayed open at its stale close until
+  the closure date, or the end of the window without one, uncounted in the latter case (M10A2 Part B, G1-6).
+  `exit-rules-v3` (review F8): a position still open at the end of the run whose security has no bar on the run's
+  last session (its bars ended before it) is closed by `backtest-bars-ended-v1` too, counted, instead of
+  `end-of-window` (a planned exit after the run end no longer hides it).
 * long-only or long/short (paper only); short borrow costs are not modelled (named gap). USD only.
 * benchmarks: zero; SPY buy-and-hold with its dividends and splits; `random-entry-placebo-v1` (draws
   of random entries matched in count per calendar month, each a (session, security) pair drawn from the
@@ -55,15 +71,18 @@ from src.research_store.costs import COST_VERSION, SLIPPAGE_VERSION, CostParams,
 from src.research_store.event_clock import entry_from_minutes, entry_plan, horizon_sessions
 from src.research_store.holdout import SealedReadError
 from src.research_store.prereg import RefusedRun, RunContext, register
-from src.research_store.returns_v2 import effects_by_session, holding_effect
+from src.research_store.returns_v2 import ACTION_RULE, effects_by_session, holding_effect, subject_actions
 from src.research_store.timeutil import ResearchCalendar
 
 ENGINE = "backtest-v2"
 CAPITAL_RULES = "capital-rules-draft-v1"
-EXIT_RULES = "exit-rules-v1"
+EXIT_RULES = "exit-rules-v3"
+#: exit-rule versions whose backtest outputs are superseded (refused by `stage_gate.check_inputs`)
+SUPERSEDED_EXIT_RULES = ("exit-rules-v1", "exit-rules-v2")
 STOP_RULE = "wide-vol-stop-v1"
 PLACEBO_RULE = "random-entry-placebo-v1"
 MISSING_EXIT_RULE = "backtest-missing-exit-v1"
+BARS_ENDED_RULE = "backtest-bars-ended-v1"
 BENCHMARK_SYMBOL = "SPY"
 
 
@@ -146,6 +165,11 @@ class BarData:
     def bar(self, sid: str, session: str) -> Optional[dict]:
         return self.by.get(sid, {}).get(session)
 
+    def has_bar_after(self, sid: str, session: str) -> bool:
+        """Whether the run's series of `sid` holds a bar strictly after `session`."""
+        dates = self._dates.get(sid, [])
+        return bisect.bisect_right(dates, session) < len(dates)
+
     def before(self, sid: str, session: str, n: int) -> List[dict]:
         """The last `n` bars strictly before `session`."""
         dates = self._dates.get(sid, [])
@@ -164,10 +188,11 @@ class BarData:
         return self._before[key]
 
     def effects(self, sid: str) -> Dict[str, List[dict]]:
-        """{effect session: corporate actions v2} of the security's symbols (empty without symbols)."""
+        """{effect session: corporate actions v2} of the security: the actions whose subject is one of its symbols
+        inside that symbol's bars window (`action-subject-v1`); empty without symbols."""
         if sid not in self._effects:
             syms = self.symbols.get(sid) or []
-            actions = self.prices.actions(syms) if syms else []
+            actions = subject_actions(self.prices.actions(syms), self._rows.get(sid, []), syms) if syms else []
             self._effects[sid] = effects_by_session(actions, self.calendar)
         return self._effects[sid]
 
@@ -247,6 +272,7 @@ class Backtest:
         week_start = month_start = self.rules.initial
         block_until = {"day": "", "week": "", "month": ""}
         halted, liquidate, days_blocked, unresolved, late = False, False, 0, 0, 0
+        bars_ended = 0
         exposure_sum, costs_total, income_total = 0.0, 0.0, 0.0
         triggers: List[dict] = []
 
@@ -349,6 +375,10 @@ class Backtest:
                     if pos.signal.listed_to and session >= pos.signal.listed_to:
                         unresolved += 1
                         close_position(pos, session, pos.last_close, "last-close", MISSING_EXIT_RULE, missing=True)
+                    elif session >= pos.exit_session and not self.data.has_bar_after(pos.signal.security_id, session):
+                        unresolved += 1      # the bars ended before any closure date (G1-6, exit-rules-v2+)
+                        bars_ended += 1
+                        close_position(pos, session, pos.last_close, "last-close", BARS_ENDED_RULE, missing=True)
                     continue
                 hit = bar["low"] <= pos.stop_price if pos.direction == 1 else bar["high"] >= pos.stop_price
                 if hit and session >= pos.entry_session:
@@ -386,13 +416,20 @@ class Backtest:
                 week_start = equity
             if nxt[:7] != session[:7]:
                 month_start = equity
-        for pos in list(positions):   # still open at the end: valued at the last close (counted)
-            close_position(pos, sessions[-1], pos.last_close, "last-close", "end-of-window")
+        for pos in list(positions):   # still open at the end: valued at the last close
+            sid = pos.signal.security_id
+            if self.data.bar(sid, sessions[-1]) is None and not self.data.has_bar_after(sid, sessions[-1]):
+                unresolved += 1          # its bars ended before the run's last session (exit-rules-v3, review F8)
+                bars_ended += 1
+                close_position(pos, sessions[-1], pos.last_close, "last-close", BARS_ENDED_RULE, missing=True)
+            else:
+                close_position(pos, sessions[-1], pos.last_close, "last-close", "end-of-window")
         if curve:
             curve[-1]["equity"] = cash
         return {"curve": curve, "fills": fills, "trades": trades, "skipped": skipped, "days_blocked": days_blocked,
                 "loss_limit_triggers": triggers,
                 "halted": halted, "costs_total": costs_total, "unresolved_exits": unresolved, "late_exits": late,
+                "bars_ended_exits": bars_ended,
                 "income_total": income_total,
                 "exposure": exposure_sum / len(curve) if curve else 0.0, "label": self.ctx.label}
 
@@ -475,6 +512,8 @@ def metrics(result: dict, *, initial: float, trials: int = 1) -> dict:
     traded = sum(f["shares"] * f["reference_price"] for f in result["fills"])
     sd = stats_v2.sd(daily)
     lost = sum(t["exit_value"] for t in result["trades"] if t.get("missing_exit") and t.get("direction") == 1)
+    # exit-rules-v3: a missing exit of a short is bought back at twice its last close (it loses exit_value more)
+    adverse = sum(t["exit_value"] for t in result["trades"] if t.get("missing_exit"))
     return {"net_return": final / initial - 1, "cagr": (final / initial) ** (1 / years) - 1 if final > 0 else -1.0,
             "volatility": sd * math.sqrt(252) if sd else None, "sharpe": stats_v2.sharpe(daily),
             "deflated_sharpe": stats_v2.deflated_sharpe(daily, trials=max(1, trials)), "max_drawdown": max_dd,
@@ -483,7 +522,9 @@ def metrics(result: dict, *, initial: float, trials: int = 1) -> dict:
             "average_win": stats_v2.mean(wins), "average_loss": stats_v2.mean(losses),
             "exposure": result["exposure"], "costs": result["costs_total"], "days_blocked": result["days_blocked"],
             "unresolved_exits": result["unresolved_exits"], "late_exits": result.get("late_exits", 0),
+            "bars_ended_exits": result.get("bars_ended_exits", 0),
             "net_return_missing_exits_worthless": (final - lost) / initial - 1,
+            "net_return_missing_exits_adverse": (final - adverse) / initial - 1,
             "income": result.get("income_total", 0.0), "halted": result["halted"]}
 
 
@@ -580,7 +621,7 @@ def run(signals: Sequence[Signal], prices, ctx: RunContext, registry, *, start: 
     """Register the test, then run the strategy, the 2x-slippage stress and the benchmarks."""
     calendar = calendar or ResearchCalendar()
     spec = {"engine": ENGINE, "rules": CAPITAL_RULES, "costs": COST_VERSION, "exits": EXIT_RULES,
-            "long_short": long_short, "entry_variant": entry_variant, "start": start, "end": end}
+            "actions": ACTION_RULE, "long_short": long_short, "entry_variant": entry_variant, "start": start, "end": end}
     key = register(registry, engine=ENGINE, family=family, hypothesis_id=hypothesis_id, spec=spec, ctx=ctx)
     first = calendar.previous_session(date.fromisoformat(start))
     for _ in range(rules.liquidity_lookback + 5):
@@ -618,4 +659,5 @@ def run(signals: Sequence[Signal], prices, ctx: RunContext, registry, *, start: 
 
 
 __all__ = ["Backtest", "BarData", "CapitalRules", "Signal", "metrics", "placebo", "spy_buy_and_hold", "run",
-           "ENGINE", "CAPITAL_RULES", "EXIT_RULES", "PLACEBO_RULE"]
+           "ENGINE", "CAPITAL_RULES", "EXIT_RULES", "SUPERSEDED_EXIT_RULES", "PLACEBO_RULE", "MISSING_EXIT_RULE",
+           "BARS_ENDED_RULE"]

@@ -41,13 +41,17 @@ def main(argv=None) -> int:
     reports = args.reports or str(location.reports_dir())
     from src.research_store.reader import ResearchStoreReadError, ResearchStoreReader
     from src.research_store.reader_v2 import ResearchStoreReaderV2
+    from src.research_store.reader_v3 import ResearchStoreReaderV3
     try:
-        try:
-            reader = ResearchStoreReaderV2(store)
-        except ResearchStoreReadError as exc:
-            if "not migrated" not in str(exc):
-                raise
-            reader = ResearchStoreReader(store)
+        reader = None
+        for kind in (ResearchStoreReaderV3, ResearchStoreReaderV2):      # M10A2: the v3 tables when present
+            try:
+                reader = kind(store)
+                break
+            except ResearchStoreReadError as exc:
+                if "not migrated" not in str(exc):
+                    raise
+        reader = reader or ResearchStoreReader(store)
         with reader:
             section = owner_section.build_section(reader, reports_dir=reports)
     except (ResearchStoreReadError, location.ResearchStoreLocationError, ValueError) as exc:

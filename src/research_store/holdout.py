@@ -44,15 +44,63 @@ class SealedReadError(RuntimeError):
 _CANONICAL = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ].*)?\Z", re.S)
 
 
+#: The New York (US/Eastern) zone of the seal dates; loaded lazily so importing the seal stays cheap.
+_NEW_YORK = None
+SEAL_DATE_RULE = "seal-date-ny-max-v1"
+
+
+def _new_york():
+    global _NEW_YORK
+    if _NEW_YORK is None:
+        from zoneinfo import ZoneInfo
+        _NEW_YORK = ZoneInfo("America/New_York")
+    return _NEW_YORK
+
+
+def _ny_max(written: date, moment: datetime) -> date:
+    """`seal-date-ny-max-v1` (M10A2): the LATER of the date as written and the New York date of the moment, so
+    a time zone can never move a holdout moment back into development (fail closed)."""
+    return max(written, moment.astimezone(_new_york()).date())
+
+
 def _d(value) -> date:
+    """
+    The seal date of `value` (M10A2 hardening, never weaker than the M10A rule):
+    * a `date` is used as is; a naive `datetime` by its own date (as before);
+    * a time-zone-aware `datetime`, and text with a time carrying `Z` or an offset, by the later of the date as
+      written and its New York date (`2025-11-30T23:30:00-10:00` is 2025-12-01 in New York: holdout);
+    * text with a time must parse completely (`2025-11-30Tjunk` is refused); a time without a zone keeps its
+      written date;
+    * every other form is refused: compact `20251130`, SEC `20251201160512` acceptance stamps, week dates,
+      epoch numbers (int, float, bool or digit text).
+    """
+    if isinstance(value, bool) or isinstance(value, (int, float)):
+        raise SealedReadError(f"{SEAL_VERSION}: an epoch number is not a date (write YYYY-MM-DD)")
     if isinstance(value, datetime):
-        return value.date()
+        if value.tzinfo is None or value.utcoffset() is None:
+            return value.date()
+        return _ny_max(value.date(), value)
     if isinstance(value, date):
         return value
     text = str(value)
     if not _CANONICAL.match(text):
         raise SealedReadError(f"{SEAL_VERSION}: a date must be written YYYY-MM-DD")
-    return date.fromisoformat(text[:10])
+    written = date.fromisoformat(text[:10])
+    if len(text) == 10:
+        return written
+    stamp = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        raise SealedReadError(f"{SEAL_VERSION}: a date-time must be ISO 8601 (YYYY-MM-DDTHH:MM:SS[Z|+HH:MM])") from None
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        return written
+    return _ny_max(written, moment)
+
+
+def seal_date(value) -> date:
+    """The public form of `_d`: the seal date of a date, a date-time or store text (refuses other forms)."""
+    return _d(value)
 
 
 def period_of(day) -> str:
@@ -90,11 +138,14 @@ def guard_range(start, end, *, unsealed: bool, what: str = "prices") -> None:
     Refuse a read of `what` over [start, end] that touches the holdout without a valid
     unseal, or that reaches past the M10 window. `unsealed` must come from the reader's
     check of `rs_unseal_log` for the exact hash (never from the caller's word alone).
-    Text dates must be canonical (`_d`); the start is checked too, so a malformed start fails closed.
+    Text dates must be canonical (`_d`); the start is checked too, so a malformed start fails closed. A range whose
+    start seals AFTER its end is refused (M10A2 review F5: `2026-11-30T23:00:00-10:00`..`2026-11-30` was admitted
+    although its start is a post-window moment).
     """
-    if start is not None:
-        _d(start)
+    lo = _d(start) if start is not None else None
     hi = _d(end) if end is not None else date.max
+    if lo is not None and lo > hi:
+        raise SealedReadError(f"{SEAL_VERSION}: {what}: the range starts after it ends (sealed dates)")
     if hi > M10_LAST_DATE:
         raise SealedReadError(f"{SEAL_VERSION}: {what} after {M10_LAST_DATE.isoformat()} are not used in M10")
     if intersects_holdout(start, end) and not unsealed:
@@ -129,6 +180,6 @@ def horizon_allowed(entry_session, exit_session, *, unsealed: bool) -> Optional[
     return None
 
 
-__all__ = ["SEAL_VERSION", "DEV_START", "DEV_END", "HOLDOUT_START", "HOLDOUT_END", "M10_LAST_DATE",
+__all__ = ["SEAL_VERSION", "SEAL_DATE_RULE", "seal_date", "DEV_START", "DEV_END", "HOLDOUT_START", "HOLDOUT_END", "M10_LAST_DATE",
            "SealedReadError", "UnsealToken", "guard_range", "guard_rows", "intersects_holdout", "period_of",
            "horizon_allowed", "HORIZON_RULE"]
