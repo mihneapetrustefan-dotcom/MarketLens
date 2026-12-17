@@ -19,14 +19,15 @@ from scripts import research_engines, research_stage_gate
 from src.research_store.event_study_v2 import BENCHMARK_ID
 from src.research_store import prereg as prereg_module
 from src.research_store.prereg import PREREG_RELPATH, SAMPLE_LABEL, repo_root
-from src.research_store.reader_v2 import ResearchStoreReaderV2
+from src.research_store.reader_v3 import ResearchStoreReaderV3
 from src.research_store.timeutil import ResearchCalendar
 from src.research_store.writer import ResearchStoreWriter
 from tests.research_store._helpers import TempDir
+from tests.research_store._v3_helpers import master_v3_row, write_bars_v3
 
 CAL = ResearchCalendar()
 FETCHED = "2026-12-08T12:00:00Z"
-SID, CIK, BUILD = "sm2:0000000001:primary", "0000000001", "sm2-strict-test"
+SID, CIK, BUILD = "sm3:0000000001:common:s1", "0000000001", "sm3-strict-test"   # M10A2: the engines read v3
 
 
 def run(module, argv):
@@ -49,22 +50,20 @@ class TestDryRun(unittest.TestCase):
             return [{"session_date": d, "open": c, "high": c * 1.01, "low": c * 0.99, "close": c, "volume": 2e6}
                     for d, c in zip(days, closes)]
         with ResearchStoreWriter(cls.store) as w:
-            w.add_bars_v2(security_id=SID, symbol="AAA", asof_date="2020-12-31", feed="sip", bars=bars(50.0, 0.01),
+            write_bars_v3(w, security_id=SID, symbol="AAA", asof_date="2020-12-31", feed="sip", bars=bars(50.0, 0.01),
                           fetched_at=FETCHED, vintage="2026-12-08")
-            w.add_bars_v2(security_id=BENCHMARK_ID, symbol="SPY", asof_date="2020-12-31", feed="sip",
+            write_bars_v3(w, security_id=BENCHMARK_ID, symbol="SPY", asof_date="2020-12-31", feed="sip",
                           bars=bars(300.0, 0.002), fetched_at=FETCHED, vintage="2026-12-08")
-            w.add_security_master_row(
-                {"rule_version": "security-master-v2", "security_id": SID, "cik": CIK, "class_key": "primary",
-                 "listed_from": "2016-01-04", "listed_to": None, "start_basis": "8-A12B", "end_basis": None,
-                 "exchange": "NYSE", "exchange_basis": "dei-cover-v1", "security_type": "common_stock",
-                 "type_basis": "dei-class-title", "company_name": "ALPHA CORP", "evidence": {"segment": "2016-01-04"},
-                 "knowable_at": "2016-01-04T21:00:00Z"},
-                build_id=BUILD, build_mode="strict", build_cutoff=FETCHED, fetched_at=FETCHED)
+            w.add_security_master_v3_row(master_v3_row(security_id=SID, cik=CIK), build_id=BUILD, family="strict",
+                                         build_cutoff=FETCHED, evidence_cutoff="2025-11-30T23:59:59Z",
+                                         fetched_at=FETCHED)
             for day in [d for d in days if "2019-01-02" <= d]:
                 prev = CAL.previous_session(date.fromisoformat(day))
-                w.add_universe_v2_member(as_of_date=day, security_id=SID, rule_version="universe-v2", mode="strict",
-                                         build_id=BUILD, inputs={}, knowable_at=CAL.close_utc(prev).strftime(
-                                             "%Y-%m-%dT%H:%M:%SZ"), fetched_at=FETCHED, cik=CIK, symbol="AAA")
+                w.add_universe_v3_member(as_of_date=day, security_id=SID, rule_version="universe-v3", family="strict",
+                                         family_label="primary", build_id=BUILD, inputs={},
+                                         knowable_at=CAL.close_utc(prev).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                         fetched_at=FETCHED, cik=CIK, class_key="common", symbol="AAA",
+                                         exchange="NYSE")
             for k, (month, code) in enumerate([(m, "5.02" if m % 2 else "2.02") for m in range(1, 13)]):
                 accepted = f"2019-{month:02d}-15T21:00:00Z"
                 if not CAL.is_session(date.fromisoformat(accepted[:10])):
@@ -89,7 +88,10 @@ class TestDryRun(unittest.TestCase):
         with open(study_path, encoding="utf-8") as handle:
             study = json.load(handle)
         self.assertEqual((study["label"], study["event_counts"]["attached"]), (SAMPLE_LABEL, 12))
-        with ResearchStoreReaderV2(self.store) as reader:
+        self.assertEqual((study["mode"], study["family_label"], study["period"]["first"]),    # M10A2 G1 item 3
+                         ("strict", "primary", "2016-01-01"))
+        self.assertNotIn("survivorship", study)
+        with ResearchStoreReaderV3(self.store) as reader:
             self.assertEqual(reader.variant_counts(), {"sample": {"sample": 16}})   # 2 types x 4 h x 2 families
 
         code, out, err = run(research_engines, ["backtest", "--store", self.store, "--run-kind", "sample",
@@ -105,6 +107,8 @@ class TestDryRun(unittest.TestCase):
         self.assertEqual(one["label"], SAMPLE_LABEL)
         self.assertEqual(set(one["benchmarks"]), {"zero", "spy_buy_and_hold", "placebo"})
         self.assertIn("deflated_sharpe", one["metrics"])
+        self.assertEqual((one["mode"], one["family_label"], one["spec"]["start"], one["spec"]["exits"]),
+                         ("strict", "primary", "2019-01-02", "exit-rules-v3"))
 
         gate_out = self.tmp.join("gate")
         code, out, err = run(research_stage_gate, ["--event-study", study_path, "--backtests", bt_path,

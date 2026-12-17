@@ -17,8 +17,9 @@ KIND: `sample` (Part B: a sample store only, development dates, every output lab
 `holdout` (needs the one-time unseal). The full store is never used for a sample run, and in
 M10A only sample runs happen (§2.3).
 
-Common options: --mode strict|static-reference (default strict), --build-id ID (default: the latest
-build of the mode), --variant A|B|C (event-study; default B), --from/--to (backtest window; default
+Common options: --mode strict|static-reference (default strict), --build-id ID (default: the latest v3
+build of the mode; a security-master-v2 build is refused as superseded, M10A2), --variant A|B|C (event-study;
+default B), --from/--to (backtest window; default
 the run kind's period), --placebo-draws N (default 1000), --out DIR.
 Exit codes: 0 written; 2 refused (the message names the rule).
 """
@@ -71,11 +72,11 @@ def _write(out_dir: str, name: str, payload: dict) -> str:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    from src.research_store import backfill_v2, engine_runner
+    from src.research_store import backfill_v3, engine_runner
     from src.research_store.prereg import (PREREG_RELPATH, PREREG_VERSION, RefusedRun, check_run,
                                            current_prereg_sha256, prereg_uncommitted)
     from src.research_store.reader import ResearchStoreReadError
-    from src.research_store.reader_v2 import ResearchStoreReaderV2
+    from src.research_store.reader_v3 import ResearchStoreReaderV3
     from src.research_store.timeutil import now_utc
     from src.research_store.writer import ResearchStoreError, ResearchStoreWriter
 
@@ -102,11 +103,12 @@ def main(argv=None) -> int:
             raise RefusedRun("--run-kind is required (sample, development or holdout)")
         if args.placebo_draws < 0:
             raise RefusedRun("--placebo-draws must be >= 0")
-        with ResearchStoreReaderV2(args.store) as reader:
+        with ResearchStoreReaderV3(args.store) as reader:
             ctx = check_run(reader, run_kind=args.run_kind, store_path=args.store)
-            build = args.build_id or backfill_v2.latest_build(reader, args.mode)
+            build = args.build_id or backfill_v3.latest_build_v3(reader, args.mode)
             if not build:
-                raise RefusedRun(f"no {args.mode} security-master build in the store")
+                raise RefusedRun(f"no {args.mode} security-master-v3 build in the store")
+            engine_runner.require_v3_build(build, reader)
             cutoff = now_utc()
             with ResearchStoreWriter(args.store) as writer:
                 if args.command == "event-study":

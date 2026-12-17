@@ -97,6 +97,7 @@ class ResearchStoreWriter:
                     "recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
                     (VENDOR_LAG_VERSION, source, dataset, lag, basis, stamp))
         self.migrate_v2()
+        self.migrate_v3()
         for source, dataset, lag in self.conn.execute(
                 "SELECT source, dataset, lag_seconds FROM rs_vendor_lags WHERE version = ?",
                 (VENDOR_LAG_VERSION,)):
@@ -405,6 +406,17 @@ class ResearchStoreWriter:
                               ("rs_bars_daily", v2.BARS_V1_SCOPE, v2.BARS_SCOPE_RULE, max_id, int(count), stamp))
         return {"schema": v2.SCHEMA_V2_VERSION, "v1_bars_marked_unscoped": int(count)}
 
+    def migrate_v3(self) -> dict:
+        """The additive, idempotent `research-store-v3` migration (M10A2, schema_v3): new tables only."""
+        from src.research_store import schema_v3 as v3
+        stamp = now_utc()
+        with self.conn:
+            for statement in v3.ddl_statements_v3():
+                self.conn.execute(statement)
+            self.conn.execute("INSERT OR IGNORE INTO rs_store_meta (key, value, written_at) VALUES (?, ?, ?)",
+                              (v3.SCHEMA_V3_KEY, v3.SCHEMA_V3_VERSION, stamp))
+        return {"schema": v3.SCHEMA_V3_VERSION}
+
     def _fact(self, sql: str, columns: dict, *, source: str, fetched_at: str, knowable_at: str,
               run_id=None, hash_fields: Optional[dict] = None) -> bool:
         """
@@ -648,6 +660,150 @@ class ResearchStoreWriter:
                 "?, ?)",
                 columns, source="derived", fetched_at=fetched_at,
                           knowable_at=knowable_at, run_id=run_id)
+
+    # ------------------------------------------------------------------ research-store-v3 (M10A2)
+    def add_cover_fact_v2(self, *, cik: str, accession: str, form: str, filed_date: str, knowable_at: str,
+                          fetched_at: str, row_kind: str, cover_state: str, parse_source: str,
+                          acceptance_datetime=None, context_ref=None, class_member=None, alignment=None,
+                          class_title_raw=None, class_12g_title_raw=None, symbol_raw=None, exchange_raw=None,
+                          exchange=None, no_trading_symbol_flag=None, parser_version: str = "dei-cover-v2",
+                          run_id=None, source: str = "sec-edgar") -> bool:
+        """One `dei-cover-v2` row (raw values kept as read; the v3 master validates them)."""
+        parse_date(filed_date)
+        if acceptance_datetime is not None:
+            _require_time("acceptance_datetime", acceptance_datetime)
+            if knowable_at < acceptance_datetime:
+                raise ResearchStoreError("a cover fact is never knowable before its acceptance")
+        return self._fact(
+                "INSERT OR IGNORE INTO rs_sec_cover_facts_v2 (cik, accession, form, filed_date, acceptance_datetime, "
+                "row_kind, context_ref, class_member, alignment, class_title_raw, class_12g_title_raw, symbol_raw, "
+                "exchange_raw, exchange, no_trading_symbol_flag, cover_state, parse_source, parser_version, "
+                "fact_hash, source, fetched_at, knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                dict(
+            cik=cik, accession=accession, form=form, filed_date=filed_date, acceptance_datetime=acceptance_datetime,
+            row_kind=row_kind, context_ref=context_ref, class_member=class_member, alignment=alignment,
+            class_title_raw=class_title_raw, class_12g_title_raw=class_12g_title_raw, symbol_raw=symbol_raw,
+            exchange_raw=exchange_raw, exchange=exchange, no_trading_symbol_flag=no_trading_symbol_flag,
+            cover_state=cover_state, parse_source=parse_source, parser_version=parser_version),
+            source=source, fetched_at=fetched_at, knowable_at=knowable_at, run_id=run_id)
+
+    def has_cover_facts_v2(self, accession: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM rs_sec_cover_facts_v2 WHERE accession = ? AND row_kind = 'filing' "
+                                 "LIMIT 1", (accession,)).fetchone() is not None
+
+    def add_security_master_v3_row(self, row: dict, *, build_id: str, family: str, build_cutoff: str,
+                                   evidence_cutoff: str, fetched_at: str, run_id=None) -> bool:
+        _require_time("build_cutoff", build_cutoff)
+        _require_time("evidence_cutoff", evidence_cutoff)
+        columns = dict(build_id=build_id, family=family, build_cutoff=build_cutoff, evidence_cutoff=evidence_cutoff,
+                       rule_version=row["rule_version"], security_id=row["security_id"], cik=row["cik"],
+                       class_key=row["class_key"], class_kind=row["class_kind"], segment_no=int(row["segment_no"]),
+                       listed_from=row.get("listed_from"), listed_to=row.get("listed_to"),
+                       open_basis=row["open_basis"], open_accession=row["open_accession"],
+                       open_known_asof=row["open_known_asof"], status=row["status"],
+                       close_rule=row.get("close_rule"), close_dating=row.get("close_dating"),
+                       close_accession=row.get("close_accession"), close_known_asof=row.get("close_known_asof"),
+                       company_name=row.get("company_name"), evidence=_json(row.get("evidence")))
+        return self._fact(
+                "INSERT OR IGNORE INTO rs_security_master_v3 (build_id, family, build_cutoff, evidence_cutoff, "
+                "rule_version, security_id, cik, class_key, class_kind, segment_no, listed_from, listed_to, "
+                "open_basis, open_accession, open_known_asof, status, close_rule, close_dating, close_accession, "
+                "close_known_asof, company_name, evidence, fact_hash, source, fetched_at, knowable_at, run_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                columns, source="derived", fetched_at=fetched_at, knowable_at=row["knowable_at"], run_id=run_id)
+
+    def add_listing_attribute_v3(self, row: dict, *, build_id: str, family: str, fetched_at: str,
+                                 run_id=None) -> bool:
+        columns = dict(build_id=build_id, family=family, security_id=row["security_id"], attribute=row["attribute"],
+                       value=row["value"], valid_from=row.get("valid_from"), valid_to=row.get("valid_to"),
+                       last_seen=row.get("last_seen"), evidence_accession=row["evidence_accession"],
+                       rule_version=row["rule_version"])
+        return self._fact(
+                "INSERT OR IGNORE INTO rs_listing_attributes_v3 (build_id, family, security_id, attribute, value, "
+                "valid_from, valid_to, last_seen, evidence_accession, rule_version, fact_hash, source, fetched_at, "
+                "knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                columns, source="derived", fetched_at=fetched_at, knowable_at=row["knowable_at"], run_id=run_id)
+
+    def add_bars_v3(self, *, security_id: str, symbol: str, asof_date: str, window_from: str, window_to: str,
+                    window_rule: str, feed: str, bars: Iterable[dict], fetched_at: str, vintage: str,
+                    source: str = "alpaca", run_id=None) -> dict:
+        """Raw daily bars of ONE (segment, symbol run) series inside its `bars-window-v2` window. A bar outside
+        the window is not stored (counted); it can never be attached to another segment."""
+        from src.research_store.schema_v3 import BARS_V3_SCOPE
+        _require_time("fetched_at", fetched_at)
+        for name, value in (("asof_date", asof_date), ("window_from", window_from), ("window_to", window_to),
+                            ("vintage", vintage)):
+            parse_date(value)
+        if window_from > window_to:
+            raise ResearchStoreError("a bar window starts after it ends")
+        counts = {"inserted": 0, "duplicate": 0, "revisions": 0, "outside_window": 0}
+        for bar in bars:
+            session_date = bar["session_date"]
+            if not window_from <= session_date <= window_to:
+                counts["outside_window"] += 1
+                continue
+            fields = dict(source=source, feed=feed, security_id=security_id, symbol=symbol, asof_date=asof_date,
+                          window_from=window_from, window_to=window_to, session_date=session_date, open=bar["open"],
+                          high=bar["high"], low=bar["low"], close=bar["close"], volume=bar["volume"],
+                          trade_count=bar.get("trade_count"), vwap=bar.get("vwap"))
+            fact_hash = canonical_hash("rs_bars_daily_v3", fields)
+            knowable_at = self.bar_knowable_at(source, session_date)
+            is_new = not self.conn.execute("SELECT 1 FROM rs_bars_daily_v3 WHERE fact_hash = ?",
+                                           (fact_hash,)).fetchone()
+            if is_new and self.conn.execute(
+                    "SELECT 1 FROM rs_bars_daily_v3 WHERE source = ? AND feed = ? AND security_id = ? AND symbol = ? "
+                    "AND session_date = ? LIMIT 1", (source, feed, security_id, symbol, session_date)).fetchone():
+                knowable_at = max(knowable_at, fetched_at)
+                counts["revisions"] += 1
+            inserted = self._insert(
+                "INSERT OR IGNORE INTO rs_bars_daily_v3 (security_id, symbol, asof_date, window_from, window_to, "
+                "window_rule, session_date, open, high, low, close, volume, trade_count, vwap, feed, adjustment, "
+                "scope, vintage, fact_hash, source, fetched_at, knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, "
+                "?, ?, ?, ?, ?, ?, ?, ?, 'raw', ?, ?, ?, ?, ?, ?, ?)",
+                (security_id, symbol, asof_date, window_from, window_to, window_rule, session_date, bar["open"],
+                 bar["high"], bar["low"], bar["close"], bar["volume"], bar.get("trade_count"), bar.get("vwap"), feed,
+                 BARS_V3_SCOPE, vintage, fact_hash, source, fetched_at, knowable_at, run_id))
+            counts["inserted" if inserted else "duplicate"] += 1
+        return counts
+
+    def add_bar_validation_v2(self, *, build_id: str, security_id: str, rule_version: str, outcome: str,
+                              reasons: dict, fetched_at: str, knowable_at: str, first_fail_session=None,
+                              first_fail_reason=None, checked_through=None, run_id=None) -> bool:
+        first_fail_session = _optional_date("first_fail_session", first_fail_session)
+        checked_through = _optional_date("checked_through", checked_through)
+        return self._fact(
+                "INSERT OR IGNORE INTO rs_bar_validation_v2 (build_id, security_id, rule_version, outcome, "
+                "first_fail_session, first_fail_reason, reasons, checked_through, fact_hash, source, fetched_at, "
+                "knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                dict(build_id=build_id, security_id=security_id, rule_version=rule_version, outcome=outcome,
+                     first_fail_session=first_fail_session, first_fail_reason=first_fail_reason,
+                     reasons=_json(reasons), checked_through=checked_through),
+                source="derived", fetched_at=fetched_at, knowable_at=knowable_at, run_id=run_id)
+
+    def add_universe_v3_member(self, *, as_of_date: str, security_id: str, rule_version: str, family: str,
+                               family_label: str, build_id: str, inputs: dict, knowable_at: str, fetched_at: str,
+                               cik=None, class_key=None, symbol=None, exchange=None, run_id=None) -> bool:
+        parse_date(as_of_date)
+        return self._fact(
+                "INSERT OR IGNORE INTO rs_universe_v3_members (as_of_date, security_id, rule_version, family, "
+                "family_label, build_id, cik, class_key, symbol, exchange, inputs, fact_hash, source, fetched_at, "
+                "knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                dict(as_of_date=as_of_date, security_id=security_id, rule_version=rule_version, family=family,
+                     family_label=family_label, build_id=build_id, cik=cik, class_key=class_key, symbol=symbol,
+                     exchange=exchange, inputs=_json(inputs)),
+                source="derived", fetched_at=fetched_at, knowable_at=knowable_at, run_id=run_id)
+
+    def add_universe_v3_count(self, *, as_of_date: str, rule_version: str, family: str, build_id: str, reason: str,
+                              count: int, knowable_at: str, fetched_at: str, run_id=None) -> bool:
+        parse_date(as_of_date)
+        return self._fact(
+                "INSERT OR IGNORE INTO rs_universe_v3_counts (as_of_date, rule_version, family, build_id, reason, "
+                "count, fact_hash, source, fetched_at, knowable_at, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "?, ?)",
+                dict(as_of_date=as_of_date, rule_version=rule_version, family=family, build_id=build_id,
+                     reason=reason, count=int(count)),
+                source="derived", fetched_at=fetched_at, knowable_at=knowable_at, run_id=run_id)
 
     # ------------------------------------------------------------------ pre-registration, variants, unseal
     def record_prereg(self, *, prereg_sha256: str, prereg_version: str, document_name: str) -> bool:

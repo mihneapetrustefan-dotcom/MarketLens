@@ -61,6 +61,24 @@ class TestOwnerSection(unittest.TestCase):
             self.assertEqual(cli.main(["--store", self.store, "--out", os.path.join(repo, "docs")]), 2)
         self.assertIn("git working tree", err.getvalue())
 
+    def test_m10a2_reads_the_v2_gate_and_marks_paper_only_passes(self):
+        with ResearchStoreReaderV2(self.store) as reader:
+            old = owner_section.build_section(reader, reports_dir=self.reports)["gate"]
+        self.assertEqual((old["gate_version"], "superseded" in old["note"]), ("stage-gate-e11-v1", True))
+        with open(os.path.join(self.reports, "stage-gate-e11-v2_20261215T100000Z.json"), "w", encoding="utf-8") as h:
+            json.dump({"label": "SAMPLE: NOT EVIDENCE", "kill_rule_applies": False,
+                       "types": {"earnings": {"pass": True, "real_money_tradeable": True},
+                                 "mna": {"pass": True, "real_money_tradeable": False, "flag": "short sign"},
+                                 "restatement": {"pass": False, "real_money_tradeable": None}}}, h)
+        with ResearchStoreReaderV2(self.store) as reader:
+            section = owner_section.build_section(reader, reports_dir=self.reports)
+        self.assertEqual(owner_section.validate(section), [])
+        self.assertEqual(section["gate"]["types"], [["earnings", "PASS"], ["mna", "PASS (paper only)"],
+                                                    ["restatement", "FAIL"]])
+        self.assertEqual(section["gate"]["gate_version"], "stage-gate-e11-v2")
+        self.assertNotIn("note", section["gate"])
+        self.assertEqual(section["version"], "research-owner-section-v1")       # structure unchanged
+
     def test_no_verdict_yet(self):
         with ResearchStoreReaderV2(self.store) as reader:
             section = owner_section.build_section(reader, reports_dir=self.tmp.join("absent"))

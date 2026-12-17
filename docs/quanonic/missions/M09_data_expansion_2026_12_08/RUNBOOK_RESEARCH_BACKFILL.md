@@ -1,5 +1,7 @@
 # Runbook — the full research-store backfill (owner-run, D1)
 
+> **Pointer (2026-12-15, Q-M10A-14):** superseded for the research backfill by the [M10A runbook](../M10A_research_framework_2026_12_13/RUNBOOK_RESEARCH_BACKFILL.md); never run the M09 `alpaca-bars` step.
+
 **Who runs it:** the owner, on the owner's laptop, **after M09 is merged** (D1). No workflow runs it.
 **What it does:** fills the **local** research store `$env:USERPROFILE\Documents\marketlens\_research_store\research.db`.
 It holds SEC 8-K/8-K/A filings and items from 2016, Alpaca raw daily bars, corporate actions, the asset master

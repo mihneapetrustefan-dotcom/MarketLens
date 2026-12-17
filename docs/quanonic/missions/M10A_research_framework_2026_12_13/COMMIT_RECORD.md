@@ -10,7 +10,8 @@ owner types exactly `APPROVE M10A PUSH`.
 | 3 | `edb7edf` | `M10A Part B: G1 addendum (subtype-scope-v2), live-sample fixes, sample verifications` | 22 | both noreply (VERIFIED) | parent `0bdcd9f`; pre-commit scan `--cached` 0 hits; Co-Authored-By trailer |
 | 4 | `4884de6` | `Merge origin/main into quanonic-m10a-research-framework (M10A B3.1)` | — | both noreply (VERIFIED) | parents `edb7edf`, `689c998`; no conflict; tree `5533136f` = CI-parity run 1 |
 | 5 | `e3b680e` | `M10A B3: independent review fixes (seal, holdout direction, prereg binding, backtest actions and exits) and records` | 25 | both noreply (VERIFIED after the commit) | parent `4884de6`; = candidate `9cb9ba5` (CI-parity run 2) plus 5 records; Co-Authored-By trailer |
-| 6 | the records commit | `M10A records: B3 commit checks` | 3 | checked before the push (pre-push summary) | parent `e3b680e`; mission records only |
+| 6 | `dc7fd8c` | `M10A records: B3 commit checks` | 3 | both noreply (VERIFIED after the commit) | parent `e3b680e`; mission records only; scan `--cached` 0 hits (exit 0, reviewed before the commit); **pushed** (the PR #8 head) |
+| 7 | `9eecbb0` | `M10A records: push and PR #8` | 2 | both noreply (VERIFIED) | parent `dc7fd8c`; local only, never pushed; its content is carried into `main` by the M10A2 commit `M10A: post-merge mission records` (see "After the merge") |
 
 ## Commit 2 checks (2026-12-13, VERIFIED)
 
@@ -48,3 +49,23 @@ owner types exactly `APPROVE M10A PUSH`.
   occur in it). Commit 6 rewords the line, so the pushed range carries no such line in its final state; commit
   `e3b680e` is local and keeps it in its history.
 - Branch: 5 commits ahead of `origin/main` `689c998`, 0 behind; nothing pushed.
+
+## The push (2026-12-14, after the owner's exact `APPROVE M10A PUSH`)
+
+- Before: `git ls-remote` showed `origin/main` at `689c998` and no remote M10A branch. Full-range scan
+  `origin/main..HEAD` (73 files): only the two known false positives in `MISSION_PROMPT.md:147`; noreply 6 of 6
+  commits (author and committer).
+- `git push -u origin quanonic-m10a-research-framework`: exit 0, new branch at `dc7fd8c`. After: `origin/main`
+  still `689c998`.
+- `gh pr create`: PR #8 against `main`, open, mergeable. Not merged.
+
+## After the merge (2026-12-15, recorded in M10A2 A0)
+
+- PR #8 was **merged by the owner** on 2026-12-15 at 19:19:38 UTC: merge commit
+  `a0b676ef62f2159dcda8e1b2d9d242512127f603`, parents `70ae89c` (`main`) and `dc7fd8c` (the PR head) (VERIFIED with
+  `gh pr view 8` and `git log`).
+- `9eecbb0` (the post-push records) was not in the PR. In M10A2 A0 the owner chose option (a): on the new branch
+  `quanonic-m10a2-listing-evidence` (from `origin/main` `a0b676e`), `CHECKPOINT.md` and this file were written with
+  their `9eecbb0` content (`git show`, no cherry-pick), these post-merge rows were added, and the result was
+  committed as `M10A: post-merge mission records`. The local branch `quanonic-m10a-research-framework` still holds
+  `9eecbb0`; it is not deleted.

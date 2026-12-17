@@ -12,6 +12,12 @@ it, and its output is never published or committed. Counts and rates only.
                            research-store-v2 store. Default v1 (the M09 behaviour, unchanged); with `both`
                            v2 is skipped, with a note, on a store that is not migrated.
                            --mode strict|static-reference picks the master build.
+    --report v3            M10A2 WP9 (and the WP7 quality counts): `research-evidence-v3`
+                           (src/research_store/evidence_v3.py) on a research-store-v3 store, for one family
+                           (--mode; labelled primary/secondary). READ-ONLY: writes the report files only.
+    --report option-b      M10A2 WP8: `option-b-counts-v1` (src/research_store/option_b_counts.py): Form 25 /
+                           25-NSE / 8-A12B counts and the option (b) request estimate. READ-ONLY; no request.
+    --build-id ID          v3 / option-b: a security-master-v3 build (default: the latest of --mode).
 
 The scalar results are also appended to `rs_data_quality` (through the writer).
 Exit codes: 0 written; 2 refused (not a research store, or an output folder inside a git
@@ -38,8 +44,9 @@ def main(argv=None) -> int:
     parser.add_argument("--store", default=None)
     parser.add_argument("--sample-store", action="store_true")
     parser.add_argument("--out", default=None, help="report folder (default: _research_store\\reports)")
-    parser.add_argument("--report", choices=("v1", "v2", "both"), default="v1")
+    parser.add_argument("--report", choices=("v1", "v2", "both", "v3", "option-b"), default="v1")
     parser.add_argument("--mode", choices=("strict", "static-reference"), default="strict")
+    parser.add_argument("--build-id", default=None)
     args = parser.parse_args(argv)
     store = args.store or str(location.sample_store_path() if args.sample_store else location.full_store_path())
     out_dir = args.out or str(location.reports_dir())
@@ -50,6 +57,8 @@ def main(argv=None) -> int:
     from src.research_store.reader import ResearchStoreReadError, ResearchStoreReader
     from src.research_store.writer import ResearchStoreWriter
     code = 0
+    if args.report in ("v3", "option-b"):
+        return _report_v3(store, out_dir, args.report, args.mode, args.build_id)
     if args.report in ("v2", "both"):
         code = _report_v2(store, out_dir, args.mode, required=args.report == "v2")
         if args.report == "v2" or code == 2:
@@ -105,6 +114,29 @@ def _report_v2(store: str, out_dir: str, mode: str, *, required: bool) -> int:
         json.dump(report, handle, indent=2, sort_keys=True)
     print(f"WRITTEN {os.path.basename(base)}.md and .json ({quality_v2.REPORT_VERSION}); "
           f"holdout events (count only): {report['events']['holdout_event_count']}")
+    return 0
+
+
+def _report_v3(store: str, out_dir: str, which: str, family: str, build_id) -> int:
+    """M10A2 WP8/WP9: read-only reports (no store write, no request); counts only."""
+    from src.research_store import evidence_v3, option_b_counts
+    from src.research_store.reader import ResearchStoreReadError
+    from src.research_store.reader_v3 import ResearchStoreReaderV3
+    module = evidence_v3 if which == "v3" else option_b_counts
+    try:
+        with ResearchStoreReaderV3(store) as reader:
+            report = module.build_report(reader, family=family, build_id=build_id)
+    except (ResearchStoreReadError, location.ResearchStoreLocationError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+    os.makedirs(out_dir, exist_ok=True)
+    base = os.path.join(out_dir, f"{module.REPORT_VERSION}_{family}_{report['generated_at'].replace(':', '')}")
+    with open(base + ".md", "w", encoding="utf-8") as handle:
+        handle.write(module.to_markdown(report))
+    with open(base + ".json", "w", encoding="utf-8") as handle:
+        json.dump(report, handle, indent=2, sort_keys=True)
+    print(f"WRITTEN {os.path.basename(base)}.md and .json ({module.REPORT_VERSION}, {family} family, "
+          f"{report['family_label']}); read-only, counts only")
     return 0
 
 

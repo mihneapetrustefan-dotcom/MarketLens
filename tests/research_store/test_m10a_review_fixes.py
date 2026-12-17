@@ -27,9 +27,11 @@ from src.research_store.holdout import SealedReadError, UnsealToken
 from src.research_store.prereg import PREREG_VERSION, RefusedRun, RunContext, SAMPLE_LABEL
 from src.research_store.reader import ResearchStoreReader
 from src.research_store.reader_v2 import ResearchStoreReaderV2
+from src.research_store.reader_v3 import ResearchStoreReaderV3
 from src.research_store.timeutil import ResearchCalendar
 from src.research_store.writer import ResearchStoreWriter
 from tests.research_store._helpers import TempDir
+from tests.research_store._v3_helpers import write_bars_v3
 
 CAL = ResearchCalendar()
 FETCHED = "2026-12-08T12:00:00Z"
@@ -62,8 +64,8 @@ class Store:
         self.path = self.tmp.join("r.db")
         with ResearchStoreWriter(self.path) as writer:
             for sid, bars in bars_by_sid.items():
-                writer.add_bars_v2(security_id=sid, symbol=sid.split(":")[-1], asof_date="2020-12-31", feed="sip",
-                                   bars=bars, fetched_at=FETCHED, vintage="2026-12-08")
+                write_bars_v3(writer, security_id=sid, symbol=sid.split(":")[-1], asof_date="2020-12-31", feed="sip",
+                              bars=bars, fetched_at=FETCHED, vintage="2026-12-08")
             for a in actions:
                 writer.add_corporate_action_v2(action_type=a["action_type"], symbol=a["symbol"],
                                                effective_date=a["effective_date"], effective_field="ex_date",
@@ -71,7 +73,7 @@ class Store:
                                                knowable_at="2019-01-02T12:00:00Z", fetched_at=FETCHED,
                                                other_symbol=a.get("other_symbol"))
             writer.commit()
-        self.reader = ResearchStoreReaderV2(self.path)
+        self.reader = ResearchStoreReaderV3(self.path)
 
     def prices(self):
         return Prices(self.reader, CTX, FETCHED)

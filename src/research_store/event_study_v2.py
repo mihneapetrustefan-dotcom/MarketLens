@@ -37,7 +37,7 @@ from src.research_store.costs import CostParams, order_cost
 from src.research_store.event_clock import entry_from_minutes, entry_plan, horizon_sessions, sessions_before
 from src.research_store.holdout import SealedReadError, horizon_allowed
 from src.research_store.prereg import RunContext, register
-from src.research_store.returns_v2 import daily_returns, window_return
+from src.research_store.returns_v2 import ACTION_RULE, daily_returns, subject_actions, window_return
 from src.research_store.timeutil import ResearchCalendar
 
 ENGINE = "event-study-v2"
@@ -68,12 +68,17 @@ class Prices:
         self.reader, self.ctx, self.run_cutoff = reader, ctx, run_cutoff
 
     def view(self, cutoff: Optional[str] = None):
-        return self.reader.as_of_v2(cutoff or self.run_cutoff, unseal=self.ctx.unseal)
+        return self.reader.as_of_v3(cutoff or self.run_cutoff, unseal=self.ctx.unseal)
 
     def bars(self, security_id: str, start: str, end: str, cutoff: Optional[str] = None) -> List[dict]:
-        return self.view(cutoff).daily_bars_v2(security_id, start, end)
+        """`bars-v3-segment` bars of one segment (M10A2); any other scope is refused."""
+        from src.research_store.returns_v2 import require_v2_scope
+        return require_v2_scope(self.view(cutoff).security_bars_v3(security_id, start, end),
+                                allowed=("bars-v3-segment",))
 
     def actions(self, symbols: Iterable[str], cutoff: Optional[str] = None) -> List[dict]:
+        """The RAW actions naming one of `symbols` as subject OR other symbol: a caller keeps only the security's own
+        through `returns_v2.subject_actions` (`action-subject-v1`, M10A2 review F3) before applying any."""
         return self.view(cutoff).corporate_actions_v2([s for s in symbols if s])
 
     def minutes(self, security_id: str, session: str) -> List[dict]:
@@ -81,7 +86,7 @@ class Prices:
 
     def price_of(self, cutoff: Optional[str] = None) -> Callable[[str, str], Optional[float]]:
         view = self.view(cutoff)
-        return lambda symbol, session: view.close_by_symbol(symbol, session)
+        return lambda symbol, session: view.close_by_symbol_v3(symbol, session)
 
 
 def _entry_price(plan, security_id: str, bars_by: Dict[str, dict], prices: Prices) -> Tuple[Optional[float], str]:
@@ -160,8 +165,8 @@ def measure_event(event, prices: Prices, *, variant: str, horizons: Sequence[int
     s_by, m_by = {b["session_date"]: b for b in stock}, {b["session_date"]: b for b in spy}
     p_stock, why_s = _entry_price(plan, event.security_id, s_by, prices)
     p_spy, why_m = _entry_price(plan, BENCHMARK_ID, m_by, prices)
-    actions = prices.actions([event.symbol])
-    spy_actions = prices.actions([BENCHMARK_SYMBOL])
+    actions = subject_actions(prices.actions([event.symbol]), stock, [event.symbol])      # action-subject-v1
+    spy_actions = subject_actions(prices.actions([BENCHMARK_SYMBOL]), spy, [BENCHMARK_SYMBOL])
     price_of = prices.price_of()
     est = _estimation(event, prices, entry, calendar)
     for row in rows:
@@ -229,8 +234,8 @@ def _estimation(event, prices: Prices, entry: str, calendar: ResearchCalendar) -
         spy = prices.bars(BENCHMARK_ID, window[0], window[-1], cutoff)
     except SealedReadError:
         return {"reason": "sealed"}
-    actions = prices.actions([event.symbol], cutoff)
-    spy_actions = prices.actions([BENCHMARK_SYMBOL], cutoff)
+    actions = subject_actions(prices.actions([event.symbol], cutoff), stock, [event.symbol])
+    spy_actions = subject_actions(prices.actions([BENCHMARK_SYMBOL], cutoff), spy, [BENCHMARK_SYMBOL])
     ri, rm = daily_returns(stock, actions, calendar), daily_returns(spy, spy_actions, calendar)
     est_set = set(est)
     paired = [(rm[d], ri[d]) for d in sorted(ri) if d in rm and d in est_set]
@@ -410,7 +415,8 @@ def run(events, prices: Prices, ctx: RunContext, registry, *, variant: str = "B"
     if any(r.get("subtype") for r in rows):
         summaries += summarize([r for r in rows if r.get("subtype")], ctx, registry, by_subtype=True,
                                directions=directions)
-    return {"label": ctx.label, "engine": ENGINE, "spec": SPEC_VERSION, "rows": rows, "summaries": summaries}
+    return {"label": ctx.label, "engine": ENGINE, "spec": SPEC_VERSION, "actions": ACTION_RULE, "rows": rows,
+            "summaries": summaries}
 
 
 __all__ = ["run", "measure_event", "summarize", "direction_summary", "volatility_summary", "Prices", "ENGINE",

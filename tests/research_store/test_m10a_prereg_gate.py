@@ -197,9 +197,24 @@ def direction_result(n=400, mean=0.01, p=1e-6, share=0.8, mean_2x=0.008, p_2x=1e
             "net_2x_slippage": {"n": n, "mean": mean_2x, "p": p_2x, "same_sign_year_share": share}}
 
 
-def backtest(placebo_p=0.01, stress=0.05, label="L"):
-    return {"label": label, "benchmarks": {"placebo": {"p_value": placebo_p, "draws": 1000}},
-            "stress_2x_slippage": {"net_return": stress}}
+def backtest(placebo_p=0.01, stress=0.05, label="L", basis="all-prereg-hashes", trials=12, long_short=False,
+             short_sign=False):
+    from src.research_store.backtest_v2 import EXIT_RULES
+    from src.research_store.returns_v2 import ACTION_RULE
+    out = {"label": label, "benchmarks": {"placebo": {"p_value": placebo_p, "draws": 1000}},
+           "stress_2x_slippage": {"net_return": stress}, "trial_basis": basis, "mode": "strict",
+           "spec": {"long_short": long_short, "exits": EXIT_RULES, "actions": ACTION_RULE, "start": "2019-07-01"},
+           "metrics": {"deflated_sharpe": {"dsr": 0.9, "trials": trials}}}
+    if short_sign:
+        out["short_sign"] = {"rule": "short-sign-paper-v1", "variant": "long-short-paper"}
+    return out
+
+
+def study_of(summaries):
+    """A strict development event-study output around `summaries` (the gate checks its inputs first, review F9)."""
+    from src.research_store.returns_v2 import ACTION_RULE
+    return {"summaries": list(summaries), "mode": "strict", "period": {"first": "2019-07-01", "last": "2025-11-30"},
+            "actions": ACTION_RULE}
 
 
 class TestStageGate(unittest.TestCase):
@@ -207,7 +222,7 @@ class TestStageGate(unittest.TestCase):
 
     def verdict(self, result, bt=None, extra=()):
         summaries = [{"hypothesis_id": self.HID, "result": result}, *extra]
-        return stage_gate.evaluate(summaries, {self.HID: bt} if bt else {}, label="L")
+        return stage_gate.evaluate(study_of(summaries), {self.HID: bt} if bt else {}, label="L")
 
     def hyp(self, verdict, hid=None):
         return next(h for h in verdict["hypotheses"] if h["hypothesis_id"] == (hid or self.HID))
@@ -217,7 +232,9 @@ class TestStageGate(unittest.TestCase):
         h = self.hyp(v)
         self.assertTrue(h["pass"], h["criteria"])
         self.assertAlmostEqual(h["holm_p"], 20 * 1e-6)   # the other 19 enter with p = 1
-        self.assertEqual(v["types"]["mna"], {"pass": True, "passing_hypotheses": [self.HID]})
+        self.assertEqual(v["types"]["mna"], {"pass": True, "passing_hypotheses": [self.HID],
+                                             "real_money_tradeable": True})
+        self.assertEqual((h["real_money_tradeable"], h["deflated_sharpe"]), (True, 0.9))
         self.assertFalse(v["kill_rule_applies"])
 
     def test_each_direction_criterion_fails_alone(self):
@@ -225,7 +242,8 @@ class TestStageGate(unittest.TestCase):
                  "net_mean_holm": (direction_result(p=0.004), backtest()),       # 0.004 x 20 > 0.05
                  "placebo": (direction_result(), backtest(placebo_p=0.2)),
                  "years_same_sign": (direction_result(share=0.5), backtest()),
-                 "slippage_2x": (direction_result(), backtest(stress=-0.01))}
+                 "slippage_2x": (direction_result(), backtest(stress=-0.01)),
+                 "trial_count": (direction_result(), backtest(basis="current-hash"))}
         for name, (result, bt) in cases.items():
             with self.subTest(name):
                 h = self.hyp(self.verdict(result, bt))
@@ -235,6 +253,30 @@ class TestStageGate(unittest.TestCase):
         self.assertFalse(h["criteria"]["net_mean_holm"]["pass"])
         self.assertFalse(self.hyp(self.verdict(direction_result(), None))["criteria"]["placebo"]["pass"])
 
+    def test_v2_owner_decisions(self):
+        """M10A2 `stage-gate-e11-v2`: Q-M10A-9, Q-M10A-11, Q-M10A-16 (owner-approved 2026-12-15)."""
+        self.assertEqual((stage_gate.GATE_VERSION, stage_gate.SUPERSEDES), ("stage-gate-e11-v2", "stage-gate-e11-v1"))
+        short = dict(direction_result(), direction=-1)
+        h = self.hyp(self.verdict(short, backtest()))                     # long-only backtest of a short sign
+        self.assertEqual([k for k, c in h["criteria"].items() if not c["pass"]], ["short_sign_paper_variant"])
+        v = self.verdict(short, backtest(long_short=True, short_sign=True))
+        h = self.hyp(v)
+        self.assertTrue(h["pass"], h["criteria"])
+        self.assertEqual((h["real_money_tradeable"], h["flag"]), (False, stage_gate.NOT_TRADEABLE))
+        self.assertFalse(v["types"]["mna"]["real_money_tradeable"])
+        self.assertIn("margin account", v["types"]["mna"]["flag"])
+        self.assertIn("margin account", stage_gate.to_markdown(v))
+        for bt in (backtest(trials=0), backtest(basis=None)):
+            self.assertFalse(self.hyp(self.verdict(direction_result(), bt))["criteria"]["trial_count"]["pass"])
+        sample = stage_gate.evaluate(study_of([{"hypothesis_id": self.HID, "result": direction_result()}]),
+                                     {self.HID: backtest(label=SAMPLE_LABEL, basis="sample-variants")},
+                                     label=SAMPLE_LABEL)
+        self.assertTrue(self.hyp(sample)["criteria"]["trial_count"]["pass"])
+        vol = {"hypothesis_id": "volatility:earnings:h1:B",
+               "result": {"n": 299, "n_predicted": 250, "mae_improvement": 0.002, "p": 1e-5}}
+        h = self.hyp(self.verdict(direction_result(p=0.5), backtest(), extra=[vol]), "volatility:earnings:h1:B")
+        self.assertEqual([k for k, c in h["criteria"].items() if not c["pass"]], ["events"])
+
     def test_volatility_and_the_kill_rule(self):
         vol = {"hypothesis_id": "volatility:earnings:h1:B",
                "result": {"n": 900, "n_predicted": 700, "mae_improvement": 0.002, "p": 1e-5}}
@@ -242,7 +284,7 @@ class TestStageGate(unittest.TestCase):
         self.assertTrue(self.hyp(v, "volatility:earnings:h1:B")["pass"])
         self.assertEqual(v["types"]["earnings"]["pass"], True)
         self.assertFalse(v["kill_rule_applies"])
-        none = stage_gate.evaluate([], {}, label=SAMPLE_LABEL)
+        none = stage_gate.evaluate(study_of([]), {}, label=SAMPLE_LABEL)
         self.assertTrue(none["kill_rule_applies"])
         self.assertEqual(none["kill_rule"], stage_gate.KILL_RULE)
         self.assertTrue(all("not-evaluated" in h["criteria"]["evaluated"]["reason"] for h in none["hypotheses"]))
@@ -251,7 +293,7 @@ class TestStageGate(unittest.TestCase):
     def test_secondary_results_never_enter_the_gate(self):
         secondary = [{"hypothesis_id": "direction:mna:h5:A", "result": direction_result()},
                      {"hypothesis_id": "direction:mna:merger-target:h5:B", "result": direction_result()}]
-        v = stage_gate.evaluate(secondary, {"direction:mna:h5:A": backtest()}, label="L")
+        v = stage_gate.evaluate(study_of(secondary), {"direction:mna:h5:A": backtest()}, label="L")
         self.assertTrue(v["kill_rule_applies"])
 
     def test_script_writes_a_local_report_and_prints_the_kill_rule(self):
@@ -259,7 +301,9 @@ class TestStageGate(unittest.TestCase):
         try:
             study = tmp.join("es.json")
             with open(study, "w", encoding="utf-8") as handle:
-                json.dump({"label": SAMPLE_LABEL, "summaries": []}, handle)
+                json.dump({"label": SAMPLE_LABEL, "summaries": [], "mode": "strict",       # M10A2 G1: family and
+                           "period": {"first": "2016-01-01", "last": "2025-11-30"},             # period are required
+                           "actions": "action-subject-v1"}, handle)                            # review F3
             out_dir = tmp.join("reports")
             code, out, _ = run_script(research_stage_gate, ["--event-study", study, "--out", out_dir])
             self.assertEqual(code, 0)

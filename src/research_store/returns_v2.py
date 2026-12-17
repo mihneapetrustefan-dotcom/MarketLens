@@ -21,11 +21,16 @@ is the documented merger consideration (cash rate; stock rate x the acquirer's c
 effective session; both for stock-and-cash) or a redemption rate; otherwise the return is
 MISSING (`worthless-removal-documented`, `no-documented-consideration`). Never zero.
 Bars of `rs_bars_daily` (M09, `bars-v1-unscoped`) are refused (`require_v2_scope`).
+`action-subject-v1` (M10A2 review F3, `subject_actions`): an action applies only to the security it names as its
+SUBJECT (`symbol`: the acquiree of a merger, the source of a spin-off, the issuer of a split or a dividend), and
+only inside the days its symbol was that security's. `other_symbol` (an acquirer, a spun-off company) is used only
+to PRICE a consideration, never to match the holder. Before it, an acquirer held across its target's cash merger
+was taken out at the target's consideration (the reader returns the actions of a symbol as subject OR other).
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from src.research_store.schema_v2 import BARS_V1_SCOPE, BARS_V2_SCOPE
@@ -37,19 +42,29 @@ TERMINAL = ("cash_merger", "stock_merger", "stock_and_cash_merger", "redemption"
 UNVALUED = {"rights_distribution": "rights-value-undocumented", "partial_call": "partial-call-undocumented",
             "reorganization": "reorganization-undocumented"}
 MERGER_MATCH_DAYS = 10
+ACTION_RULE = "action-subject-v1"
 
 
 class ScopeError(ValueError):
-    """A bar that is not `bars-v2-asof` reached a v2 engine."""
+    """A bar of a scope the engines do not accept reached a return computation."""
 
 
-def require_v2_scope(rows: Iterable[dict]) -> List[dict]:
+#: The scope a return computation accepts by default (M10A2): `bars-v3-segment` only, the scope of every engine
+#: run (event_study_v2.Prices refuses any other scope too; the runner refuses a superseded `security-master-v2`
+#: build). A caller of the unchanged algorithms on `bars-v2-asof` rows must name `LEGACY_BAR_SCOPES` explicitly
+#: (M10A2 review F7: the default is never widened). `bars-v1-unscoped`: never.
+ENGINE_BAR_SCOPES = ("bars-v3-segment",)
+LEGACY_BAR_SCOPES = (BARS_V2_SCOPE, "bars-v3-segment")
+
+
+def require_v2_scope(rows: Iterable[dict], allowed: Iterable[str] = ENGINE_BAR_SCOPES) -> List[dict]:
     rows = list(rows)
+    allowed = tuple(allowed)
     for row in rows:
         scope = row.get("scope")
-        if scope != BARS_V2_SCOPE:
+        if scope not in allowed:
             raise ScopeError(f"refused: bars of scope {scope or 'unknown'} ({BARS_V1_SCOPE} bars are never used "
-                             "by event-study-v2 or backtest-v2)")
+                             "by event-study-v2 or backtest-v2; an engine run reads bars-v3-segment only)")
     return rows
 
 
@@ -59,6 +74,38 @@ def _f(details: dict, key: str) -> Optional[float]:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def subject_actions(actions: Iterable[dict], bars: Iterable[dict], symbols: Optional[Iterable[str]] = None
+                    ) -> List[dict]:
+    """
+    `action-subject-v1`: the corporate actions of the ONE security whose `bars` are given. An action is kept when
+    its SUBJECT `symbol` is a symbol of those bars (and of `symbols`, when given) and its effective date lies in that
+    symbol's window: the `bars-window-v2` window of its series (`window_from`..`window_to`; the bars' own dates for
+    rows without one) plus `MERGER_MATCH_DAYS` after it (a consideration takes effect after the last bar). An action
+    naming the security only as `other_symbol` (it is the acquirer or the new company) is never kept, and the
+    actions of another issuer that used the same symbol outside the window never reach this one.
+    """
+    spans: Dict[str, Tuple[str, str]] = {}
+    for bar in bars:
+        symbol = bar.get("symbol")
+        if not symbol:
+            continue
+        lo = (bar.get("window_from") or bar["session_date"])[:10]
+        hi = (bar.get("window_to") or bar["session_date"])[:10]
+        cur = spans.get(symbol)
+        spans[symbol] = (min(cur[0], lo), max(cur[1], hi)) if cur else (lo, hi)
+    wanted = set(spans) if symbols is None else set(spans) & {s for s in symbols if s}
+    out = []
+    for action in actions:
+        symbol = action.get("symbol")
+        if symbol not in wanted:
+            continue
+        lo, hi = spans[symbol]
+        last = (date.fromisoformat(hi) + timedelta(days=MERGER_MATCH_DAYS)).isoformat()
+        if lo <= (action.get("effective_date") or "")[:10] <= last:
+            out.append(action)
+    return out
 
 
 def effects_by_session(actions: Iterable[dict], calendar: Optional[ResearchCalendar] = None) -> Dict[str, List[dict]]:
@@ -100,13 +147,14 @@ def _terminal_value(action: dict, shares: float, session: str, price_of: Optiona
 
 def window_return(bars: List[dict], actions: Iterable[dict], *, entry_session: str, entry_price: float,
                   exit_session: str, listed_to: Optional[str] = None, price_of: Optional[PriceOf] = None,
-                  calendar: Optional[ResearchCalendar] = None) -> Tuple[Optional[float], str]:
+                  calendar: Optional[ResearchCalendar] = None,
+                  scopes: Iterable[str] = ENGINE_BAR_SCOPES) -> Tuple[Optional[float], str]:
     """
     (return, basis) of one share bought at `entry_price` in `entry_session` and valued at the close
     of `exit_session`. `bars` must be bars-v2-asof rows of ONE security. Missing -> (None, reason).
     """
     calendar = calendar or ResearchCalendar()
-    require_v2_scope(bars)
+    require_v2_scope(bars, scopes)
     if not entry_price or entry_price <= 0:
         return None, "no-entry-price"
     by_session = {b["session_date"]: b for b in bars}
@@ -219,11 +267,12 @@ def delisting_return(last_bar: dict, actions: Iterable[dict], *, listed_to: str,
     return None, "no-documented-consideration"
 
 
-def daily_returns(bars: List[dict], actions: Iterable[dict], calendar: Optional[ResearchCalendar] = None
-                  ) -> Dict[str, Optional[float]]:
+def daily_returns(bars: List[dict], actions: Iterable[dict], calendar: Optional[ResearchCalendar] = None,
+                  scopes: Iterable[str] = ENGINE_BAR_SCOPES) -> Dict[str, Optional[float]]:
     """Close-to-close total returns on consecutive sessions (a gap or a missing effect -> no return)."""
     calendar = calendar or ResearchCalendar()
-    require_v2_scope(bars)
+    scopes = tuple(scopes)
+    require_v2_scope(bars, scopes)
     ordered = sorted(bars, key=lambda b: b["session_date"])
     actions = list(actions)
     out: Dict[str, Optional[float]] = {}
@@ -231,12 +280,13 @@ def daily_returns(bars: List[dict], actions: Iterable[dict], calendar: Optional[
         if calendar.next_session(date.fromisoformat(prev["session_date"])).isoformat() != cur["session_date"]:
             continue
         value, _basis = window_return([prev, cur], actions, entry_session=prev["session_date"],
-                                      entry_price=prev["close"], exit_session=cur["session_date"], calendar=calendar)
+                                      entry_price=prev["close"], exit_session=cur["session_date"], calendar=calendar,
+                                      scopes=scopes)
         if value is not None:
             out[cur["session_date"]] = value
     return out
 
 
-__all__ = ["window_return", "delisting_return", "daily_returns", "require_v2_scope", "effects_by_session",
-           "holding_effect",
-           "ScopeError", "RETURN_RULE", "DELISTING_RULE"]
+__all__ = ["ENGINE_BAR_SCOPES", "LEGACY_BAR_SCOPES", "window_return", "delisting_return", "daily_returns",
+           "require_v2_scope", "effects_by_session", "holding_effect", "subject_actions",
+           "ScopeError", "RETURN_RULE", "DELISTING_RULE", "ACTION_RULE"]
