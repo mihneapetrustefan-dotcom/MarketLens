@@ -29,3 +29,39 @@ are both `…@users.noreply.github.com` (checked by pattern, never printed); a p
   collisions exit 0.
 - The records commit that follows changes only this folder's records; its own row, and the rows for the push, stay
   uncommitted for M10B's A0 (§8.5 item 4).
+
+## Clean PR branch (2026-12-17; UNCOMMITTED rows, for M10B's A0)
+
+Owner decisions (2026-12-17): `00_MISSION_REPORT.md` §10 item 1, option (b), a clean branch so the four sample figures
+of `5c369f5` are never published; then option 1, parent `0c1ef12` (the CI-parity base), because `origin/main` had moved
+to `880bafc` (4 bot commits: articles archive and `docs/index.html`). Git operations approved for this step only:
+`git commit-tree`, `git branch <new> <sha>`, `git switch <new>`.
+
+| Item | Value |
+|---|---|
+| Old branch (local only, never pushed, not deleted) | `quanonic-m10a2-listing-evidence`, OLD = `5dc2172db6358c820030094827c75eef1aebf54d` |
+| Tree T | `00ce2f9c838fdbbee7bc33bb0c32d0116c1bfb93` |
+| New branch | `quanonic-m10a2-listing-evidence-pr`, NEW = `41e4400c028d4991737b399799066e00d9065d0b` = `git commit-tree T -p 0c1ef12 -F <message file outside the repository>` |
+| Message | `Quanonic M10A2: class-aware listing evidence, security-master-v3, bar validation`; a 5-line summary; the single-commit line naming `b614ff1..5dc2172` and this file; the Co-Authored-By trailer |
+| Reason | §8.4 record slip in `5c369f5` (four sample-probe return percentages in `CHECKPOINT.md`) |
+| Pre-checks | status empty; `0c1ef12` is an ancestor of `origin/main` `880bafc`; `git diff --name-only 0c1ef12 origin/main` (2 paths) shares no path with `git diff --name-only 0c1ef12 OLD` (81 paths); `git diff --name-only 758435c OLD` lists only the 5 mission-folder records; repository `user.email` noreply; no `GIT_AUTHOR_*`/`GIT_COMMITTER_*` variables |
+| (a) | `HEAD^{tree}` == T: PASS |
+| (b) | `git diff OLD HEAD` empty: PASS |
+| (c) | `git rev-list --count origin/main..HEAD` == 1: PASS |
+| (d) | full-range scan of `origin/main..HEAD` (the one commit, against its parent; 81 files, 9,077 added lines): only the two known name-only hits in `MISSION_PROMPT.md` line 50; author and committer noreply; no e-mail address in the message other than the Co-Authored-By noreply; no user name: PASS |
+| (e) | return/price pattern check on the added lines: 41 matches, 0 research results (par values and note coupons in fixture and test titles and one docstring 36, the prompt's own text 2, filing-share ratios 2, the `slippage-v1` cost constant 1); the four removed figures absent: PASS |
+| (f) | `git status --porcelain` empty before these rows; the 5 protected untracked files ignored by the local exclude (5/5) and untracked; protected metadata 15 of 15 identical to the A0 baseline: PASS |
+| Byte check | the commit object and the message file contain 0 CR bytes (`od`) |
+
+## The push (2026-12-17, after the owner's exact `APPROVE M10A2 PUSH`; UNCOMMITTED rows, for M10B's A0)
+
+- Before: `git ls-remote` showed `main` at `880bafc` and no remote M10A2 branch; HEAD = NEW `41e4400` on
+  `quanonic-m10a2-listing-evidence-pr`; the PR body (`evidence/B_PRE_PUSH_SUMMARY.md` plus the Claude Code line) scanned:
+  no exposure hit, no e-mail address, no user name or path.
+- `git push -u origin quanonic-m10a2-listing-evidence-pr`: exit 0, new remote branch at `41e4400`; upstream set.
+  After: the only remote M10A2 branch is this one (the old branch `quanonic-m10a2-listing-evidence` was not pushed);
+  `main` still `880bafc`.
+- `gh pr create`: **PR #9** against `main`, open, not a draft, mergeable (`CLEAN`), title `Quanonic M10A2: class-aware
+  listing evidence, security-master-v3, bar validation`. **Not merged.**
+- CI at creation: the `Tests` workflow (`pull_request` event, started by GitHub for the PR, not dispatched) in progress
+  on `41e4400`; its result is read in M10B's A0.

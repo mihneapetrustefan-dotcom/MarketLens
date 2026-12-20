@@ -1,22 +1,25 @@
 # M10A2 — Pre-push summary (§8.5 item 4)
 
-**Branch** `quanonic-m10a2-listing-evidence`, from `origin/main` `a0b676e` (the PR #8 merge); `origin/main` now
-`0c1ef12`, contained in the branch (0 behind). Nothing pushed yet. The PR is never merged by the agent.
+**Branch** `quanonic-m10a2-listing-evidence-pr`: **one commit**, `41e4400` (tree `00ce2f9`), on parent `0c1ef12`, the
+`origin/main` that CI parity ran against. It holds exactly the final tree of the local working branch
+`quanonic-m10a2-listing-evidence` (`5dc2172`), whose per-commit history is in `COMMIT_RECORD.md`; that branch stays local
+and is never pushed (owner decision 2026-12-17: the four sample figures of its commit `5c369f5` are never published).
+`origin/main` is now `880bafc`: 4 bot commits after `0c1ef12` (articles archive, `docs/index.html`), sharing no path
+with this branch. Nothing pushed yet. The PR is never merged by the agent.
 
-## Commits (`origin/main..HEAD`)
+## Commit (`origin/main..HEAD`)
 
 | Commit | Message |
 |---|---|
-| `b614ff1` | M10A: post-merge mission records |
-| `543a3e6` | M10A2 Part A: class-aware listing evidence, security-master-v3, universe-v3 |
-| `1204a36` | M10A2 Part A: Gate G1 records (Part A report, CI parity) |
-| `5c369f5` | M10A2 Part B: G1 addendum, live-sample fixes, exit-rules-v2, evidence |
-| `02597cf` | Merge origin/main into quanonic-m10a2-listing-evidence (M10A2 Part B sync) |
-| `2ac7509` | M10A2 Part B: independent review fixes, sample re-run, evidence |
-| `758435c` | Merge origin/main into quanonic-m10a2-listing-evidence (M10A2 §8.5 sync) |
-| (records) | M10A2: close-out records (mission report, commit record, postflight) |
+| `41e4400` | Quanonic M10A2: class-aware listing evidence, security-master-v3, bar validation |
 
-## Files changed by area (net diff against `origin/main`, with the records commit: 81 files)
+Its tree equals the local branch's final tree (`git diff 5dc2172 41e4400` is empty), which differs from the CI-parity
+head `758435c` only in five mission-folder records. The local branch's commits, for reference: `b614ff1` (M10A
+post-merge records), `543a3e6` and `1204a36` (Part A, Gate G1 records), `5c369f5` (Part B: G1 addendum, live-sample
+fixes, evidence), `02597cf` (merge of `origin/main` `e260786`), `2ac7509` (review fixes, sample re-run), `758435c`
+(merge of `origin/main` `0c1ef12`), `5dc2172` (close-out records).
+
+## Files changed by area (diff against the base `0c1ef12`: 81 files)
 
 * `src/research_store/` (21) and `src/data_access/table_owners.py`: v3 cover facts, class keys, symbols,
   security-master-v3, coverage, store v3 and readers, bars v3, bar validation v2, universe v3, the engines' v3 inputs,
@@ -49,15 +52,17 @@ outputs stay local; committed records carry counts, dates and regression tickers
 
 ## Scan
 
-Full range, commit by commit: no secret, user path, account identifier or e-mail address other than the noreply
-addresses; author and committer noreply in every commit; the two known name-only hits in `MISSION_PROMPT.md` line 50
-(as in the merged M10A prompt). One record slip: commit `5c369f5` carries four sample-probe return percentages in
-`CHECKPOINT.md`, removed from the final tree (owner decision below).
+Full range `origin/main..HEAD` (the one commit; 81 files, 9,077 added lines): no secret, user path, account identifier
+or e-mail address other than the noreply addresses; author and committer noreply; the two known name-only hits in
+`MISSION_PROMPT.md` line 50 (as in the merged M10A prompt). A return/price pattern check over the added lines finds no
+research result (matches: par values and note coupons in fixture titles, the prompt's own text, a cost constant and two
+filing-share ratios). The record slip of the local commit `5c369f5` (four sample-probe return percentages) is not in
+this branch.
 
 ## Open questions
 
-1. **Before the push (owner):** publish `5c369f5` as is, or have a new branch made from `origin/main` with the same
-   final tree so the four sample figures are never published (`00_MISSION_REPORT.md` §10 item 1).
+1. Decided (owner, 2026-12-17): the clean single-commit branch above (`00_MISSION_REPORT.md` §10 item 1, option (b),
+   with parent `0c1ef12`).
 2. Owner options for later: option (b) (30,672 originals, about 1–2 h of SEC requests); fetching every 10-Q cover
    (about 113,400–123,700 requests).
 3. O-M10A2-1 untouched.
