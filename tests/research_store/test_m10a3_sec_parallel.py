@@ -21,6 +21,7 @@ import json
 import os
 import random
 import shutil
+import signal
 import threading
 import time
 import unittest
@@ -519,7 +520,9 @@ class TestEquality(Case):
 # ============================================================================ (b) resume, (e) Ctrl+C
 class Interrupter:
     """Ctrl+C for the CLI under test: `_thread.interrupt_main()` (Python's SIGINT handler raises KeyboardInterrupt
-    in the main thread), only while the CLI call is running."""
+    in the main thread), only while the CLI call is running. Python's default SIGINT handler is installed for the
+    scope, as in a real CLI run: an earlier test in the same process may have left its own handler (e.g. the capture
+    supervisor's, which only sets a stop flag), and `interrupt_main` calls whatever handler is installed."""
 
     def __init__(self, after):
         self.after, self.lock, self.running, self.fired_at = after, threading.Lock(), False, None
@@ -532,6 +535,7 @@ class Interrupter:
                 _thread.interrupt_main()
 
     def __enter__(self):
+        self.previous = signal.signal(signal.SIGINT, signal.default_int_handler)
         self.running = True
         self.timer.start()
         return self
@@ -540,6 +544,7 @@ class Interrupter:
         with self.lock:
             self.running = False
         self.timer.cancel()
+        signal.signal(signal.SIGINT, self.previous)
         return False
 
 

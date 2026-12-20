@@ -6255,3 +6255,11 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
   reported is not deterministic; a target repeated in a cover or subtype list can cost one extra request; subtype
   classification runs in the writer thread (13-115 ms per synthetic document) and could bound the rate on very large
   documents (Part B measures it).
+- **Found by CI parity on `c1d755c` (test-only; fixed in the M10A3 test helper):** three M10A3 Ctrl+C tests passed
+  under pytest but failed in the full `unittest discover` run ("KeyboardInterrupt not raised", exit 0 or 4 instead of
+  130). Cause, pre-existing: `tests/capture/test_capture_failures_25_9g.py` calls `run_capture.main` in-process, which
+  installs SIGINT/SIGTERM/SIGBREAK handlers that only set a stop flag and never restores them, so every later test in
+  the process runs with Ctrl+C turned into a flag (`_thread.interrupt_main` calls the installed handler). Fix: the
+  M10A3 `Interrupter` installs Python's default SIGINT handler for its scope and restores the previous one (as in a
+  real CLI run). Recorded, not changed: the capture test's handler leak (any future in-process Ctrl+C test in the
+  full suite meets it). Production code unaffected: `research_backfill.py` installs no signal handler.
