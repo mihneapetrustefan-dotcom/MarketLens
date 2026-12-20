@@ -252,3 +252,21 @@ Any other change on `origin/main` requires the usual merge and a parity re-run.
 8. Owner-card changes (outside the repository).
 9. The owner's next steps after merge: the 8-K step on `main` with the approved N, one SEC process at a time.
 10. Open questions and carried items (O-M10A2-1 untouched).
+
+## Addendum: Gate G1 decisions (2026-12-20; architect, owner-approved "da la toate"; part of this prompt)
+
+G1 review complete. Architect decisions (owner-approved 2026-12-20, "da la toate"). This addendum becomes part of the M10A3 prompt.
+
+1. Q-M10A3-1: option A. The code default stays 1. The owner's commands (runbook section 5 and the owner card in §8.5) use `--sec-concurrency 4` for the three SEC steps. The owner confirms the final N at the push approval, from the Part B rate measurement.
+2. Part B plan: approved as written in PART_A_REPORT.md §8 (B1.1–B1.4, B2.1–B2.3; SEC ≤ 5,000 requests in total, a `--max-requests` cap on every run, one SEC process at a time, new sample stores only).
+3. Stop rule for the rate result. STOP before the push and report, with no choice of your own, if any of these holds:
+   - the live rate at N = 4 is below 5 requests/second;
+   - any 403 appears;
+   - any 429 appears at N = 4 (B2.3 then measures N = 3 within the budget, and you report both);
+   - the 5xx share at N = 4 is clearly above the serial run's (report both shares).
+   Otherwise recommend N = 4 in the pre-push summary.
+4. The scoping slip of Part A is accepted as recorded. From now on, every search stays within §2.2: the allowed paths only, with the mandatory exclusions (`*t7*`, `*t8*`, `*v4_*`, `*_v4_*`, the protected baseline files, `tests/adaptive/`, the protected-touching test modules).
+
+Everything else stays as written. In particular, rule §2.8 applies at the sync. O-M10A2-1 stays untouched.
+
+APPROVE M10A3 PART B

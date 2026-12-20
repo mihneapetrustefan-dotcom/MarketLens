@@ -1,15 +1,15 @@
 # M10A3: checkpoint
 
-Resume phrase: `Resume Mission M10A3 from CHECKPOINT.md under exactly the same rules.`
+Resume phrase: `Resume Mission M10A3 Part B from CHECKPOINT.md under exactly the same rules.`
 
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m10a3-sec-throughput` (from `origin/main` `0a9bc7e`; tracks `origin/main`; pushes are explicit) |
-| Current part / WP | **Gate G1** (Part A complete). Waiting for `APPROVE M10A3 PART B`; nothing in Part B has started |
+| Current part / WP | **Part B** (approved 2026-12-20 with the G1 addendum in `MISSION_PROMPT.md`): live runs done (equality PASS, interrupt PASS, rate measured; no stop condition); §8.6 in progress |
 | Last completed step | Part A close: subset 454 passed; code commit `c1d755c`; CI parity run 1 (3 order-dependent M10A3 Ctrl+C tests) → test fix `1e1d6e4`; CI parity run 2: only the accepted non-ok; `PART_A_REPORT.md`; the records commit |
-| Next step | After `APPROVE M10A3 PART B` only: record the records commit in `COMMIT_RECORD.md` (row 4), then Part B as planned in `PART_A_REPORT.md` §8 (B1.1 first) |
-| Live budget used | SEC 0 of 5,000 (Part B only); no Alpaca |
-| Uncommitted paths | none (the Part A records are in the records commit; the owner card is untouched, outside the repository) |
+| Next step | §8.6: sync (§2.8), the independent review (`evidence/independent_review.md`), the full-range scan, `00_MISSION_REPORT.md`, `POSTFLIGHT_HASHES.md`, the pre-push summary; STOP for `APPROVE M10A3 PUSH` |
+| Live budget used | SEC **4,352 of 5,000, final** (ledger: `_m10a3_helpers\partB\budget_m10a3.json`, outside the repository); no Alpaca; no further live call planned |
+| Uncommitted paths | none after the Part B records commit |
 | Protected files | the 5 protected untracked files stay untracked and excluded locally; metadata baseline in `BASELINE_HASHES.md` |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m10a3_helpers\` (return/price check, commit messages, the baseline JSON); the M10A helpers in `_m10a_helpers\` reused unchanged (`ci_parity_m10a.py`, `precommit_scan_m10a.py`, `baseline_m10a.py`); CI-parity workspaces in `_m10a3_ci_parity\` |
 
@@ -33,7 +33,13 @@ Resume phrase: `Resume Mission M10A3 from CHECKPOINT.md under exactly the same r
 | §7.2 report | DONE | `PART_A_REPORT.md`; `evidence/WP4_TESTS.md`, `evidence/A_CI_PARITY.md` |
 | §7.3 commits | DONE | `c1d755c` (code), `1e1d6e4` (test fix), then the records commit; local only, no push; noreply, exposure scan and return/price check before each |
 | Protected metadata at the close | DONE | identical to the A0 baseline (existence, size, mtime through `os.stat`; nothing opened) |
-| §7.4 G1 | STOPPED | waiting for `APPROVE M10A3 PART B` |
+| §7.4 G1 | DONE | `APPROVE M10A3 PART B` received 2026-12-20 with the G1 addendum (Q-M10A3-1 option A; plan approved; rate stop rule; §2.2 searches) |
+| B prep | DONE | harness outside the repository (`_m10a3_helpers\partB\`: budget ledger, one-process lock, e-mail-shape check of every log, simulated Ctrl+C); store metadata recorded before the first request (main store 941,887,488 B, last modified 2026-12-18, never opened) |
+| B1.1–B1.4 | DONE | 2,732 requests; equality PASS on 27 fact tables (`evidence/B_EQUALITY.md`); interrupt and resume PASS (`evidence/B_INTERRUPT.md`) |
+| B2.1 | DONE (stopped, exit 5) | N = 1, 598 requests, one header 502 after 5 back-offs at the end |
+| B2.2 | DONE | N = 4 `--resume`: stopped at once on the same header (22 requests); after the 600 s wait B2.2b: 1,000 requests, all 2xx, 7.63/s; B2.3 not needed (no 429) |
+| Stop rule (G1 addendum 3) | DONE: not met | rate at N = 4 7.63/s; no 403; no 429; 5xx share N = 4 0.29 % vs N = 1 0.26 % over all runs (the same header's attempts) → recommend N = 4 (`evidence/B_RATE.md`) |
+| Store metadata after the live runs | DONE | the main store and the earlier sample stores unchanged (size, mtime); three new M10A3 stores |
 
 Process note (2026-12-20): one content search over `tests/` was not scoped to exclude `tests/adaptive/` and the
 `*t7*`/`*v4_*` modules (§2.2); it listed file names only, none of those files was opened, and later searches were

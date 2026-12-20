@@ -143,16 +143,26 @@ offline; the live sample of M10A3 Part B checks it on real EDGAR). Design: `docs
 
 **Which steps.** Only `--source sec` (the M09 8-K step), `--source sec-cover-v2` and `--source sec-subtype-docs`. Any
 other source with N above 1 is refused (exit 2). N outside 1-6 is refused (exit 2). Leaving the option out means
-N = 1: the serial path, unchanged. **The value to use is decided by the owner** (M10A3 Q-M10A3-1, after Part B).
+N = 1: the serial path, unchanged. **The owner's commands use `--sec-concurrency 4`** on these three steps (M10A3
+Gate G1, 2026-12-20, option A; the owner confirms the final N at the M10A3 push approval, from the Part B rate).
 
 **How.** Add the option to the command, and keep it on every `--resume` of that step (a resume with another N is
 allowed and stores the same data):
 
 ```powershell
-& $py scripts\research_backfill.py --source sec --from 2016-01-01 --to 2026-11-30 --sec-concurrency N
+& $py scripts\research_backfill.py --source sec --from 2016-01-01 --to 2026-11-30 --sec-concurrency 4
 ```
 
-`--plan` prints one line naming the transport and N. With N above 1 the final line carries `"sec_concurrency": N`.
+```powershell
+& $py scripts\research_backfill.py --source sec-cover-v2 --sec-concurrency 4
+```
+
+```powershell
+& $py scripts\research_backfill.py --source sec-subtype-docs --sec-concurrency 4
+```
+
+`--plan` prints one line naming the transport and N. With N above 1 the final line carries `"sec_concurrency": 4`
+(the N used). Each step keeps its own order and prerequisites from sections 2-4; only the option is added.
 
 **Rules that do not change.** One SEC-calling process at a time (two would each get 8/s). Ctrl+C once: with N above 1
 the run stops within about 6 seconds (exit 130, `STOPPED: interrupted (resumable: run again with --resume)`), and

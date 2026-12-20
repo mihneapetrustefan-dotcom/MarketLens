@@ -4,7 +4,7 @@ The agent makes no owner decisions (§0). Each question lists the options, their
 
 | # | Question | Status |
 |---|---|---|
-| Q-M10A3-1 | The default of `--sec-concurrency` (1–6), and the N the owner's commands use | OPEN: for Gate G1 (Part A evidence below); confirmed at the push approval with the Part B measurement. The code default stays 1 until decided |
+| Q-M10A3-1 | The default of `--sec-concurrency` (1–6), and the N the owner's commands use | **DECIDED at G1 (2026-12-20, architect, owner-approved): option A.** Code default 1; the owner's commands use `--sec-concurrency 4` on the three SEC steps; the owner confirms the final N at the push approval from the Part B rate measurement, under the stop rule of the G1 addendum (`MISSION_PROMPT.md`) |
 
 ## Q-M10A3-1: the default of `--sec-concurrency`
 
@@ -25,3 +25,7 @@ the cap (8/s) binds. Every N gave identical stored data in the tests.
 
 **Recommendation:** A with N = 4, to be confirmed by the Part B rate measurement (if EDGAR answers 429 at 4, the
 plan lowers N and measures again, prompt §8.3). The owner confirms the value in the push approval.
+
+**Decision (G1, 2026-12-20):** option A, as recommended. Part B measures N = 4 live; the pre-push summary recommends
+N = 4 unless a stop condition of the G1 addendum holds (rate at N = 4 below 5/s; any 403; any 429 at N = 4, then N = 3
+is measured too; a 5xx share at N = 4 clearly above the serial run's), in which case the agent stops and reports.
