@@ -32,7 +32,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional
 
-from src.research_store import local_secrets
+from src.research_store import local_secrets, sec_parallel
 from src.research_store.http import HttpResponse, VendorHttp
 from src.research_store.rate_limit import RequestBudget, sec_limiter
 from src.research_store.sec_items import EARNINGS_CODE, MAP_VERSION, map_items
@@ -263,8 +263,14 @@ def parse_submissions(payload: dict) -> dict:
 
 # ---------------------------------------------------------------------------- client
 class SecEdgarClient:
+    """`concurrency` 1 (the default) is the serial client of M09-M10A2, unchanged. 2-6 selects
+    `sec-fetch-parallel-v1` (M10A3, `sec_parallel`): the same headers, limiter, budget, retries and messages, with
+    up to `concurrency` requests in flight and the results handed to the step in the serial order (`fetcher`).
+    A parallel client starts worker threads on first use: `close()` it when the run ends."""
+
     def __init__(self, *, transport, budget: RequestBudget, contact: Optional[local_secrets.Secret] = None,
-                 secrets_dir=None, limiter=None, sleep=None, max_consecutive_refusals: int = 3):
+                 secrets_dir=None, limiter=None, sleep=None, max_consecutive_refusals: int = 3,
+                 concurrency: int = 1):
         # Refuse to run without the declared contact (A2.4). Never stored in a printable form.
         contact = contact if contact is not None else local_secrets.load_sec_contact(secrets_dir)
         if not isinstance(contact, local_secrets.Secret) or not contact:
@@ -274,10 +280,23 @@ class SecEdgarClient:
             return {"User-Agent": f"{USER_AGENT_PREFIX} {contact.reveal()}",
                     "Accept-Encoding": "gzip, deflate"}
 
-        kwargs = {"sleep": sleep} if sleep else {}
-        self.http = VendorHttp("sec-edgar", transport=transport, limiter=limiter or sec_limiter(),
-                               budget=budget, headers_factory=headers,
-                               max_consecutive_refusals=max_consecutive_refusals, **kwargs)
+        self.concurrency = sec_parallel.check_concurrency(concurrency)
+        if concurrency == 1:
+            kwargs = {"sleep": sleep} if sleep else {}
+            self.http = VendorHttp("sec-edgar", transport=transport, limiter=limiter or sec_limiter(),
+                                   budget=budget, headers_factory=headers,
+                                   max_consecutive_refusals=max_consecutive_refusals, **kwargs)
+            self.fetcher = sec_parallel.SERIAL_FETCHER
+        else:
+            limiter = limiter or sec_limiter()
+            gate = sec_parallel.FetchGate(concurrency=concurrency, limiter=limiter, sleep=sleep)
+            self.http = sec_parallel.ParallelVendorHttp("sec-edgar", gate=gate, transport=transport, limiter=limiter,
+                                                        budget=budget, headers_factory=headers,
+                                                        max_consecutive_refusals=max_consecutive_refusals)
+            self.fetcher = sec_parallel.ParallelFetcher(gate)
+
+    def close(self) -> None:
+        self.fetcher.close()
 
     def _get(self, url: str, *, attempts_5xx: Optional[int] = None) -> HttpResponse:
         return self.http.get(url, attempts_5xx=attempts_5xx)
@@ -315,6 +334,12 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
     One quarter into the store, resumably. Originals are processed before amendments
     (so an 8-K/A can link to an original already stored), then by filing date.
     A filing already stored is skipped without a request. Returns counts only.
+
+    M10A3: the headers are fetched through the client's fetcher (`sec_parallel`): inline with the serial client,
+    ahead of the writer with `sec-fetch-parallel-v1`. Either way they reach this loop in the order above, so the
+    writes, the amendment links (which read the filings already stored), the counts and the checkpoints are the
+    serial ones; each accession is written whole (`writer.unit`), so its `rs_filings_8k` row (the "done" mark a
+    resumed run reads) never exists without its items.
     """
     scope = f"sec-8k:{year}Q{quarter}"
     counts = {"index_rows": 0, "accessions": 0, "already_stored": 0, "headers_fetched": 0,
@@ -325,7 +350,7 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
         return {"skipped": "quarter already done", **counts}
     writer.checkpoint(source="sec-edgar", scope_key=scope, state="in-progress", run_id=run_id,
                       cursor=None, counts=counts)
-    entries = client.quarter_index(year, quarter)
+    entries = sec_parallel.fetcher_of(client).call(lambda: client.quarter_index(year, quarter))
     if cik_filter is not None:
         wanted = {norm_cik(c) for c in cik_filter}
         entries = [e for e in entries if e.cik in wanted]
@@ -336,39 +361,43 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
     order = sorted(groups.items(), key=lambda kv: (kv[1][0].form != "8-K", kv[1][0].date_filed, kv[0]))
     counts["accessions"] = len(order)
     done_since_checkpoint = 0
+    units = ((unit, not writer.has_filing(unit[0])) for unit in order)       # read in this (the writer) thread
     try:
-        for accession, group in order:
-            if writer.has_filing(accession):
-                counts["already_stored"] += 1
-                continue
-            header = client.filing_header(group[0].cik, accession)
-            stamp = fetched_at or now_utc()
-            if header is None:
-                counts["header_missing"] += 1
-                continue
-            counts["headers_fetched"] += 1
-            if header.form not in FORMS:
-                counts["form_mismatch"] += 1
-                continue
-            for entry in group:
-                if writer.add_filing_8k(accession=accession, cik=entry.cik, form=header.form,
-                                        filed_date=header.filed_date, acceptance_datetime=header.acceptance_utc,
-                                        fetched_at=stamp, company_name=entry.company,
-                                        period_of_report=header.period_of_report, run_id=run_id):
-                    counts["filings_written"] += 1
-                event = earnings_event(header, entry.cik)
-                if event and writer.add_earnings_event(fetched_at=stamp, run_id=run_id, **event):
-                    counts["earnings_events"] += 1
-            items = header.items
-            counts["unmapped_items"] += sum(1 for _c, t in items if t == "unmapped")
-            counts["items_written"] += writer.add_filing_items(
-                accession=accession, items=items, map_version=MAP_VERSION,
-                acceptance_datetime=header.acceptance_utc, fetched_at=stamp, run_id=run_id)
-            done_since_checkpoint += 1
-            if done_since_checkpoint >= checkpoint_every:
-                writer.checkpoint(source="sec-edgar", scope_key=scope, state="in-progress", run_id=run_id,
-                                  cursor=accession, counts=counts)
-                done_since_checkpoint = 0
+        with sec_parallel.fetcher_of(client).ordered(
+                units, lambda unit: client.filing_header(unit[1][0].cik, unit[0])) as fetched:
+            for (accession, group), header in fetched:
+                if writer.has_filing(accession):
+                    counts["already_stored"] += 1
+                    continue
+                stamp = fetched_at or now_utc()
+                if header is None:
+                    counts["header_missing"] += 1
+                    continue
+                counts["headers_fetched"] += 1
+                if header.form not in FORMS:
+                    counts["form_mismatch"] += 1
+                    continue
+                with writer.unit():
+                    for entry in group:
+                        if writer.add_filing_8k(accession=accession, cik=entry.cik, form=header.form,
+                                                filed_date=header.filed_date,
+                                                acceptance_datetime=header.acceptance_utc, fetched_at=stamp,
+                                                company_name=entry.company,
+                                                period_of_report=header.period_of_report, run_id=run_id):
+                            counts["filings_written"] += 1
+                        event = earnings_event(header, entry.cik)
+                        if event and writer.add_earnings_event(fetched_at=stamp, run_id=run_id, **event):
+                            counts["earnings_events"] += 1
+                    items = header.items
+                    counts["unmapped_items"] += sum(1 for _c, t in items if t == "unmapped")
+                    counts["items_written"] += writer.add_filing_items(
+                        accession=accession, items=items, map_version=MAP_VERSION,
+                        acceptance_datetime=header.acceptance_utc, fetched_at=stamp, run_id=run_id)
+                done_since_checkpoint += 1
+                if done_since_checkpoint >= checkpoint_every:
+                    writer.checkpoint(source="sec-edgar", scope_key=scope, state="in-progress", run_id=run_id,
+                                      cursor=accession, counts=counts)
+                    done_since_checkpoint = 0
     except Exception:
         writer.checkpoint(source="sec-edgar", scope_key=scope, state="stopped", run_id=run_id,
                           cursor=None, counts=counts)

@@ -1,6 +1,8 @@
 # Runbook — the research-store backfill, v2 (owner-run; M10A update)
 
 > **Pointer (2026-12-15, M10A2 WP10):** after the M10A2 merge the held steps run as in the [M10A2 v3 runbook](../M10A2_listing_evidence_2026_12_15/RUNBOOK_RESEARCH_BACKFILL_V3.md); its section 3 lists the v2 steps that are now superseded and refused.
+>
+> **Pointer (2026-12-20, M10A3 WP5):** after the M10A3 merge the SEC steps `sec`, `sec-cover-v2` and `sec-subtype-docs` accept `--sec-concurrency N` (`sec-fetch-parallel-v1`, the same data under the same 8/s cap); see section 5 of the [M10A2 v3 runbook](../M10A2_listing_evidence_2026_12_15/RUNBOOK_RESEARCH_BACKFILL_V3.md). Without the option every SEC command runs as written.
 
 **This is the M10A update of the M09 runbook** (`../M09_data_expansion_2026_12_08/RUNBOOK_RESEARCH_BACKFILL.md`,
 left unchanged as an M09 record). Where the two differ, **this one applies**. Sections 4–6 of the M09 runbook

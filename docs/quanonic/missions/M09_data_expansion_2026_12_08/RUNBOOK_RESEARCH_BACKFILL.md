@@ -1,6 +1,8 @@
 # Runbook — the full research-store backfill (owner-run, D1)
 
 > **Pointer (2026-12-15, Q-M10A-14):** superseded for the research backfill by the [M10A runbook](../M10A_research_framework_2026_12_13/RUNBOOK_RESEARCH_BACKFILL.md); never run the M09 `alpaca-bars` step.
+>
+> **Pointer (2026-12-20, M10A3 WP5):** after the M10A3 merge the SEC steps `sec`, `sec-cover-v2` and `sec-subtype-docs` accept `--sec-concurrency N` (`sec-fetch-parallel-v1`, the same data under the same 8/s cap); see section 5 of the [M10A2 v3 runbook](../M10A2_listing_evidence_2026_12_15/RUNBOOK_RESEARCH_BACKFILL_V3.md). Without the option every SEC command runs as written.
 
 **Who runs it:** the owner, on the owner's laptop, **after M09 is merged** (D1). No workflow runs it.
 **What it does:** fills the **local** research store `$env:USERPROFILE\Documents\marketlens\_research_store\research.db`.

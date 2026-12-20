@@ -91,56 +91,96 @@ def classify(document: str, item_code: str) -> Dict[str, object]:
 _FAILED = object()
 
 
+class _FetchFailed:
+    """A document whose fetch ended in `ServerErrorStop` (`server-error-skip-v1`)."""
+    __slots__ = ("stop",)
+
+    def __init__(self, stop):
+        self.stop = stop
+
+
+def fetch_subtype_document(client, target: dict):
+    """The one request of a filing, with no store access (M10A3: a `sec-fetch-parallel-v1` worker may run it ahead
+    of the writer): the document text, None for a 404, or `_FetchFailed` for a persistent 5xx."""
+    from src.research_store.http import ServerErrorStop
+    from src.research_store.sec_edgar import SEC_WWW
+    from src.research_store.sec_listing import archive_path
+    name = target.get("primary_document") or f"{target['accession']}.txt"
+    path = archive_path(target["cik"], target["accession"], name) if target.get("primary_document") else \
+        f"/Archives/edgar/data/{int(target['cik'])}/{name}"
+    try:
+        resp = client._get(SEC_WWW + path)
+    except ServerErrorStop as stop:
+        return _FetchFailed(stop)
+    return None if resp.status == 404 else resp.text()
+
+
 def ingest_subtype_documents(client, writer, *, targets: List[dict], run_id: str,
                              fetched_at: Optional[str] = None) -> dict:
     """
     `targets`: cik, accession, item_code, primary_document (from the L2 index; None -> the complete
     submission text file), knowable_at (the 8-K acceptance). One request per filing; resumable.
+
+    M10A3: the requests run through the client's fetcher (inline when serial; ahead of this loop with
+    `sec-fetch-parallel-v1`). A target is fetched exactly where the serial loop fetched it (its filing is not the
+    one fetched last), and the documents arrive in target order, so the counts, the 5xx rule, the writes and the
+    checkpoints are the serial ones.
     """
-    from src.research_store.http import ServerErrorStop, ServerFailureCounter
-    from src.research_store.sec_edgar import SEC_WWW
-    from src.research_store.sec_listing import archive_path
+    from src.research_store.http import ServerFailureCounter
+    from src.research_store.sec_parallel import fetcher_of
     from src.research_store.timeutil import now_utc
     counts = {"filings": 0, "already_stored": 0, "requests": 0, "missing": 0, "classified": 0, "unclassified": 0,
               "failed_5xx": 0}
     cache: Dict[str, Optional[str]] = {}
     failures = ServerFailureCounter()      # `server-error-skip-v1` (see sec_listing.ingest_cover_facts)
-    for target in targets:
-        if writer.has_filing_document(target["accession"], target["item_code"], RULE_VERSION):
-            counts["already_stored"] += 1
-            continue
-        counts["filings"] += 1
-        if target["accession"] not in cache:
-            name = target.get("primary_document") or f"{target['accession']}.txt"
-            path = archive_path(target["cik"], target["accession"], name) if target.get("primary_document") else \
-                f"/Archives/edgar/data/{int(target['cik'])}/{name}"
-            counts["requests"] += 1
-            try:
-                resp = client._get(SEC_WWW + path)
-            except ServerErrorStop as stop:
-                cache = {target["accession"]: _FAILED}
-                failures.failed(stop)
-            else:
-                failures.ok()
-                cache = {target["accession"]: None if resp.status == 404 else resp.text()}
-        document = cache[target["accession"]]
-        if document is _FAILED:
-            counts["failed_5xx"] += 1         # no fact: a later run retries it
-            continue
-        if document is None:
-            counts["missing"] += 1
-            continue
-        result = classify(document, target["item_code"])
-        counts["unclassified" if result["subtype"] == "unclassified" else "classified"] += 1
-        writer.add_filing_document(accession=target["accession"], cik=target["cik"], item_code=target["item_code"],
-                                   rule_version=RULE_VERSION, subtype=result["subtype"], fields=result["fields"],
-                                   matched_rules=result["matched_rules"], knowable_at=target["knowable_at"],
-                                   fetched_at=fetched_at or now_utc(),
-                                   document_name=target.get("primary_document"),
-                                   document_sha256=result["document_sha256"], run_id=run_id)
-        if counts["filings"] % 200 == 0:
-            writer.checkpoint(source="sec-subtype-docs", scope_key="subtypes", state="in-progress", run_id=run_id,
-                              cursor=target["accession"], counts=counts)
+
+    def units():                           # read in this (the writer) thread; mirrors the one-filing cache below
+        last = None
+        for target in targets:
+            need = False
+            if not writer.has_filing_document(target["accession"], target["item_code"], RULE_VERSION) \
+                    and target["accession"] != last:
+                need, last = True, target["accession"]
+            yield target, need
+
+    # a fetched document arrives wrapped in a 1-tuple: (None,) is a 404, while None means "not fetched ahead"
+    with fetcher_of(client).ordered(units(), lambda target: (fetch_subtype_document(client, target),)) \
+            as fetched:
+        for target, got in fetched:
+            if writer.has_filing_document(target["accession"], target["item_code"], RULE_VERSION):
+                counts["already_stored"] += 1
+                continue
+            counts["filings"] += 1
+            if target["accession"] not in cache:
+                if got is None:                     # only a target repeated in the list (the serial fetch)
+                    got = (fetcher_of(client).call(lambda: fetch_subtype_document(client, target)),)
+                got = got[0]
+                counts["requests"] += 1
+                if isinstance(got, _FetchFailed):
+                    cache = {target["accession"]: _FAILED}
+                    failures.failed(got.stop)
+                else:
+                    failures.ok()
+                    cache = {target["accession"]: got}
+            document = cache[target["accession"]]
+            if document is _FAILED:
+                counts["failed_5xx"] += 1         # no fact: a later run retries it
+                continue
+            if document is None:
+                counts["missing"] += 1
+                continue
+            result = classify(document, target["item_code"])
+            counts["unclassified" if result["subtype"] == "unclassified" else "classified"] += 1
+            writer.add_filing_document(accession=target["accession"], cik=target["cik"],
+                                       item_code=target["item_code"], rule_version=RULE_VERSION,
+                                       subtype=result["subtype"], fields=result["fields"],
+                                       matched_rules=result["matched_rules"], knowable_at=target["knowable_at"],
+                                       fetched_at=fetched_at or now_utc(),
+                                       document_name=target.get("primary_document"),
+                                       document_sha256=result["document_sha256"], run_id=run_id)
+            if counts["filings"] % 200 == 0:
+                writer.checkpoint(source="sec-subtype-docs", scope_key="subtypes", state="in-progress",
+                                  run_id=run_id, cursor=target["accession"], counts=counts)
     writer.checkpoint(source="sec-subtype-docs", scope_key="subtypes", state="done", run_id=run_id, counts=counts)
     return counts
 

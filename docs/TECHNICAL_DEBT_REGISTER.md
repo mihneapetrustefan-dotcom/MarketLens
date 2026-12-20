@@ -6230,3 +6230,28 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
 - **Owner options recorded:** fetching every 10-Q cover from 2019-06-15 (G1-9; about 113,400–123,700 SEC requests,
   one session at 8/s or three at the measured 2.38/s; not done); option (b) after the full L1+L2 counts (WP8 market
   counts: 30,672 Form 25 / 25-NSE / 8-A12B originals 2016–2025).
+
+## 2026-12-20 — M10A3 Part A: `sec-fetch-parallel-v1`, parallel SEC fetching under the 8/s cap (local work; not pushed, not deployed)
+
+- **Added (experimental/opt-in):** `src/research_store/sec_parallel.py` and `--sec-concurrency N` (1-6; default 1 =
+  the serial path, unchanged, until the owner decides at G1, Q-M10A3-1). N>1 is accepted by `sec`, `sec-cover-v2` and
+  `sec-subtype-docs` only. Design and proofs: `docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md`. No stored fact, fact
+  version, table or schema changes. Live EDGAR behaviour is NOT VERIFIED until Part B.
+- **Fixed (pre-existing, found in WP1 by reading the code):** a Ctrl+C between the writes of one unit could leave half
+  of it in the store, committed by the run's end: an `rs_filings_8k` row without its `rs_filing_items` (8-K step) or a
+  cover filing without all its class rows (`sec-cover-v2`). A resume treats such a unit as done (`has_filing`,
+  `has_cover_facts_v2`) and never completes it. Every unit is now written inside `ResearchStoreWriter.unit()` (a
+  savepoint: all or nothing), in both modes. Stored data: the 8-K and `sec-cover-v2` steps have not run on the main
+  store (REPORTED, M10A3 prompt §1), so it holds no such unit; earlier sample stores were not checked (never read by
+  production).
+- **Recorded, not changed (pre-existing):** (1) the serial path's Ctrl+C can wait for the request in progress, up to
+  its 60 s timeout (a blocking socket read on Windows is not interrupted); N=1 must stay identical, so only N>1 waits
+  in 0.2 s polls (bound about 6 s). (2) The SEC limiter is per process: two SEC-calling processes would each get 8/s
+  (the owner rule "one SEC process at a time" stays essential). (3) `ingest_quarter` declares a `header_unparseable`
+  count that is never incremented: a malformed header raises and stops the run (exit 1) in both modes (fail closed).
+- **Known limits of `sec-fetch-parallel-v1` (by design, documented):** on a stop the written prefix can be shorter
+  than serial's (at most 4 x N fetched units discarded, fetched again on `--resume`); the `http_*` counters can miss
+  responses abandoned in flight (`requests_used` counts every start); with two simultaneous different errors the one
+  reported is not deterministic; a target repeated in a cover or subtype list can cost one extra request; subtype
+  classification runs in the writer thread (13-115 ms per synthetic document) and could bound the rate on very large
+  documents (Part B measures it).

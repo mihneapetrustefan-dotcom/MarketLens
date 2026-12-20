@@ -45,7 +45,12 @@ reads what it writes (D2, A7).
                            source with unfinished checkpoints is refused, so a resume is always
                            deliberate. Finished windows are never requested again.
     --max-requests N       a hard request cap for this run (stops cleanly when reached).
-    --store PATH           override the store file (default: _research_store\\research.db, or
+    --sec-concurrency N    M10A3 (`sec-fetch-parallel-v1`, src/research_store/sec_parallel.py): up to N SEC
+                           requests in flight (1-6; default 1 = the serial path, unchanged). The cap stays 8
+                           requests per rolling second for the whole process, back-offs pause every worker, one
+                           thread writes the store, and the facts, checkpoints, messages and exit codes are the
+                           serial ones. Above 1 only for sec, sec-cover-v2 and sec-subtype-docs.
+    --store PATH          override the store file (default: _research_store\\research.db, or
                            _research_store\\sample\\research_sample.db with --sample).
 
 Behaviour: idempotent (facts are content-hashed, INSERT OR IGNORE); checkpoints per source,
@@ -74,7 +79,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from src.research_store import backfill_v2, backfill_v3, location, local_secrets, sizing  # noqa: E402
+from src.research_store import backfill_v2, backfill_v3, location, local_secrets, sec_parallel, sizing  # noqa: E402
 from src.research_store.http import TransportError, VendorStop  # noqa: E402
 from src.research_store.rate_limit import BudgetExceeded, RequestBudget  # noqa: E402
 
@@ -221,6 +226,7 @@ def run_plan(args, sample) -> int:
         print(f"  {label:24} requests {entry['requests']:>10,}   time {sizing.human_seconds(entry['seconds']):>12}"
               f"   measured-rate time {sizing.human_seconds(entry['seconds_measured_rate']):>12}{extra}"
               f"   ({entry['basis']})")
+    print(f"  {sec_parallel.describe(args.sec_concurrency)}")
     print("  no request was made; no store was opened")
     return EXIT_OK
 
@@ -262,8 +268,11 @@ def _sec_client(ctx, budget):
         kwargs["limiter"] = ctx["sec_limiter"]
     if ctx.get("sleep"):
         kwargs["sleep"] = ctx["sleep"]
+    if ctx.get("sec_concurrency", 1) > 1:              # M10A3: sec-fetch-parallel-v1 (main() checked the source)
+        kwargs["concurrency"] = ctx["sec_concurrency"]
     client = SecEdgarClient(**kwargs)
     ctx.setdefault("http", []).append(client.http)
+    ctx.setdefault("clients", []).append(client)
     return client
 
 
@@ -557,6 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample-store", action="store_true", help="--status of the sample store")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--max-requests", type=int, default=None)
+    parser.add_argument("--sec-concurrency", type=int, default=1)
     parser.add_argument("--symbols-per-request", type=int, default=SYMBOLS_PER_REQUEST)
     parser.add_argument("--store", default=None)
     return parser
@@ -582,6 +592,13 @@ def main(argv=None, *, transport=None, sec_contact=None, alpaca_keys=None, sec_l
             raise Refused("--max-requests must be at least 1")
         if not 1 <= args.symbols_per_request <= 500:
             raise Refused("--symbols-per-request must be between 1 and 500")
+        try:
+            sec_parallel.check_concurrency(args.sec_concurrency)
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        if args.sec_concurrency > 1 and args.source and args.source not in sec_parallel.PARALLEL_SOURCES:
+            raise Refused(f"--sec-concurrency above 1 ({sec_parallel.TRANSPORT_ID}) applies only to "
+                          f"{', '.join(sec_parallel.PARALLEL_SOURCES)}")
         start, end = parse_day(args.start), parse_day(args.end)
         if end < start:
             raise Refused("--to is before --from")
@@ -611,17 +628,27 @@ def main(argv=None, *, transport=None, sec_contact=None, alpaca_keys=None, sec_l
             print(f"REFUSED: {len(unfinished)} unfinished window(s) of {args.source} from an earlier run; "
                   f"pass --resume to continue them", file=sys.stderr)
             return EXIT_USAGE
+        parallel = args.sec_concurrency > 1
         if transport is None:
             from src.research_store.http import RequestsTransport
-            transport = RequestsTransport()
+            # M10A3: one keep-alive session per worker thread (a requests.Session is not thread-safe)
+            transport = sec_parallel.ThreadLocalTransport(RequestsTransport) if parallel else RequestsTransport()
         ctx = {"transport": transport, "sec_contact": sec_contact, "alpaca_keys": alpaca_keys,
-               "sec_limiter": sec_limiter, "alpaca_limiter": alpaca_limiter, "sleep": sleep}
+               "sec_limiter": sec_limiter, "alpaca_limiter": alpaca_limiter, "sleep": sleep,
+               "sec_concurrency": args.sec_concurrency}
         parameters = {"from": args.start, "to": args.end, "sample_size": len(sample), "resume": args.resume,
                       "max_requests": args.max_requests, "resumed_windows": len(unfinished)}
+        if parallel:                                     # recorded only off the default, so a serial run is unchanged
+            parameters.update(sec_transport=sec_parallel.TRANSPORT_ID, sec_concurrency=args.sec_concurrency)
+            totals["sec_concurrency"] = args.sec_concurrency
         run_id = writer.start_run(args.source, parameters)
         outcome, code, detail = "finished", EXIT_OK, None
         try:
-            run_source(args, sample, ctx, writer, run_id, totals)
+            try:
+                run_source(args, sample, ctx, writer, run_id, totals)
+            finally:
+                for client in ctx.get("clients", []):    # M10A3: stops the worker threads of a parallel client
+                    client.close()
         except local_secrets.MissingSecretError as exc:
             outcome, code, detail = "failed", EXIT_SECRET, str(exc)
         except BudgetExceeded:
@@ -640,7 +667,7 @@ def main(argv=None, *, transport=None, sec_contact=None, alpaca_keys=None, sec_l
         if budget is not None:
             totals["requests_used"] = budget.used
         for http in ctx.get("http", []):  # responses by status class (B1: every error class is recorded)
-            for status_class, count in http.stats.items():
+            for status_class, count in dict(http.stats).items():     # a copy (M10A3: workers may still answer)
                 totals[f"http_{status_class}"] = totals.get(f"http_{status_class}", 0) + count
         writer.end_run(run_id, args.source, outcome, totals, detail)
     emit({"run": outcome, "source": args.source, **{k: v for k, v in totals.items() if v is not None}})
