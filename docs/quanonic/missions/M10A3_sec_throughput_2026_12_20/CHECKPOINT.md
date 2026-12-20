@@ -5,11 +5,11 @@ Resume phrase: `Resume Mission M10A3 Part B from CHECKPOINT.md under exactly the
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m10a3-sec-throughput` (from `origin/main` `0a9bc7e`; tracks `origin/main`; pushes are explicit) |
-| Current part / WP | **Part B** (approved 2026-12-20 with the G1 addendum in `MISSION_PROMPT.md`): live runs done (equality PASS, interrupt PASS, rate measured; no stop condition); §8.6 in progress |
+| Current part / WP | **Part B** (approved 2026-12-20 with the G1 addendum in `MISSION_PROMPT.md`): live runs done (equality PASS, interrupt PASS, rate measured; no stop condition); §8.6 done up to the pre-push STOP |
 | Last completed step | Part A close: subset 454 passed; code commit `c1d755c`; CI parity run 1 (3 order-dependent M10A3 Ctrl+C tests) → test fix `1e1d6e4`; CI parity run 2: only the accepted non-ok; `PART_A_REPORT.md`; the records commit |
-| Next step | §8.6: sync (§2.8), the independent review (`evidence/independent_review.md`), the full-range scan, `00_MISSION_REPORT.md`, `POSTFLIGHT_HASHES.md`, the pre-push summary; STOP for `APPROVE M10A3 PUSH` |
+| Next step | STOP: wait for `APPROVE M10A3 PUSH` (with the owner's N). Then the push, `gh pr create`, the owner-card update (§8.5), the PR number and CI status; the push rows of `COMMIT_RECORD.md` stay uncommitted for the next mission's A0 |
 | Live budget used | SEC **4,352 of 5,000, final** (ledger: `_m10a3_helpers\partB\budget_m10a3.json`, outside the repository); no Alpaca; no further live call planned |
-| Uncommitted paths | none after the Part B records commit |
+| Uncommitted paths | none after the Part B close-out records commit (later: the push rows) |
 | Protected files | the 5 protected untracked files stay untracked and excluded locally; metadata baseline in `BASELINE_HASHES.md` |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m10a3_helpers\` (return/price check, commit messages, the baseline JSON); the M10A helpers in `_m10a_helpers\` reused unchanged (`ci_parity_m10a.py`, `precommit_scan_m10a.py`, `baseline_m10a.py`); CI-parity workspaces in `_m10a3_ci_parity\` |
 
@@ -40,6 +40,12 @@ Resume phrase: `Resume Mission M10A3 Part B from CHECKPOINT.md under exactly the
 | B2.2 | DONE | N = 4 `--resume`: stopped at once on the same header (22 requests); after the 600 s wait B2.2b: 1,000 requests, all 2xx, 7.63/s; B2.3 not needed (no 429) |
 | Stop rule (G1 addendum 3) | DONE: not met | rate at N = 4 7.63/s; no 403; no 429; 5xx share N = 4 0.29 % vs N = 1 0.26 % over all runs (the same header's attempts) → recommend N = 4 (`evidence/B_RATE.md`) |
 | Store metadata after the live runs | DONE | the main store and the earlier sample stores unchanged (size, mtime); three new M10A3 stores |
+| §8.6.1 sync | DONE | `git fetch`: `origin/main` still `0a9bc7e` (unchanged since A0): nothing to merge; §2.8 not needed |
+| §8.6.2 independent review | DONE | a separate read-only agent; 1 defect (R1), 2 risks (R2, R3), 8 nits, 4 evidence items; fixed with 6 tests that fail on the pre-fix code; commit `a15c3dc` (`evidence/independent_review.md`) |
+| Tests after the fixes | DONE | research subset 460 passed, 763 subtests; the M10A3 module with a leaked SIGINT handler 38 ran, 0 failures; N = 1 replay 14/14 identical; CI parity on `a15c3dc` (`evidence/B_CI_PARITY.md`) |
+| §8.6.3 full-range scan | DONE | commit by commit over `origin/main..HEAD` (`evidence/B_PRE_PUSH_SUMMARY.md`) |
+| §8.6.4–5 records | DONE | `00_MISSION_REPORT.md`, `POSTFLIGHT_HASHES.md` (15/15 protected entries identical to A0; all research stores unchanged since the live runs), `evidence/B_PRE_PUSH_SUMMARY.md`, `COMMIT_RECORD.md`, `CHANGE_MANIFEST.md` |
+| §8.6.6 STOP | WAITING | `APPROVE M10A3 PUSH` |
 
 Process note (2026-12-20): one content search over `tests/` was not scoped to exclude `tests/adaptive/` and the
 `*t7*`/`*v4_*` modules (§2.2); it listed file names only, none of those files was opened, and later searches were
