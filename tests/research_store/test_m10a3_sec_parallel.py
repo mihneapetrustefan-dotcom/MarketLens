@@ -60,7 +60,7 @@ class Case(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {location.WORKSPACE_ENV: workspace})
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.threads_before = {t.name for t in threading.enumerate()}
+        self.threads_before = set(threading.enumerate())     # thread objects: pool names are reused (review R8)
 
     def store(self, name):
         return self.tmp.join("stores", name, "research.db")
@@ -637,7 +637,7 @@ class TestResumeAndInterrupt(Case):
         self.assertEqual(self.digests(path), self.digests(reference))
         time.sleep(0.3)
         leftover = [t.name for t in threading.enumerate() if t.name.startswith("sec-fetch-") and t.is_alive()
-                    and t.name not in self.threads_before]
+                    and t not in self.threads_before]
         self.assertLessEqual(len(leftover), 1)     # at most the worker still blocked in the hanging request
 
 
@@ -889,7 +889,177 @@ class TestSerialAndCli(Case):
         self.assertEqual((params["sec_transport"], params["sec_concurrency"]), ("sec-fetch-parallel-v1", 4))
         time.sleep(0.5)
         self.assertEqual([t.name for t in threading.enumerate() if t.name.startswith("sec-fetch-")
-                          and t.name not in self.threads_before], [])
+                          and t not in self.threads_before], [])
+
+
+# ============================================================================ the independent review (Part B)
+class UrlTransport:
+    """Thread-safe: one URL is refused (403) every time, slowly; every other URL answers 200, fast."""
+
+    def __init__(self, refused, refused_delay=0.05, ok_delay=0.01):
+        self.refused, self.refused_delay, self.ok_delay = refused, refused_delay, ok_delay
+        self.lock = threading.Lock()
+        self.calls = {}
+
+    def get(self, url, headers, params=None):
+        with self.lock:
+            self.calls[url] = self.calls.get(url, 0) + 1
+        if url == self.refused:
+            time.sleep(self.refused_delay)
+            return HttpResponse(403, b"x", {})
+        time.sleep(self.ok_delay)
+        return HttpResponse(200, b"x", {})
+
+
+class TestReviewFixes(Case):
+    """The defects and risks the independent review of Part B found (evidence/independent_review.md)."""
+
+    def test_r1_the_stop_is_reported_even_when_an_earlier_unit_was_aborted_first(self):
+        # unit 0 waits in the gate while unit 1 meets three 403s; the stop is slow to reach the pool (as when its
+        # worker loses the CPU between the abort and the raise): the writer must still get the 403 stop (exit 5),
+        # never a generic error (exit 1)
+        http = _parallel_http(ScriptedTransport([403, 403, 403]), n=2)
+        pool = sec_parallel.ParallelFetcher(http.gate, drain_seconds=1.0)
+        self.addCleanup(pool.close)
+        aborted = threading.Event()
+        real_stop = http._stop
+
+        def slow_stop(stop):
+            out = real_stop(stop)          # the gate is aborted here
+            aborted.set()
+            time.sleep(0.5)                # the stop has not reached the pool yet
+            return out
+
+        http._stop = slow_stop
+
+        def fetch(unit):
+            if unit == 0:
+                aborted.wait(5)
+                return http.get("https://www.sec.gov/zero")       # refused by the aborted gate
+            return http.get("https://www.sec.gov/one")
+
+        with self.assertRaises(VendorStop) as ctx:
+            with pool.ordered([(0, True), (1, True)], fetch) as run:
+                for _ in run:
+                    pass
+        self.assertEqual(str(ctx.exception), "sec-edgar: 3 consecutive HTTP 403 refusals")
+        self.assertIs(http.gate.abort_reason, ctx.exception)
+
+    def test_r2_one_refused_url_stops_after_three_refusals_like_serial(self):
+        refused = "https://www.sec.gov/refused"
+        serial_transport = UrlTransport(refused)
+        with self.assertRaises(VendorStop) as serial:
+            _serial_http(serial_transport).get(refused)
+        transport = UrlTransport(refused)
+        http = _parallel_http(transport, n=3)
+        outcome = {}
+
+        def refused_worker():
+            try:
+                http.get(refused)
+            except VendorStop as exc:
+                outcome["stop"] = str(exc)
+
+        def other_worker(k):               # other URLs answer 200 meanwhile (each answer resets the shared count)
+            for i in range(300):
+                try:
+                    http.get(f"https://www.sec.gov/ok-{k}-{i}")
+                except BaseException:      # the run's stop: nothing new starts
+                    return
+
+        threads = [threading.Thread(target=refused_worker)] + \
+            [threading.Thread(target=other_worker, args=(k,)) for k in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(20)
+        self.assertEqual(outcome.get("stop"), str(serial.exception))
+        self.assertEqual(outcome["stop"], "sec-edgar: 3 consecutive HTTP 403 refusals")
+        self.assertEqual(transport.calls[refused], serial_transport.calls[refused])       # 3, as serial
+        self.assertTrue(http.gate.aborted)
+
+    def test_r3_a_document_step_keeps_at_most_2n_documents_ahead(self):
+        gate = sec_parallel.FetchGate(concurrency=3, limiter=RateLimiter(1000, 1.0), min_interval=0.0)
+        lock = threading.Lock()
+
+        def peak_ahead(**kwargs):
+            pool = sec_parallel.ParallelFetcher(gate)
+            self.addCleanup(pool.close)
+            state = {"ahead": 0, "peak": 0}
+
+            def fetch(unit):
+                with lock:
+                    state["ahead"] += 1
+                    state["peak"] = max(state["peak"], state["ahead"])
+                return unit
+
+            with pool.ordered(((u, True) for u in range(40)), fetch, **kwargs) as run:
+                for _unit, _value in run:
+                    time.sleep(0.01)       # a slow writer: the fetches run ahead as far as allowed
+                    with lock:
+                        state["ahead"] -= 1
+            return state["peak"]
+
+        self.assertLessEqual(peak_ahead(lookahead_per_worker=sec_parallel.DOCUMENT_LOOKAHEAD_PER_WORKER), 6)
+        self.assertGreater(peak_ahead(), 6)                              # the default look-ahead is 4 x N = 12
+        serial = sec_parallel.SERIAL_FETCHER.ordered([(1, True)], lambda u: u, lookahead_per_worker=2)
+        self.assertEqual(list(serial), [(1, 1)])
+
+    def test_r3_the_subtype_step_asks_for_the_document_look_ahead(self):
+        seen = []
+        real = sec_parallel.ParallelFetcher.ordered
+
+        def spy(pool, units, fetch, **kwargs):
+            seen.append(kwargs.get("lookahead_per_worker"))
+            return real(pool, units, fetch, **kwargs)
+
+        world = subtype_world()
+        with mock.patch.object(sec_parallel.ParallelFetcher, "ordered", spy):
+            with MockEdgar(world["routes"], latency=(0.0, 0.01)) as server:
+                client = self.client(server, 3, fast=True)
+                with ResearchStoreWriter(self.store("sub_r3")) as writer:
+                    ingest_subtype_documents(client, writer, targets=world["targets"], run_id="r3",
+                                             fetched_at=FETCHED)
+        self.assertEqual(seen, [sec_parallel.DOCUMENT_LOOKAHEAD_PER_WORKER])
+
+    def test_r5_a_unit_rolled_back_by_an_error_is_not_counted_in_the_stopped_checkpoint(self):
+        from src.research_store import writer as writer_module
+        world = eight_k_world(QUARTERS[:1])
+        real_items = writer_module.ResearchStoreWriter.add_filing_items
+        calls = [0]
+
+        def failing_items(self_, **kwargs):
+            calls[0] += 1
+            if calls[0] == 3:                  # the third unit fails after its 8-K rows were added
+                raise RuntimeError("disk full")
+            return real_items(self_, **kwargs)
+
+        for n in (1, 3):
+            with self.subTest(n=n):
+                calls[0] = 0
+                store = self.store(f"8k_r5_n{n}")
+                with MockEdgar(world["routes"], latency=(0.0, 0.01)) as server:
+                    client = self.client(server, n, fast=True)
+                    with mock.patch.object(writer_module.ResearchStoreWriter, "add_filing_items", failing_items):
+                        with ResearchStoreWriter(store) as writer:
+                            with self.assertRaises(RuntimeError):
+                                ingest_quarter(client, writer, year=QUARTERS[0][0], quarter=QUARTERS[0][1],
+                                               run_id="r5", fetched_at=FETCHED)
+                with ResearchStoreReader(store) as reader:
+                    stored = reader.counts()
+                    stopped = [json.loads(r[0]) for r in reader.conn.execute(
+                        "SELECT counts FROM rs_ingestion_checkpoints WHERE state = 'stopped'")]
+                self.assertEqual(len(stopped), 1)
+                self.assertEqual(stopped[0]["filings_written"], stored["rs_filings_8k"])
+                self.assertEqual(stopped[0]["items_written"], stored["rs_filing_items"])
+
+    def test_r9_a_ctrl_c_during_the_budget_charge_gives_the_slot_back(self):
+        budget = mock.Mock()
+        budget.charge.side_effect = KeyboardInterrupt
+        http = _parallel_http(ScriptedTransport([]), n=2, budget=budget)
+        with self.assertRaises(KeyboardInterrupt):
+            http.get("https://www.sec.gov/x")
+        self.assertEqual(http.gate._in_flight, 0)
 
 
 if __name__ == "__main__":

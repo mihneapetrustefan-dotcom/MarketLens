@@ -3,10 +3,12 @@
 Mission M10A3 (2026-12-20). Code: `src/research_store/sec_parallel.py`; option `--sec-concurrency N` of
 `scripts/research_backfill.py`; tests `tests/research_store/test_m10a3_sec_parallel.py`.
 
-**Status.** Implemented and tested offline on a synthetic mock EDGAR (Part A). **Experimental/opt-in**: the
-default stays `--sec-concurrency 1` (the serial path, unchanged) until the owner decides the default at G1
-(`OWNER_QUESTIONS.md` Q-M10A3-1). **Not deployed**: the research store is local only and nothing is scheduled.
-Live EDGAR behaviour is **NOT VERIFIED** until Part B.
+**Status.** Implemented and tested offline on a synthetic mock EDGAR (Part A), then measured on live EDGAR into
+new sample stores only (Part B: `evidence/B_RATE.md`, `B_EQUALITY.md`, `B_INTERRUPT.md`). **Experimental/opt-in**:
+G1 decided option A (`OWNER_QUESTIONS.md` Q-M10A3-1): the code default stays `--sec-concurrency 1` (the serial
+path, unchanged) and the owner's commands pass `--sec-concurrency 4`; the owner confirms N at the push approval.
+**Not deployed**: the research store is local only and nothing is scheduled. Part B's independent review changed
+four behaviours (marked "review R…" below; `evidence/independent_review.md`).
 
 ## 1. Why
 
@@ -31,7 +33,9 @@ One pre-existing edge was found and fixed (appended to the technical debt regist
 of one unit (the `rs_filings_8k` row and its `rs_filing_items`; a cover filing and its class rows) could leave
 the first part, committed by the run's end; a resume treats the unit as done (`has_filing`) and never completes it.
 Every unit is now written inside `ResearchStoreWriter.unit()` (a savepoint: all of it or none of it), in both
-modes.
+modes. This changes the N=1 failure path on purpose (a unit is no longer half-written); the 8-K step's counts take
+in a unit only once it is written, so a `stopped` checkpoint never counts the rows of a unit rolled back by the
+error (review R5).
 
 ## 3. Design
 
@@ -40,7 +44,8 @@ modes.
  ---------------------                         ----------------------------------------------
  units in the serial order  --(unit, need)-->  queue --> fetch(unit): request(s) + parse, NO store access
  (needs-fetch decided here,                              every request: FetchGate.start() ... finish()
-  at most 4*N fetches ahead)
+  at most 4*N fetches ahead;
+  2*N for subtype documents)
  results taken back IN INPUT ORDER  <--slot--  value | error | aborted
  write unit (savepoint), count, checkpoint
 ```
@@ -56,14 +61,19 @@ modes.
   in-flight request may still finish, but none starts.
 * **`ParallelVendorHttp`** (a `VendorHttp`): the same thresholds and messages. The 403 count is shared and counted
   in completion order; an answer resets it only if its request started after the latest refusal arrived (a
-  response already in flight cannot hide a refusal), so the rule is at least as strict as serial. Any stop
-  aborts the gate: nothing new starts anywhere. The budget is charged after the gate grants the start, so a capped
+  response already in flight cannot hide a refusal), so the rule is at least as strict as serial. A single call
+  also stops when its OWN consecutive 403s reach 3, whatever other URLs answer meanwhile: serial retries the same
+  URL, so one URL that is always refused stops after 3 requests, with the serial message, in both modes
+  (review R2). Any stop is recorded as the run's stop and then aborts the gate (in that order, review R1): nothing
+  new starts anywhere, and a unit aborted by it reports that stop, never a generic error. The budget is charged after the gate grants the start, so a capped
   run makes exactly as many requests as the cap allows.
 * **`ParallelFetcher.ordered`.** The steps hand it `(unit, needs_fetch)` in the serial order and get
   `(unit, fetched)` back in the same order. The step then writes, counts and checkpoints exactly as the serial loop
   did; the 8-K amendment link (which reads the 8-Ks already stored) sees the same store state. A unit's error is
   raised in its turn, after every unit before it was written. `call()` runs a single request (a quarter's
-  `master.idx`) on a worker too, so the writer thread only ever waits in short polls.
+  `master.idx`) on a worker too, so the writer thread waits for SEC requests only in short polls. The subtype step
+  asks for a shorter look-ahead (2 x N, `DOCUMENT_LOOKAHEAD_PER_WORKER`): its fetched results are whole documents
+  waiting for the writer (review R3, memory).
 * **`SerialFetcher`** (N=1). Calls the fetch inline, lazily, exactly where the serial loop made the request: the
   same request sequence (proven against the pre-mission code, §5), no gate, no thread.
 * **Transport.** `ThreadLocalTransport`: one `RequestsTransport` (one keep-alive Session) per worker thread. The
@@ -71,8 +81,9 @@ modes.
 
 ### Ctrl+C (stated bound)
 
-One Ctrl+C raises `KeyboardInterrupt` in the writer thread within one poll (0.2 s), because with N>1 it never
-blocks in a socket call. Dispatching stops, requests in flight get at most 5 s (`DRAIN_SECONDS`) to finish, their
+One Ctrl+C raises `KeyboardInterrupt` in the writer thread within one poll (0.2 s), because with N>1 the step's
+requests run on the workers. One exception: a `--sample` entry given as a symbol without a CIK makes one ticker
+lookup inline, before the step starts (as serial; the owner's commands use no `--sample`). Dispatching stops, requests in flight get at most 5 s (`DRAIN_SECONDS`) to finish, their
 results are discarded, the units already written stay (each one whole), and the run ends as before:
 `"run": "stopped"`, `STOPPED: interrupted (resumable: run again with --resume)`, exit 130. **Bound: about 6 s
 after the Ctrl+C (tested: under 8 s with a request hanging 25 s).** The serial path (N=1) is unchanged: there the
@@ -109,15 +120,16 @@ version, table or schema changes; `writer.unit()` is a savepoint only.
 ## 6. Known limitations
 
 * On a stop, the written prefix can be shorter than serial's (units fetched ahead are discarded): at most
-  `4 x N` fetches, made again on `--resume`. The request counters (`http_*`) can miss responses abandoned in
+  `4 x N` fetches (`2 x N` for subtype documents), made again on `--resume`. The request counters (`http_*`) can miss responses abandoned in
   flight; `requests_used` (the budget) counts every request started.
-* If two different errors happen at once, which one is reported is not deterministic (both stop the run; the exit
-  code is the same class).
+* If two different errors happen at once, which one is reported is not deterministic: both stop the run, and the
+  message and exit code are those of the error reported (e.g. 5 for a vendor stop, 1 for an unexpected error), so
+  they can differ between two such runs. A single error is reported exactly as serial reports it.
 * A target repeated in a subtype or cover list can cost one extra request in parallel mode (the cache is
   decided at dispatch time). The selection functions do not produce repeats.
 * Classification of subtype documents runs in the writer thread (measured 13-115 ms per synthetic document).
-  Python threads share one interpreter lock, so very large documents could bound the rate below 8/s; Part B
-  measures it.
+  Python threads share one interpreter lock, so very large documents could bound the rate below 8/s. Part B did
+  not run the subtype step live (the approved plan did not include it): its live rate is NOT VERIFIED.
 * The cap is per process: never run two SEC-calling processes at once (unchanged owner rule).
 
 ## 7. Versioning

@@ -11,7 +11,8 @@ keep-alive, timeouts and the exception mapping are the production ones; only the
 (the two hosts' paths never collide: /Archives, /files on www; /submissions on data). The server records every
 request (arrival and end time, path, status) and the largest number in flight, so the tests can check the rate and
 concurrency invariants on the receiving side. No external network, no secret: the User-Agent the client sends
-carries the tests' fake contact only, and the server keeps header NAMES only.
+carries the tests' fake contact only; the server keeps the User-Agent values it saw (to assert the header is
+unchanged) and no other header value.
 """
 
 from __future__ import annotations

@@ -273,7 +273,8 @@ def _write_submissions(writer, cik: str, got: Optional[dict], *, client, counts:
         counts["skipped_done"] += 1
         return
     counts["ciks"] += 1
-    if got is None:                        # only a CIK repeated in the list (the serial fetch)
+    if got is None:     # defensive (review R7): not reached (a CIK's `done` checkpoint never turns back); a CIK
+        # repeated within the look-ahead is fetched twice instead (one extra request, design note §6)
         from src.research_store.sec_parallel import fetcher_of
         got = fetcher_of(client).call(lambda: fetch_submissions(client, cik, since=since))
     counts["requests"] += got["requests"]

@@ -377,6 +377,9 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
                 if header.form not in FORMS:
                     counts["form_mismatch"] += 1
                     continue
+                # the unit's counts join the step's counts only once the unit is written (review R5: a unit rolled
+                # back by an error is not counted in the `stopped` checkpoint)
+                unit_counts = {"filings_written": 0, "earnings_events": 0, "unmapped_items": 0, "items_written": 0}
                 with writer.unit():
                     for entry in group:
                         if writer.add_filing_8k(accession=accession, cik=entry.cik, form=header.form,
@@ -384,15 +387,17 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
                                                 acceptance_datetime=header.acceptance_utc, fetched_at=stamp,
                                                 company_name=entry.company,
                                                 period_of_report=header.period_of_report, run_id=run_id):
-                            counts["filings_written"] += 1
+                            unit_counts["filings_written"] += 1
                         event = earnings_event(header, entry.cik)
                         if event and writer.add_earnings_event(fetched_at=stamp, run_id=run_id, **event):
-                            counts["earnings_events"] += 1
+                            unit_counts["earnings_events"] += 1
                     items = header.items
-                    counts["unmapped_items"] += sum(1 for _c, t in items if t == "unmapped")
-                    counts["items_written"] += writer.add_filing_items(
+                    unit_counts["unmapped_items"] += sum(1 for _c, t in items if t == "unmapped")
+                    unit_counts["items_written"] += writer.add_filing_items(
                         accession=accession, items=items, map_version=MAP_VERSION,
                         acceptance_datetime=header.acceptance_utc, fetched_at=stamp, run_id=run_id)
+                for key, value in unit_counts.items():
+                    counts[key] += value
                 done_since_checkpoint += 1
                 if done_since_checkpoint >= checkpoint_every:
                     writer.checkpoint(source="sec-edgar", scope_key=scope, state="in-progress", run_id=run_id,

@@ -464,7 +464,8 @@ def ingest_cover_facts_v2(client, writer, *, targets: Iterable[dict], run_id: st
                 counts["no_primary_document"] += 1
                 continue
             counts["filings"] += 1
-            if got is None:                              # only a target repeated in the list (the serial fetch)
+            if got is None:     # defensive (review R7): not reached (`has_cover_facts_v2` never turns back to False);
+                # a target repeated within the look-ahead is fetched twice instead (one extra request, design note §6)
                 got = fetcher_of(client).call(lambda: fetch_cover_v2(client, target))
             for key in _FETCH_COUNTS:
                 counts[key] += got[key]

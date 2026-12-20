@@ -6263,3 +6263,23 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
   M10A3 `Interrupter` installs Python's default SIGINT handler for its scope and restores the previous one (as in a
   real CLI run). Recorded, not changed: the capture test's handler leak (any future in-process Ctrl+C test in the
   full suite meets it). Production code unaffected: `research_backfill.py` installs no signal handler.
+
+## 2026-12-20 — M10A3 Part B: live sample, independent review fixes (local work; not pushed, not deployed)
+
+- **Measured (live, new sample stores only):** `sec-fetch-parallel-v1` at N = 4 sustained 7.63 requests/s on a
+  market-wide 8-K quarter (N = 1: 3.10/s without its back-off tail); no 403, no 429; equal canonical rows N = 1 vs
+  N = 4 for the 8-K and cover-v2 steps on 34 issuers. Evidence: the M10A3 mission folder, `evidence/B_*.md`.
+- **Fixed (found by the independent review of Part B; `evidence/independent_review.md`):** (R1) at N > 1 a vendor stop
+  (403, 429/network persistence) could be reported as `FAILED: unexpected RuntimeError` (exit 1) instead of its own
+  message (exit 5): the gate was aborted before the stop was recorded; the gate now records the first stop before the
+  abort. (R2) at N > 1 one URL refused every time retried to "HTTP 403 persisted after 5 back-offs" instead of
+  serial's "3 consecutive HTTP 403 refusals": each call now also counts its own consecutive 403s. (R3) the subtype
+  step keeps at most 2 x N documents ahead of the writer (was 4 x N). (R5) the 8-K step's `stopped` checkpoint no
+  longer counts the rows of a unit rolled back by the error (both modes). (R9) a Ctrl+C inside the budget charge gives
+  the in-flight slot back. Each with a test that fails on the pre-fix code.
+- **Recorded, not changed:** (1) `ParallelFetcher.close()` does not join its daemon workers (a join could wait for a
+  hanging request up to 60 s); (2) a Ctrl+C in the single instruction between `gate.start()` and its `try` can leak
+  one in-flight slot (main thread only, symbol-only `--sample` lookups; the run is ending); (3) the gate's
+  stricter-than-needed edges (a start recorded for a budget refusal, a limiter grant taken again, a microsecond window
+  edge); (4) live NOT VERIFIED: the subtype step at N > 1 (rate, document memory) and the console delivery of Ctrl+C
+  (Part B used `_thread.interrupt_main()`).

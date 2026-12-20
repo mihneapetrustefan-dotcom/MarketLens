@@ -53,6 +53,7 @@ PACING_TOLERANCE = 0.03
 WINDOW_SECONDS = 1.0
 #: units fetched ahead of the writer, per worker (bounds memory and the requests discarded on a stop)
 LOOKAHEAD_PER_WORKER = 4
+DOCUMENT_LOOKAHEAD_PER_WORKER = 2     # steps that hand whole documents to the writer (review R3)
 #: after a stop or Ctrl+C, the longest wait for requests already in flight (their results are discarded)
 DRAIN_SECONDS = 5.0
 #: every wait in the main thread is a poll of this length, so Ctrl+C is raised at once (also on Windows)
@@ -98,6 +99,7 @@ class FetchGate:
         self._cond = threading.Condition()
         self._start_lock = threading.Lock()
         self._abort = threading.Event()
+        self._abort_reason: Optional[BaseException] = None   # the first stop of the run (M10A3 review R1)
         self._in_flight = 0
         self._pausers = 0
         self._scheduled: Optional[float] = None      # the theoretical time of the next start (smooth pacing)
@@ -110,6 +112,12 @@ class FetchGate:
     @property
     def aborted(self) -> bool:
         return self._abort.is_set()
+
+    @property
+    def abort_reason(self) -> Optional[BaseException]:
+        """The first stop given to `abort` (recorded before any thread can see the abort), or None."""
+        with self._cond:
+            return self._abort_reason
 
     def _check(self) -> None:
         if self._abort.is_set():
@@ -204,7 +212,12 @@ class FetchGate:
                 self._cond.notify_all()
         self._check()
 
-    def abort(self) -> None:
+    def abort(self, reason: Optional[BaseException] = None) -> None:
+        """Nothing new starts from now on. `reason`, the stop that caused it, is recorded first (only the first one
+        is kept), so a worker that sees the abort can never be reported before the stop itself (review R1)."""
+        with self._cond:
+            if reason is not None and self._abort_reason is None:
+                self._abort_reason = reason
         self._abort.set()
         with self._cond:
             self._cond.notify_all()
@@ -240,19 +253,21 @@ class ParallelVendorHttp(VendorHttp):
                 self._consecutive_403 = 0
 
     def _stop(self, stop: VendorStop) -> VendorStop:
-        """A stop of the whole run: nothing new starts from now on (every worker), then the caller raises it."""
-        self.gate.abort()
+        """A stop of the whole run: recorded as the run's stop, nothing new starts from now on (every worker), then
+        the caller raises it."""
+        self.gate.abort(stop)
         return stop
 
     def get(self, url: str, params: Optional[dict] = None, *, ok_statuses=(200,),
             attempts_5xx: Optional[int] = None):
         limit_5xx = len(self._delays) if attempts_5xx is None else max(0, min(attempts_5xx, len(self._delays)))
         attempt = 0
+        own_refusals = 0          # this call's 403s in a row: the serial count when one URL is refused (review R2)
         while True:
             seq = self.gate.start()
             try:
                 self.budget.charge()          # raises BudgetExceeded before any request over the cap
-            except BudgetExceeded:
+            except BaseException:             # BudgetExceeded, or a Ctrl+C here: the slot is given back (review R9)
                 self.gate.finish()
                 raise
             try:
@@ -275,7 +290,10 @@ class ParallelVendorHttp(VendorHttp):
                 self._answered(seq)
                 return resp
             if status == 403:
-                if self._refused() >= self.max_consecutive_refusals:
+                own_refusals += 1
+                # the shared count (refusals in completion order, all workers), or this call's own retries: serial
+                # retries the same URL, so 3 refusals of one URL always stop it, whatever other URLs answer
+                if self._refused() >= self.max_consecutive_refusals or own_refusals >= self.max_consecutive_refusals:
                     # the serial text (serial stops exactly at the threshold; a refusal already in flight may
                     # push the shared count past it, which changes nothing in the message or the exit code)
                     raise self._stop(VendorStop(self.vendor, f"{self.max_consecutive_refusals} consecutive HTTP "
@@ -360,7 +378,8 @@ class SerialFetcher:
     concurrency = 1
     transport_id = SERIAL_TRANSPORT
 
-    def ordered(self, units: Iterable[Tuple[object, bool]], fetch: Callable[[object], object]) -> _Run:
+    def ordered(self, units: Iterable[Tuple[object, bool]], fetch: Callable[[object], object], *,
+                lookahead_per_worker: Optional[int] = None) -> _Run:
         def run():
             for unit, need in units:
                 yield unit, (fetch(unit) if need else None)
@@ -423,7 +442,7 @@ class ParallelFetcher:
                         first = self._primary is None
                         if first:
                             self._primary = exc
-                    self.gate.abort()                 # every worker stops: nothing new starts
+                    self.gate.abort(exc)              # every worker stops: nothing new starts
                     if first:
                         slot.set_error(exc)
                     else:                             # a consequence of the first stop: the writer reports that one
@@ -439,7 +458,9 @@ class ParallelFetcher:
         if slot.error is not None:
             raise slot.error
         if slot.aborted:
-            primary = self._primary
+            # the stop that aborted the run: recorded by the gate before any worker could see the abort (a
+            # `ParallelVendorHttp` stop), or by the worker that failed (review R1: never a generic error instead)
+            primary = self._primary if self._primary is not None else self.gate.abort_reason
             raise primary if primary is not None else RuntimeError("the SEC fetch pool was stopped")
         return slot.value
 
@@ -456,19 +477,23 @@ class ParallelFetcher:
                 self.abort_and_drain()
             raise
 
-    def ordered(self, units: Iterable[Tuple[object, bool]], fetch: Callable[[object], object]) -> _Run:
+    def ordered(self, units: Iterable[Tuple[object, bool]], fetch: Callable[[object], object], *,
+                lookahead_per_worker: Optional[int] = None) -> _Run:
         """`units` yields (unit, needs_fetch); it is read in the calling (writer) thread, at most `lookahead` fetches
-        ahead of the writer. Yields (unit, fetched or None) in input order; a unit's fetch error is raised in its turn."""
+        ahead of the writer (`lookahead_per_worker` x N for this call, never more than the pool's). Yields (unit,
+        fetched or None) in input order; a unit's fetch error is raised in its turn."""
         self._ensure_started()
-        return _Run(self._run(iter(units), fetch))
+        limit = self.lookahead if lookahead_per_worker is None else \
+            max(1, min(self.lookahead, lookahead_per_worker * self.concurrency))
+        return _Run(self._run(iter(units), fetch, limit))
 
-    def _run(self, units, fetch):
+    def _run(self, units, fetch, limit):
         pending = collections.deque()
         fetching = 0
         exhausted = False
         try:
             while True:
-                while not exhausted and fetching < self.lookahead:
+                while not exhausted and fetching < limit:
                     try:
                         unit, need = next(units)
                     except StopIteration:
@@ -529,6 +554,6 @@ def fetcher_of(client) -> object:
 
 
 __all__ = ["TRANSPORT_ID", "SERIAL_TRANSPORT", "MIN_CONCURRENCY", "MAX_CONCURRENCY", "MIN_START_INTERVAL",
-           "PACING_TOLERANCE", "WINDOW_SECONDS", "LOOKAHEAD_PER_WORKER", "DRAIN_SECONDS", "POLL_SECONDS", "PARALLEL_SOURCES", "check_concurrency",
+           "PACING_TOLERANCE", "WINDOW_SECONDS", "LOOKAHEAD_PER_WORKER", "DOCUMENT_LOOKAHEAD_PER_WORKER", "DRAIN_SECONDS", "POLL_SECONDS", "PARALLEL_SOURCES", "check_concurrency",
            "describe", "FetchGate", "ParallelVendorHttp", "ThreadLocalTransport", "SerialFetcher", "SERIAL_FETCHER",
            "ParallelFetcher", "fetcher_of"]

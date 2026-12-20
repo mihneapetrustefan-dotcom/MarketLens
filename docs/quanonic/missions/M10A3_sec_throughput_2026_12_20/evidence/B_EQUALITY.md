@@ -4,7 +4,11 @@ Evidence tag: **VERIFIED** on a live sample, 2026-12-20 (14:53–15:09 UTC), rea
 (`canonical-rows-v1`, `src/research_store/store_digest.py`). Counts and digests only.
 
 **Result: PASS.** All 27 fact tables are identical between the two stores; all 167 checkpoint scopes end `done` in
-both.
+both. Scope (independent review, `independent_review.md`): 21 of the 27 tables are empty in both stores, and the two
+listing tables (`rs_sec_filing_index`, `rs_listing_events`) were written with N = 1 in both stores (the step refuses
+N > 1), so their equality is a serial-vs-serial check. The live evidence for `sec-fetch-parallel-v1` itself is the
+three 8-K tables (`rs_filings_8k`, `rs_filing_items`, `rs_earnings_events`) and `rs_sec_cover_facts_v2`; the cover
+step's submissions-first made 0 live requests here (the listing step had fetched every submission already).
 
 ## Stores and runs
 
@@ -60,8 +64,8 @@ scope); the latest state of every scope is `done` in both; 0 differences.
 
 ## What this shows and what it does not
 
-* Shown (VERIFIED, live): for these 34 issuers, 8 quarters of the 8-K step and the cover step, N = 4 stored exactly the
-  rows N = 1 stored, including after a stop and a resume (`B_INTERRUPT.md`); the final lines printed the same counts; no 403 or 429; the 8-K and cover runs saw no 5xx.
+* Shown (VERIFIED, live): for these 34 issuers, 8 quarters of the 8-K step and the cover step (its target fetches;
+  not its submissions-first, which had nothing to fetch), N = 4 stored exactly the rows N = 1 stored, including after a stop and a resume (`B_INTERRUPT.md`); the final lines printed the same counts; no 403 or 429; the 8-K and cover runs saw no 5xx.
 * Not shown: every quarter and every issuer (a sample-level equality does not prove the full backfill; the main-store
   run is the full test); `sec-subtype-docs` live (offline only, prompt §8.3 did not include it); behaviour under 5xx
   bursts at N = 4 on this sample (none happened here; offline test (d) covers it, and `B_RATE.md` has a live 502 stop).

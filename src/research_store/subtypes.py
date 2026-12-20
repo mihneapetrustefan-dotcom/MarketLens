@@ -127,7 +127,7 @@ def ingest_subtype_documents(client, writer, *, targets: List[dict], run_id: str
     checkpoints are the serial ones.
     """
     from src.research_store.http import ServerFailureCounter
-    from src.research_store.sec_parallel import fetcher_of
+    from src.research_store.sec_parallel import DOCUMENT_LOOKAHEAD_PER_WORKER, fetcher_of
     from src.research_store.timeutil import now_utc
     counts = {"filings": 0, "already_stored": 0, "requests": 0, "missing": 0, "classified": 0, "unclassified": 0,
               "failed_5xx": 0}
@@ -143,16 +143,18 @@ def ingest_subtype_documents(client, writer, *, targets: List[dict], run_id: str
                 need, last = True, target["accession"]
             yield target, need
 
-    # a fetched document arrives wrapped in a 1-tuple: (None,) is a 404, while None means "not fetched ahead"
-    with fetcher_of(client).ordered(units(), lambda target: (fetch_subtype_document(client, target),)) \
-            as fetched:
+    # a fetched document arrives wrapped in a 1-tuple: (None,) is a 404, while None means "not fetched ahead".
+    # Whole documents wait for the writer, so the look-ahead is 2 x N here (review R3: memory), not 4 x N.
+    with fetcher_of(client).ordered(units(), lambda target: (fetch_subtype_document(client, target),),
+                                    lookahead_per_worker=DOCUMENT_LOOKAHEAD_PER_WORKER) as fetched:
         for target, got in fetched:
             if writer.has_filing_document(target["accession"], target["item_code"], RULE_VERSION):
                 counts["already_stored"] += 1
                 continue
             counts["filings"] += 1
             if target["accession"] not in cache:
-                if got is None:                     # only a target repeated in the list (the serial fetch)
+                if got is None:     # defensive (review R7): reached only when an accession recurs after another one
+                    # (the selection gives unique, sorted pairs); the serial fetch, made here
                     got = (fetcher_of(client).call(lambda: fetch_subtype_document(client, target)),)
                 got = got[0]
                 counts["requests"] += 1

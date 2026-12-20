@@ -12,7 +12,9 @@ The harness (`<user>\Documents\marketlens\_m10a3_helpers\partB\partB_interrupt.p
 CLI's `main()` in a child process with `--source sec --from 2019-07-01 --to 2021-06-30 --sample @<the 34 CIKs> --store
 m10a3_parallel.db --sec-concurrency 4 --max-requests 900`, Python's default SIGINT handler installed, and a timer that
 called `_thread.interrupt_main()` after 40 s: Python's simulated SIGINT, which raises `KeyboardInterrupt` in the main
-thread exactly as a console Ctrl+C does.
+thread as the default handler does for a console Ctrl+C. The console's own delivery of the signal (a key press in a
+PowerShell window) was not exercised live (independent review: NOT VERIFIED; the code path after the
+`KeyboardInterrupt` is the same).
 
 ## The stop (B1.2)
 
