@@ -1,5 +1,9 @@
 # Runbook — the research-store backfill, v3 (owner-run; M10A2 update)
 
+> **Pointer (2026-12-20, M10A3 WP5):** the SEC steps (`sec`, `sec-cover-v2`, `sec-subtype-docs`) accept
+> `--sec-concurrency N` (`sec-fetch-parallel-v1`): see section 5. **Valid only after PR M10A3 is merged**; until then,
+> and whenever the option is left out, every command below runs exactly as written (N = 1, the serial path).
+
 **This is the M10A2 update of the M10A runbook** (`../M10A_research_framework_2026_12_13/RUNBOOK_RESEARCH_BACKFILL.md`).
 Where the two differ, **this one applies**. Section 1 of the M10A runbook (daytime sessions on battery: keep the laptop
 awake, the battery watcher, a clean Ctrl+C, restoring the sleep settings, resuming) applies **unchanged**, and so do
@@ -129,3 +133,47 @@ Exit codes as in the M09 runbook section 3 (0 finished; 2 refused; 3 secret file
 interrupted). A v3 step is refused (exit 2) when its period reaches past 2025-11-30 for bars validation and the
 universe (the holdout is built only after the one-time unseal in M10B), or past 2026-11-30 for the bars (E9). Send the
 architect counts only: the Markdown reports of steps 7 and 8 (no identifiers beyond the regression tickers).
+
+## 5. SEC transport: `--sec-concurrency N` (M10A3; valid only after PR M10A3 is merged)
+
+**What it is.** `sec-fetch-parallel-v1` keeps up to N SEC requests in flight instead of one, under the same cap:
+never more than 8 requests started in any rolling second, at most 6 in flight, one store writer, the same headers.
+The stored data, the counts, the checkpoints, the messages and the exit codes are the same as with N = 1 (tested
+offline; the live sample of M10A3 Part B checks it on real EDGAR). Design: `docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md`.
+
+**Which steps.** Only `--source sec` (the M09 8-K step), `--source sec-cover-v2` and `--source sec-subtype-docs`. Any
+other source with N above 1 is refused (exit 2). N outside 1-6 is refused (exit 2). Leaving the option out means
+N = 1: the serial path, unchanged. **The owner's commands use `--sec-concurrency 4`** on these three steps (M10A3
+Gate G1, 2026-12-20, option A; the owner confirms the final N at the M10A3 push approval, from the Part B rate).
+
+**How.** Add the option to the command, and keep it on every `--resume` of that step (a resume with another N is
+allowed and stores the same data):
+
+```powershell
+& $py scripts\research_backfill.py --source sec --from 2016-01-01 --to 2026-11-30 --sec-concurrency 4
+```
+
+```powershell
+& $py scripts\research_backfill.py --source sec-cover-v2 --sec-concurrency 4
+```
+
+```powershell
+& $py scripts\research_backfill.py --source sec-subtype-docs --sec-concurrency 4
+```
+
+`--plan` prints one line naming the transport and N. With N above 1 the final line carries `"sec_concurrency": 4`
+(the N used). Each step keeps its own order and prerequisites from sections 2-4; only the option is added.
+
+**Rules that do not change.** One SEC-calling process at a time (two would each get 8/s). Ctrl+C once: with N above 1
+the run stops within about 6 seconds (exit 130, `STOPPED: interrupted (resumable: run again with --resume)`), and
+every filing already written is whole. 403 x3 still stops everything (exit 5) with the same message; 429 and back-offs
+pause every request.
+
+**Expected sessions (ESTIMATE, NOT VERIFIED until M10A3 Part B measures the live rate)**, 6.5-hour sessions:
+
+| Step | Requests | N = 1 (measured ~2.8/s on the main store; ~2.38/s for covers on the M10A2 sample) | N above 1 (5-8/s: the range until Part B) |
+|---|---:|---|---|
+| `sec` (8-K) | ≈764,544 | ≈75.8 h ≈ 12 sessions | ≈26.5-42.5 h ≈ 4-7 sessions |
+| `sec-cover-v2` | ≈67,800 | ≈7.9 h ≈ 1.2 sessions | ≈2.4-3.8 h |
+| `sec-subtype-docs` | ≈53,300 | ≈5.3-6.2 h ≈ 1 session | ≈1.9-3.0 h |
+| **Total** | **≈885,644** | **≈88 h ≈ 14 sessions** | **≈31-49 h ≈ 5-8 sessions** |

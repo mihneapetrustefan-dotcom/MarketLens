@@ -5,12 +5,12 @@
 
 | Item | Value |
 |---|---|
-| Branch | `quanonic-m10a2-listing-evidence` (from `origin/main` `a0b676e`; tracks `origin/main`) |
-| Current part / WP | **Part B, §8.5 close-out** (owner pasted `APPROVE M10A2 PART B` with the G1 addendum on 2026-12-16; `MISSION_PROMPT_G1_ADDENDUM.md`); next hard stop: `APPROVE M10A2 PUSH` |
+| Branch | **`quanonic-m10a2-listing-evidence-pr`** (checked out): one commit `41e4400` on `0c1ef12`, tree = the final tree of `quanonic-m10a2-listing-evidence` (`5dc2172`; from `origin/main` `a0b676e`), which stays local and is never pushed |
+| Current part / WP | **Part B complete**: pushed after the owner's `APPROVE M10A2 PUSH` (2026-12-17); PR #9 open |
 | Last completed step | §8.5 close-out: review fixes `2ac7509`, sync merge `758435c`, CI parity on it, full-range scan, postflight, mission report and pre-push summary (2026-12-17) |
-| Next step | **hard stop: wait for `APPROVE M10A2 PUSH`** and the owner's answer to `00_MISSION_REPORT.md` §10 item 1; then `git push -u origin <branch>` and `gh pr create` (never merge) |
+| Next step | **M10A2 complete: PR #9 open, never merged by the agent.** The owner reviews and merges it; then the post-merge order in `00_MISSION_REPORT.md` §9. M10B's A0 commits these uncommitted rows and reads the PR's CI result |
 | Live budget used | SEC 4,956 of 15,000; Alpaca 1,019 of 3,000 (2 for the re-keyed JCP segment after the review) — FINAL for Part B |
-| Uncommitted paths | none in the repository after the close-out records commit (this file, `00_MISSION_REPORT.md`, `COMMIT_RECORD.md`, `POSTFLIGHT_HASHES.md`, `evidence/B_PRE_PUSH_SUMMARY.md`); the 5 protected untracked files stay untracked and excluded locally (G1-8) |
+| Uncommitted paths | `CHECKPOINT.md`, `COMMIT_RECORD.md`, `evidence/B_PRE_PUSH_SUMMARY.md` (the clean-branch rows, for M10B's A0); the 5 protected untracked files stay untracked and excluded locally (G1-8) |
 | Commits | `b614ff1` `M10A: post-merge mission records`; `543a3e6`, `1204a36` (Part A); `5c369f5` (Part B: G1 addendum, live-sample fixes, evidence); `02597cf` (merge `origin/main` `e260786`); `2ac7509` (review fixes, sample re-run); `758435c` (merge `origin/main` `0c1ef12`; the CI-parity head); then the close-out records commit. Nothing pushed |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m10a2_helpers\` (records, scans, `zip_mission_m10a2.py`); the M10A helpers in `_m10a_helpers\` are reused unchanged (`ci_parity_m10a.py`, `precommit_scan_m10a.py`, `baseline_m10a.py`); CI-parity workspaces in `_m10a2_ci_parity\` |
 
@@ -93,3 +93,5 @@
 | Record correction | DONE | the G1-6 row above carried four sample-probe return figures (committed in local `5c369f5`); removed from the working tree (§8.4: counts and tickers only); the history question is listed for the owner in the pre-push summary |
 | CI parity, final head | TESTED | `758435c` (data-free copy of `origin/main` `0c1ef12` merged with the branch, tree `ed25d48`; fresh venv from `requirements.txt` + `constraints.txt`): 7,745 ran in 1,445 s, 1 accepted non-ok (`test_second_supervisor_is_refused`), 155 skipped, registry collisions exit 0 |
 | Close-out | DONE | full-range scan commit by commit (`COMMIT_RECORD.md`), `POSTFLIGHT_HASHES.md` (15 of 15 identical), `00_MISSION_REPORT.md`, `evidence/B_PRE_PUSH_SUMMARY.md` |
+| Clean PR branch (UNCOMMITTED row) | DONE | owner decisions 2026-12-17 (option (b), parent `0c1ef12`): `quanonic-m10a2-listing-evidence-pr` = NEW `41e4400` (`git commit-tree` of T `00ce2f9` on `0c1ef12`); old branch `quanonic-m10a2-listing-evidence` at OLD `5dc2172`, local only; reason: the §8.4 record slip in `5c369f5`; checks (a)–(f) PASS (`COMMIT_RECORD.md`, last section) |
+| Push (UNCOMMITTED row) | DONE | 2026-12-17, after `APPROVE M10A2 PUSH`: `git push -u origin quanonic-m10a2-listing-evidence-pr` exit 0 (`41e4400`); `gh pr create`: PR #9 against `main`, open, mergeable; not merged; CI `Tests` in progress at creation; the old branch not pushed |

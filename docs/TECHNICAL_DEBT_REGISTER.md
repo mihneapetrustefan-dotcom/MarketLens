@@ -6230,3 +6230,56 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
 - **Owner options recorded:** fetching every 10-Q cover from 2019-06-15 (G1-9; about 113,400–123,700 SEC requests,
   one session at 8/s or three at the measured 2.38/s; not done); option (b) after the full L1+L2 counts (WP8 market
   counts: 30,672 Form 25 / 25-NSE / 8-A12B originals 2016–2025).
+
+## 2026-12-20 — M10A3 Part A: `sec-fetch-parallel-v1`, parallel SEC fetching under the 8/s cap (local work; not pushed, not deployed)
+
+- **Added (experimental/opt-in):** `src/research_store/sec_parallel.py` and `--sec-concurrency N` (1-6; default 1 =
+  the serial path, unchanged, until the owner decides at G1, Q-M10A3-1). N>1 is accepted by `sec`, `sec-cover-v2` and
+  `sec-subtype-docs` only. Design and proofs: `docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md`. No stored fact, fact
+  version, table or schema changes. Live EDGAR behaviour is NOT VERIFIED until Part B.
+- **Fixed (pre-existing, found in WP1 by reading the code):** a Ctrl+C between the writes of one unit could leave half
+  of it in the store, committed by the run's end: an `rs_filings_8k` row without its `rs_filing_items` (8-K step) or a
+  cover filing without all its class rows (`sec-cover-v2`). A resume treats such a unit as done (`has_filing`,
+  `has_cover_facts_v2`) and never completes it. Every unit is now written inside `ResearchStoreWriter.unit()` (a
+  savepoint: all or nothing), in both modes. Stored data: the 8-K and `sec-cover-v2` steps have not run on the main
+  store (REPORTED, M10A3 prompt §1), so it holds no such unit; earlier sample stores were not checked (never read by
+  production).
+- **Recorded, not changed (pre-existing):** (1) the serial path's Ctrl+C can wait for the request in progress, up to
+  its 60 s timeout (a blocking socket read on Windows is not interrupted); N=1 must stay identical, so only N>1 waits
+  in 0.2 s polls (bound about 6 s). (2) The SEC limiter is per process: two SEC-calling processes would each get 8/s
+  (the owner rule "one SEC process at a time" stays essential). (3) `ingest_quarter` declares a `header_unparseable`
+  count that is never incremented: a malformed header raises and stops the run (exit 1) in both modes (fail closed).
+- **Known limits of `sec-fetch-parallel-v1` (by design, documented):** on a stop the written prefix can be shorter
+  than serial's (at most 4 x N fetched units discarded, fetched again on `--resume`); the `http_*` counters can miss
+  responses abandoned in flight (`requests_used` counts every start); with two simultaneous different errors the one
+  reported is not deterministic; a target repeated in a cover or subtype list can cost one extra request; subtype
+  classification runs in the writer thread (13-115 ms per synthetic document) and could bound the rate on very large
+  documents (Part B measures it).
+- **Found by CI parity on `c1d755c` (test-only; fixed in the M10A3 test helper):** three M10A3 Ctrl+C tests passed
+  under pytest but failed in the full `unittest discover` run ("KeyboardInterrupt not raised", exit 0 or 4 instead of
+  130). Cause, pre-existing: `tests/capture/test_capture_failures_25_9g.py` calls `run_capture.main` in-process, which
+  installs SIGINT/SIGTERM/SIGBREAK handlers that only set a stop flag and never restores them, so every later test in
+  the process runs with Ctrl+C turned into a flag (`_thread.interrupt_main` calls the installed handler). Fix: the
+  M10A3 `Interrupter` installs Python's default SIGINT handler for its scope and restores the previous one (as in a
+  real CLI run). Recorded, not changed: the capture test's handler leak (any future in-process Ctrl+C test in the
+  full suite meets it). Production code unaffected: `research_backfill.py` installs no signal handler.
+
+## 2026-12-20 — M10A3 Part B: live sample, independent review fixes (local work; not pushed, not deployed)
+
+- **Measured (live, new sample stores only):** `sec-fetch-parallel-v1` at N = 4 sustained 7.63 requests/s on a
+  market-wide 8-K quarter (N = 1: 3.10/s without its back-off tail); no 403, no 429; equal canonical rows N = 1 vs
+  N = 4 for the 8-K and cover-v2 steps on 34 issuers. Evidence: the M10A3 mission folder, `evidence/B_*.md`.
+- **Fixed (found by the independent review of Part B; `evidence/independent_review.md`):** (R1) at N > 1 a vendor stop
+  (403, 429/network persistence) could be reported as `FAILED: unexpected RuntimeError` (exit 1) instead of its own
+  message (exit 5): the gate was aborted before the stop was recorded; the gate now records the first stop before the
+  abort. (R2) at N > 1 one URL refused every time retried to "HTTP 403 persisted after 5 back-offs" instead of
+  serial's "3 consecutive HTTP 403 refusals": each call now also counts its own consecutive 403s. (R3) the subtype
+  step keeps at most 2 x N documents ahead of the writer (was 4 x N). (R5) the 8-K step's `stopped` checkpoint no
+  longer counts the rows of a unit rolled back by the error (both modes). (R9) a Ctrl+C inside the budget charge gives
+  the in-flight slot back. Each with a test that fails on the pre-fix code.
+- **Recorded, not changed:** (1) `ParallelFetcher.close()` does not join its daemon workers (a join could wait for a
+  hanging request up to 60 s); (2) a Ctrl+C in the single instruction between `gate.start()` and its `try` can leak
+  one in-flight slot (main thread only, symbol-only `--sample` lookups; the run is ending); (3) the gate's
+  stricter-than-needed edges (a start recorded for a budget refusal, a limiter grant taken again, a microsecond window
+  edge); (4) live NOT VERIFIED: the subtype step at N > 1 (rate, document memory) and the console delivery of Ctrl+C
+  (Part B used `_thread.interrupt_main()`).

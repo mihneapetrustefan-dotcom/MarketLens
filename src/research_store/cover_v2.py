@@ -390,69 +390,100 @@ def select_targets_v2(index_rows: List[dict], listing_events: List[dict]) -> Lis
     return [{**t, "acceptance_datetime": acceptance.get(t["accession"])} for t in targets]
 
 
+_FETCH_COUNTS = ("requests", "instance_404", "instance_5xx", "instance_refused", "refused")
+
+
+def fetch_cover_v2(client, target: dict) -> dict:
+    """The requests and the parse of one filing, with no store access (M10A3: a `sec-fetch-parallel-v1` worker may
+    run it ahead of the writer). The instance first (one 5xx back-off), then the inline-XBRL primary document.
+    A primary document still failing with a 5xx returns `failed` (the writer counts it and writes no row)."""
+    from src.research_store.http import ServerErrorStop
+    out = {key: 0 for key in _FETCH_COUNTS}
+    primary = target.get("primary_document")
+    inst = instance_name(primary)
+    rows, summary, source = None, None, SOURCE_NONE
+    if inst:
+        out["requests"] += 1
+        try:
+            resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"], inst),
+                               attempts_5xx=INSTANCE_ATTEMPTS_5XX)
+            if resp.status == 404:
+                out["instance_404"] += 1
+            else:
+                rows, summary = parse_instance(resp.text())
+                source = SOURCE_INSTANCE
+        except ServerErrorStop:
+            out["instance_5xx"] += 1
+        except CoverParseError:
+            out["instance_refused"] += 1
+    if rows is None:
+        out["requests"] += 1
+        try:
+            resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"], primary))
+        except ServerErrorStop as stop:
+            out.update(failed=stop)
+            return out
+        if resp.status == 404:
+            rows, summary = [], {"cover_state": "none", "classes": 0, "unaligned": 0, "facts": 0,
+                                 "has_cover_tags": False}
+        else:
+            try:
+                rows, summary = parse_ixbrl(resp.text())
+                source = SOURCE_IXBRL
+            except CoverParseError:
+                out["refused"] += 1
+                rows, summary = [], {"cover_state": "none", "classes": 0, "unaligned": 0, "facts": 0,
+                                     "has_cover_tags": False, "refused": True}
+    out.update(failed=None, rows=rows, summary=summary, source=source)
+    return out
+
+
 def ingest_cover_facts_v2(client, writer, *, targets: Iterable[dict], run_id: str,
                           fetched_at: Optional[str] = None) -> dict:
     """The instance first (one 5xx back-off), then the inline-XBRL primary document. A filing without a primary
     document name (no L2 row) is skipped and counted; a document still failing with a 5xx is retried by a later
-    run (no row written, `server-error-skip-v1`)."""
-    from src.research_store.http import ServerErrorStop, ServerFailureCounter
+    run (no row written, `server-error-skip-v1`).
+
+    M10A3: `fetch_cover_v2` runs through the client's fetcher (inline when serial; ahead of this loop with
+    `sec-fetch-parallel-v1`); the results arrive in target order, so the counts, the 5xx rule, the writes and the
+    checkpoints are the serial ones. Each filing is written whole (`writer.unit`)."""
+    from src.research_store.http import ServerFailureCounter
+    from src.research_store.sec_parallel import fetcher_of
     counts = {"filings": 0, "already_stored": 0, "requests": 0, SOURCE_INSTANCE: 0, SOURCE_IXBRL: 0,
               "no_cover": 0, "class_rows": 0, "unaligned_rows": 0, "no_primary_document": 0,
               "instance_404": 0, "instance_5xx": 0, "instance_refused": 0, "failed_5xx": 0, "refused": 0}
     failures = ServerFailureCounter()
-    for target in targets:
-        if writer.has_cover_facts_v2(target["accession"]):
-            counts["already_stored"] += 1
-            continue
-        primary = target.get("primary_document")
-        inst = instance_name(primary)
-        if not primary:
-            counts["no_primary_document"] += 1
-            continue
-        counts["filings"] += 1
-        rows, summary, source = None, None, SOURCE_NONE
-        if inst:
-            counts["requests"] += 1
-            try:
-                resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"], inst),
-                                   attempts_5xx=INSTANCE_ATTEMPTS_5XX)
-                if resp.status == 404:
-                    counts["instance_404"] += 1
-                else:
-                    rows, summary = parse_instance(resp.text())
-                    source = SOURCE_INSTANCE
-            except ServerErrorStop:
-                counts["instance_5xx"] += 1
-            except CoverParseError:
-                counts["instance_refused"] += 1
-        if rows is None:
-            counts["requests"] += 1
-            try:
-                resp = client._get(SEC_WWW + archive_path(target["cik"], target["accession"], primary))
-            except ServerErrorStop as stop:
-                counts["failed_5xx"] += 1
-                failures.failed(stop)
+    units = ((t, bool(t.get("primary_document")) and not writer.has_cover_facts_v2(t["accession"]))
+             for t in targets)                          # read in this (the writer) thread
+    with fetcher_of(client).ordered(units, lambda target: fetch_cover_v2(client, target)) as fetched:
+        for target, got in fetched:
+            if writer.has_cover_facts_v2(target["accession"]):
+                counts["already_stored"] += 1
                 continue
-            if resp.status == 404:
-                rows, summary = [], {"cover_state": "none", "classes": 0, "unaligned": 0, "facts": 0,
-                                     "has_cover_tags": False}
-            else:
-                try:
-                    rows, summary = parse_ixbrl(resp.text())
-                    source = SOURCE_IXBRL
-                except CoverParseError:
-                    counts["refused"] += 1
-                    rows, summary = [], {"cover_state": "none", "classes": 0, "unaligned": 0, "facts": 0,
-                                         "has_cover_tags": False, "refused": True}
-        failures.ok()
-        stamp = fetched_at or now_utc()
-        counts[source if source != SOURCE_NONE else "no_cover"] += 1
-        write_cover(writer, target, rows, summary, source=source, fetched_at=stamp, run_id=run_id)
-        counts["class_rows"] += sum(1 for r in rows if r["row_kind"] == "class")
-        counts["unaligned_rows"] += sum(1 for r in rows if r["row_kind"] == "unaligned")
-        if counts["filings"] % 200 == 0:
-            writer.checkpoint(source="sec-cover-v2", scope_key="cover-v2", state="in-progress", run_id=run_id,
-                              cursor=target["accession"], counts=counts)
+            if not target.get("primary_document"):
+                counts["no_primary_document"] += 1
+                continue
+            counts["filings"] += 1
+            if got is None:     # defensive (review R7): not reached (`has_cover_facts_v2` never turns back to False);
+                # a target repeated within the look-ahead is fetched twice instead (one extra request, design note §6)
+                got = fetcher_of(client).call(lambda: fetch_cover_v2(client, target))
+            for key in _FETCH_COUNTS:
+                counts[key] += got[key]
+            if got["failed"] is not None:
+                counts["failed_5xx"] += 1
+                failures.failed(got["failed"])
+                continue
+            failures.ok()
+            rows, summary, source = got["rows"], got["summary"], got["source"]
+            stamp = fetched_at or now_utc()
+            counts[source if source != SOURCE_NONE else "no_cover"] += 1
+            with writer.unit():
+                write_cover(writer, target, rows, summary, source=source, fetched_at=stamp, run_id=run_id)
+            counts["class_rows"] += sum(1 for r in rows if r["row_kind"] == "class")
+            counts["unaligned_rows"] += sum(1 for r in rows if r["row_kind"] == "unaligned")
+            if counts["filings"] % 200 == 0:
+                writer.checkpoint(source="sec-cover-v2", scope_key="cover-v2", state="in-progress", run_id=run_id,
+                                  cursor=target["accession"], counts=counts)
     writer.checkpoint(source="sec-cover-v2", scope_key="cover-v2", state="done", run_id=run_id, counts=counts)
     return counts
 
@@ -474,4 +505,4 @@ def write_cover(writer, target: dict, rows: List[dict], summary: dict, *, source
 
 __all__ = ["RULE_VERSION", "ALIGNED", "ALIGNMENTS", "COVER_STATES", "CONCEPTS", "CoverParseError", "align",
            "instance_facts", "ixbrl_facts", "COVER_TAGGING_CONCEPTS", "SELECTION_RULE", "parse_instance", "parse_ixbrl", "instance_name", "select_targets_v2",
-           "ingest_cover_facts_v2", "write_cover", "exchange_code", "SOURCE_INSTANCE", "SOURCE_IXBRL", "SOURCE_NONE"]
+           "ingest_cover_facts_v2", "fetch_cover_v2", "write_cover", "exchange_code", "SOURCE_INSTANCE", "SOURCE_IXBRL", "SOURCE_NONE"]

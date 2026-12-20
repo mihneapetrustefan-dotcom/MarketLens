@@ -226,59 +226,89 @@ def ingest_submissions(client, writer, *, ciks: Iterable[str], run_id: str, form
     The exact acceptance and primary document of the listing and cover filings of each CIK.
     Extra pages are fetched only when they can hold filings on or after `since`.
     """
+    from src.research_store.sec_parallel import fetcher_of
     wanted = set(forms)
     counts = {"ciks": 0, "missing": 0, "requests": 0, "rows": 0, "listing_events": 0, "skipped_done": 0}
-    for cik in ciks:
-        cik = norm_cik(cik)
-        scope = f"cik:{cik}"
-        latest = writer.latest_checkpoint("sec-listing-submissions", scope)
-        if latest and latest["state"] == "done":
-            counts["skipped_done"] += 1
-            continue
-        counts["ciks"] += 1
-        resp = client._get(f"{SEC_DATA}/submissions/CIK{cik}.json")
-        counts["requests"] += 1
-        if resp.status == 404:
-            counts["missing"] += 1
-            writer.checkpoint(source="sec-listing-submissions", scope_key=scope, state="done", run_id=run_id,
-                              counts={"missing": 1})
-            continue
-        payload = resp.json()
-        rows, extra = parse_submission_filings(payload)
-        company = payload.get("name")
-        for page in extra:
-            if (page.get("filingTo") or "9999") < since or not page.get("name"):
-                continue
-            more = client._get(f"{SEC_DATA}/submissions/{page['name']}")
-            counts["requests"] += 1
-            if more.status != 404:
-                rows.extend(parse_submission_filings(more.json())[0])
-        stamp = fetched_at or now_utc()
-        for row in rows:
-            form = row.get("form")
-            if form not in wanted or not row.get("filingDate") or row["filingDate"] < since:
-                continue
-            acceptance = acceptance_to_store(row.get("acceptanceDateTime"))
-            knowable = acceptance or filed_date_eod(row["filingDate"])
-            basis = KNOWABLE_ACCEPTANCE if acceptance else KNOWABLE_FILED_EOD
-            counts["rows"] += writer.add_filing_index_row(
-                cik=cik, accession=row["accessionNumber"], form=form, filed_date=row["filingDate"],
-                report_date=row.get("reportDate") or None, acceptance_datetime=acceptance,
-                primary_document=row.get("primaryDocument") or None, file_number=row.get("fileNumber") or None,
-                items=row.get("items") or None, knowable_at=knowable, knowable_basis=basis, fetched_at=stamp,
-                company_name=company, run_id=run_id, source="sec-submissions")
-            kind = event_kind(form)
-            if kind:
-                counts["listing_events"] += writer.add_listing_event(
-                    cik=cik, accession=row["accessionNumber"], form=form, event_kind=kind, role="subject",
-                    filed_date=row["filingDate"], effective_date=effective_date(form, row["filingDate"]),
-                    effective_rule=EFFECTIVE_RULE, knowable_at=knowable, knowable_basis=basis,
-                    acceptance_datetime=acceptance, exchange=CERT_FORMS.get(form.split("/")[0]),
-                    exchange_basis=f"{FORMS_RULE}:cert-form" if form.split("/")[0] in CERT_FORMS else None,
-                    company_name=company, fetched_at=stamp, run_id=run_id, source="sec-submissions")
-        writer.checkpoint(source="sec-listing-submissions", scope_key=scope, state="done", run_id=run_id,
-                          counts={"filings": len(rows)})
+
+    def done(cik: str) -> bool:
+        latest = writer.latest_checkpoint("sec-listing-submissions", f"cik:{cik}")
+        return bool(latest and latest["state"] == "done")
+
+    def units():                           # read in this (the writer) thread
+        for raw in ciks:
+            cik = norm_cik(raw)
+            yield cik, not done(cik)
+
+    # M10A3: `fetch_submissions` runs through the client's fetcher (inline when serial); the CIKs arrive in order
+    with fetcher_of(client).ordered(units(), lambda cik: fetch_submissions(client, cik, since=since)) as fetched:
+        for cik, got in fetched:
+            _write_submissions(writer, cik, got, client=client, counts=counts, wanted=wanted, since=since,
+                               run_id=run_id, fetched_at=fetched_at, done=done)
     return counts
+
+
+def fetch_submissions(client, cik: str, *, since: str) -> dict:
+    """The submissions JSON of one CIK and its extra pages that can hold filings on or after `since`, parsed, with no
+    store access (M10A3: a `sec-fetch-parallel-v1` worker may run it ahead of the writer)."""
+    resp = client._get(f"{SEC_DATA}/submissions/CIK{cik}.json")
+    if resp.status == 404:
+        return {"missing": True, "requests": 1}
+    payload = resp.json()
+    rows, extra = parse_submission_filings(payload)
+    requests = 1
+    for page in extra:
+        if (page.get("filingTo") or "9999") < since or not page.get("name"):
+            continue
+        more = client._get(f"{SEC_DATA}/submissions/{page['name']}")
+        requests += 1
+        if more.status != 404:
+            rows.extend(parse_submission_filings(more.json())[0])
+    return {"missing": False, "requests": requests, "rows": rows, "company": payload.get("name")}
+
+
+def _write_submissions(writer, cik: str, got: Optional[dict], *, client, counts: dict, wanted: set, since: str,
+                       run_id: str, fetched_at: Optional[str], done) -> None:
+    scope = f"cik:{cik}"
+    if done(cik):
+        counts["skipped_done"] += 1
+        return
+    counts["ciks"] += 1
+    if got is None:     # defensive (review R7): not reached (a CIK's `done` checkpoint never turns back); a CIK
+        # repeated within the look-ahead is fetched twice instead (one extra request, design note §6)
+        from src.research_store.sec_parallel import fetcher_of
+        got = fetcher_of(client).call(lambda: fetch_submissions(client, cik, since=since))
+    counts["requests"] += got["requests"]
+    if got["missing"]:
+        counts["missing"] += 1
+        writer.checkpoint(source="sec-listing-submissions", scope_key=scope, state="done", run_id=run_id,
+                          counts={"missing": 1})
+        return
+    rows, company = got["rows"], got["company"]
+    stamp = fetched_at or now_utc()
+    for row in rows:
+        form = row.get("form")
+        if form not in wanted or not row.get("filingDate") or row["filingDate"] < since:
+            continue
+        acceptance = acceptance_to_store(row.get("acceptanceDateTime"))
+        knowable = acceptance or filed_date_eod(row["filingDate"])
+        basis = KNOWABLE_ACCEPTANCE if acceptance else KNOWABLE_FILED_EOD
+        counts["rows"] += writer.add_filing_index_row(
+            cik=cik, accession=row["accessionNumber"], form=form, filed_date=row["filingDate"],
+            report_date=row.get("reportDate") or None, acceptance_datetime=acceptance,
+            primary_document=row.get("primaryDocument") or None, file_number=row.get("fileNumber") or None,
+            items=row.get("items") or None, knowable_at=knowable, knowable_basis=basis, fetched_at=stamp,
+            company_name=company, run_id=run_id, source="sec-submissions")
+        kind = event_kind(form)
+        if kind:
+            counts["listing_events"] += writer.add_listing_event(
+                cik=cik, accession=row["accessionNumber"], form=form, event_kind=kind, role="subject",
+                filed_date=row["filingDate"], effective_date=effective_date(form, row["filingDate"]),
+                effective_rule=EFFECTIVE_RULE, knowable_at=knowable, knowable_basis=basis,
+                acceptance_datetime=acceptance, exchange=CERT_FORMS.get(form.split("/")[0]),
+                exchange_basis=f"{FORMS_RULE}:cert-form" if form.split("/")[0] in CERT_FORMS else None,
+                company_name=company, fetched_at=stamp, run_id=run_id, source="sec-submissions")
+    writer.checkpoint(source="sec-listing-submissions", scope_key=scope, state="done", run_id=run_id,
+                      counts={"filings": len(rows)})
 
 
 # ---------------------------------------------------------------------------- L3: cover facts

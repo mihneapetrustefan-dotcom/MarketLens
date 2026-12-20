@@ -20,6 +20,7 @@ The ONLY writer of the research store's `rs_*` tables (M09, A1.3; declared in
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -115,6 +116,23 @@ class ResearchStoreWriter:
 
     def __exit__(self, *exc):
         self.close()
+
+    @contextlib.contextmanager
+    def unit(self):
+        """M10A3: one unit of work (an 8-K accession with its items, a cover filing with its class rows) is written
+        whole or not at all. A savepoint inside the open transaction (no commit: the next checkpoint commits it as
+        before); an exception or Ctrl+C in the middle rolls the unit back, so a resumed run never skips a unit whose
+        "done" row exists without the rest of its rows."""
+        if not self.conn.in_transaction:
+            self.conn.execute("BEGIN")
+        self.conn.execute("SAVEPOINT rs_unit")
+        try:
+            yield self
+        except BaseException:
+            self.conn.execute("ROLLBACK TO SAVEPOINT rs_unit")
+            self.conn.execute("RELEASE SAVEPOINT rs_unit")
+            raise
+        self.conn.execute("RELEASE SAVEPOINT rs_unit")
 
     def _insert(self, sql: str, params: tuple) -> bool:
         before = self.conn.total_changes
