@@ -5,11 +5,11 @@ Resume phrase: `Resume Mission M10A3 from CHECKPOINT.md under exactly the same r
 | Item | Value |
 |---|---|
 | Branch | `quanonic-m10a3-sec-throughput` (from `origin/main` `0a9bc7e`; tracks `origin/main`; pushes are explicit) |
-| Current part / WP | Part A close (WP1–WP5 done; final tests, CI parity, report, local commits, then G1) |
-| Last completed step | WP5: design note, runbook pointers and section 5, debt register entry, owner-card draft (in `PART_A_REPORT.md`; the card itself is untouched) |
-| Next step | Part A close: the research suite subset on the final code; commit the Part A code; CI parity on the merged tree; `PART_A_REPORT.md`; records commit; STOP at G1 |
+| Current part / WP | **Gate G1** (Part A complete). Waiting for `APPROVE M10A3 PART B`; nothing in Part B has started |
+| Last completed step | Part A close: subset 454 passed; code commit `c1d755c`; CI parity run 1 (3 order-dependent M10A3 Ctrl+C tests) → test fix `1e1d6e4`; CI parity run 2: only the accepted non-ok; `PART_A_REPORT.md`; the records commit |
+| Next step | After `APPROVE M10A3 PART B` only: record the records commit in `COMMIT_RECORD.md` (row 4), then Part B as planned in `PART_A_REPORT.md` §8 (B1.1 first) |
 | Live budget used | SEC 0 of 5,000 (Part B only); no Alpaca |
-| Uncommitted paths | the Part A code, tests and docs (`CHANGE_MANIFEST.md`, Files) and this mission folder |
+| Uncommitted paths | none (the Part A records are in the records commit; the owner card is untouched, outside the repository) |
 | Protected files | the 5 protected untracked files stay untracked and excluded locally; metadata baseline in `BASELINE_HASHES.md` |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m10a3_helpers\` (return/price check, commit messages, the baseline JSON); the M10A helpers in `_m10a_helpers\` reused unchanged (`ci_parity_m10a.py`, `precommit_scan_m10a.py`, `baseline_m10a.py`); CI-parity workspaces in `_m10a3_ci_parity\` |
 
@@ -29,6 +29,11 @@ Resume phrase: `Resume Mission M10A3 from CHECKPOINT.md under exactly the same r
 | WP3 three steps | DONE | `sec`, `sec-cover-v2` (with its submissions-first), `sec-subtype-docs` |
 | WP4 offline proof | DONE | `tests/research_store/test_m10a3_sec_parallel.py` (32 tests); N=1 replay vs pre-mission 14/14 identical (`evidence/WP2_N1_EQUALS_PREMISSION.md`); mock throughput ESTIMATE (`evidence/WP4_MOCK_THROUGHPUT.md`) |
 | WP5 docs | DONE | `docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md`; v3 runbook section 5 and pointers; debt register entry |
+| §7.1 tests | DONE | research subset on the final code: 454 passed, 761 subtests (388 s); after the test fix the M10A3 module: 32 passed under pytest and 32 passed through `unittest` with a leaked flag-only SIGINT handler; CI parity run 2 on `1e1d6e4`: 7,777 ran, only the accepted non-ok, 155 skipped, registry collisions exit 0 (`evidence/A_CI_PARITY.md`) |
+| §7.2 report | DONE | `PART_A_REPORT.md`; `evidence/WP4_TESTS.md`, `evidence/A_CI_PARITY.md` |
+| §7.3 commits | DONE | `c1d755c` (code), `1e1d6e4` (test fix), then the records commit; local only, no push; noreply, exposure scan and return/price check before each |
+| Protected metadata at the close | DONE | identical to the A0 baseline (existence, size, mtime through `os.stat`; nothing opened) |
+| §7.4 G1 | STOPPED | waiting for `APPROVE M10A3 PART B` |
 
 Process note (2026-12-20): one content search over `tests/` was not scoped to exclude `tests/adaptive/` and the
 `*t7*`/`*v4_*` modules (§2.2); it listed file names only, none of those files was opened, and later searches were

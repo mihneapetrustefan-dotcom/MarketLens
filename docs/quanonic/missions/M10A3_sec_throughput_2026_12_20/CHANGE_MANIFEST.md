@@ -27,12 +27,12 @@ No old → new version mapping: no stored output changes meaning.
 | `scripts/research_backfill.py` | MODIFIED | `--sec-concurrency N` (default 1); range and source refusals (exit 2); the `--plan` transport line; N>1 only: `sec_transport`/`sec_concurrency` in the run parameters and `sec_concurrency` in the final line; clients closed at the end of a run |
 | `tests/research_store/mock_edgar.py` | NEW | local mock EDGAR (loopback, latency, faults: status with `Retry-After`, reset, hang) and the real `RequestsTransport` per thread |
 | `tests/research_store/m10a3_worlds.py` | NEW | synthetic EDGAR worlds for the 8-K, cover v2 and subtype steps (invented CIKs and documents; the M10A2 cover fixtures) |
-| `tests/research_store/test_m10a3_sec_parallel.py` | NEW | WP4 tests (a)–(g) |
+| `tests/research_store/test_m10a3_sec_parallel.py` | NEW | WP4 tests (a)–(g); in `1e1d6e4` the Ctrl+C helper installs the default SIGINT handler for its scope (CI parity found the order dependence) |
 | `tests/research_store/m10a3_mock_throughput.py` | NEW | the mock throughput ESTIMATE (not collected) |
 | `docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md` | NEW | the design note |
 | `docs/quanonic/missions/M10A2_listing_evidence_2026_12_15/RUNBOOK_RESEARCH_BACKFILL_V3.md` | MODIFIED (additive) | pointer + section 5 (the option, its scope, the unchanged rules, expected sessions as a range) |
 | `docs/quanonic/missions/M09_…/RUNBOOK_RESEARCH_BACKFILL.md`, `docs/quanonic/missions/M10A_…/RUNBOOK_RESEARCH_BACKFILL.md` | MODIFIED (one pointer line each) | point to the v3 runbook section 5 |
-| `docs/TECHNICAL_DEBT_REGISTER.md` | APPENDED | the 2026-12-20 M10A3 Part A entry |
+| `docs/TECHNICAL_DEBT_REGISTER.md` | APPENDED | the 2026-12-20 M10A3 Part A entry; in `1e1d6e4` the CI-parity finding (a capture test leaks its SIGINT handler) |
 | this folder | NEW | mission records and evidence |
 
 No schema, table, fact version or workflow change. Nothing under `.github/`.
