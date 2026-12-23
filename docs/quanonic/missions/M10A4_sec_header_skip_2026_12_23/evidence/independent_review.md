@@ -21,7 +21,7 @@ several hundred mixed runs; the rate and in-flight limits; Ctrl+C at N = 4 (0.07
 
 | # | Finding | Severity (reviewer) | Outcome |
 |---|---|---|---|
-| F1 | `OWNER_QUESTIONS.md` said the helper script never recognised an outage. False for the 8-K step: it used to end as `HTTP 503 persisted after 5 back-offs`, which matches; the message asked for in §3.4 does not | major (records) | **Corrected** in Q-M10A4-2. The code follows §3.4; the helper needs the change before the next owner run |
+| F1 | `OWNER_QUESTIONS.md` said the helper script never recognised an outage. False for the 8-K step: it used to end as `HTTP 503 persisted after 5 back-offs`, which matches; the message asked for in §3.4 does not | major (records) | **Corrected** in Q-M10A4-2. The code follows §3.4. The helper was read afterwards: it already accepts both messages, so nothing is needed |
 | F2 | A listed missing filing that the index no longer contained let the quarter become `done`, with nothing in the output | minor | **Fixed:** refused (exit 2), the quarter stays open. Test added |
 | F3 | The 15 minutes left out the retries' own requests and back-offs | minor | **Fixed:** a limit by the clock, `RETRY_LIMIT_SECONDS`. Test added |
 | F4 | `Retry-After: 300` on every answer can hold the run for a long time (outage: 70 minutes at N = 1, 25 before; one header: 97.5 minutes) | note | One header: **about 30 minutes** with the F3 limit (measured with a simulated clock). Outage: unchanged, SEC's own request is honoured; stated in the design note |
@@ -33,5 +33,5 @@ several hundred mixed runs; the rate and in-flight limits; Ctrl+C at N = 4 (0.07
 | F10 | Four tests with narrow timing margins | note (test) | **Changed:** the Ctrl+C tests wait for the state they need instead of a fixed time; wider margins |
 | F11 | Three inaccurate statements: look-ahead cost, the runbook on pauses, `headers_missing` absent from the final line of a refused quarter | note | **Fixed** (two texts; the final line now has the counts) |
 
-The reviewer could not check: live EDGAR behaviour, the owner's helper script, the main store, Ctrl+C with a really hanging
+The reviewer could not check: live EDGAR behaviour, the owner's helper script (checked afterwards), the main store, Ctrl+C with a really hanging
 request (covered by the repository's tests).

@@ -6304,3 +6304,9 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
   in a row" message, which the owner's helper script does not recognise as temporary (Q-M10A4-2). (5) If the index drops
   an original that is not listed as missing, an amendment of it stored in that run keeps `unresolved:no-original-in-store`
   even when the original comes back (also true of the code before M10A4).
+- **Correction to (4), same day:** the owner's helper script was read afterwards; it already accepts the "documents in a
+  row" message as temporary. Nothing to do.
+- **Test that depends on the clock (found in the M10A4 full suite, 2026-12-23; not changed, out of scope):**
+  `tests/scripts/test_td35_scope_c_fusion_gate.py`, `test_older_superseded_run_does_not_block_a_confirmed_latest_run`, failed
+  once because its two populate runs had the same `started_at`. Very likely the coarse Windows clock (steps of up to
+  15.6 ms, runs 16 to 45 ms apart). The gate's refusal is correct. The test should give the runs distinct start times.

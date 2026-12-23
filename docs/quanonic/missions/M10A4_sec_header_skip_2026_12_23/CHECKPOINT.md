@@ -5,7 +5,7 @@ Resume with: `Resume Mission M10A4 from CHECKPOINT.md under exactly the same rul
 | Item | State |
 |---|---|
 | Branch | `quanonic-m10a4-sec-header-skip`, from `origin/main` `87d55cc` (`git switch --no-track -c`; no upstream until the push) |
-| Current step | 6 and 7 at the same time: CI parity on `717c2e3` (`_m10a4_ci_parity\run_1`, log `run_1_run.log`, ends with `exit N`) and the independent review |
+| Current step | 9: stopped for the push. Waiting for the owner: `APPROVE M10A4 PUSH`, and the answer to Q-M10A4-4 |
 | Live budget used | SEC 1,500 of 1,500 (nothing left: no further live request) |
 | Helpers (outside the repository) | `_m10a4_helpers\` (`sgrep.sh`: the §2.2 search wrapper; `subset.sh`: the research tests in 4 shards; `live_run.py`: the 1,500-request live runner; `post_commit_check.sh`; commit messages); `_m10a_helpers\` and `_m10a3_helpers\` reused unchanged |
 
@@ -18,8 +18,9 @@ Resume with: `Resume Mission M10A4 from CHECKPOINT.md under exactly the same rul
 | 3 implement | DONE | `sec-header-skip-v1`; the prompt's reading of the code confirmed on all three points, and the §4 suspicion too (`OWNER_QUESTIONS.md` Q-M10A4-1) |
 | 4 offline tests | DONE | `tests/research_store/test_m10a4_header_skip.py`; `evidence/OFFLINE_TESTS.md`; code commit `717c2e3` |
 | 5 live check | DONE | 1,500 requests, all 2xx, 7.6/s and 7.2/s; **no 5xx, so the rule was not exercised live**; `evidence/LIVE_CHECK.md` |
-| 6 CI parity | RUNNING | merged tree `4bc1505` (`origin/main` still `87d55cc`); run it again if the review changes code |
-| 7 independent review | RUNNING | separate read-only agent on `717c2e3` |
+| 6 CI parity | DONE, RULE NOT MET | on `cac0738`: 7,811 ran, 155 skipped, 2 failed: the accepted Windows test and one more, outside this branch's code (`evidence/CI_PARITY.md`, Q-M10A4-4). `origin/main` still `87d55cc` |
+| 7 independent review | DONE | no blocker; 11 findings: 8 fixed or corrected, 3 existed before and are recorded (`evidence/independent_review.md`); fixes in `cac0738` |
+| 8 records and scan | DONE | `00_MISSION_REPORT.md`, `POSTFLIGHT_HASHES.md` (15 of 15 identical), `evidence/CI_PARITY.md`; commit 4; the commit-by-commit scan runs after it, its result is added to `COMMIT_RECORD.md` together with the post-push rows |
 
 ## Decisions taken inside the scope
 
@@ -27,8 +28,9 @@ Resume with: `Resume Mission M10A4 from CHECKPOINT.md under exactly the same rul
   header. A filing indexed as `8-K` with an `8-K/A` header is linked in the originals phase, so the rule "originals first"
   alone is not enough. While a filing of a company is missing, that company's later filings are fetched but held back.
 * **Look-ahead 16 x N for headers** (was 4 x N): needed for D3, because results are written in order.
-* **Refusals (exit 2):** a quarter after one that lists missing filings; an empty index, or a sample without the missing
-  filings' companies, for a quarter that lists them. Each would pass over a missing filing.
+* **Refusals (exit 2):** a quarter after one that lists missing filings; an index that does not contain a listed missing
+  filing, or a sample without its company. Each would pass over a missing filing.
+* **A 15-minute limit by the clock** for the retry rounds of a quarter (review F3).
 * **403s of a header are carried to its next try**, so splitting one long try into several does not weaken the rule.
 
 ## Process note
