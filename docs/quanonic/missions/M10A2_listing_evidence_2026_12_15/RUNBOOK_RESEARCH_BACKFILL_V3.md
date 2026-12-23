@@ -169,6 +169,14 @@ the run stops within about 6 seconds (exit 130, `STOPPED: interrupted (resumable
 every filing already written is whole. 403 x3 still stops everything (exit 5) with the same message; 429 and back-offs
 pause every request.
 
+**When one filing keeps answering HTTP 5xx (M10A4, `sec` step only).** The run skips it, goes on, and asks for it again
+at the end of the originals and at the end of the amendments of its quarter (up to 7.5 minutes of waiting each time,
+with no output; Ctrl+C works). The final line shows `headers_skipped`, `headers_recovered` and `headers_missing`. If a
+filing is still missing, the run stops with exit 5 and
+`STOPPED: sec-edgar: HTTP 504 persisted for 2 filing(s) at the end of 2016Q1`: run the same command again with
+`--resume`, later if it repeats. The next quarter does not start before that. A message that says
+`3 documents in a row failed with HTTP 503 (an outage?)` means that EDGAR itself is in trouble: wait longer first.
+
 **Expected sessions (ESTIMATE, NOT VERIFIED until M10A3 Part B measures the live rate)**, 6.5-hour sessions:
 
 | Step | Requests | N = 1 (measured ~2.8/s on the main store; ~2.38/s for covers on the M10A2 sample) | N above 1 (5-8/s: the range until Part B) |

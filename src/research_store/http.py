@@ -114,16 +114,30 @@ class VendorHttp:
         self._delays = backoff_delays(attempts=attempts)
         self.stats: Dict[str, int] = {}
         self._consecutive_403 = 0
+        self._carried_403: Dict[str, int] = {}      # refusals of a URL given up after a 5xx, for its next call
 
     def _count(self, key: str) -> None:
         self.stats[key] = self.stats.get(key, 0) + 1
 
+    def _delay(self, attempt: int, retry_after: Optional[str]) -> float:
+        """The back-off after failure number `attempt` (from 0), or a longer `Retry-After` (at most 300 s)."""
+        delay = self._delays[min(attempt, len(self._delays) - 1)]
+        if retry_after and retry_after.isdigit():
+            delay = max(delay, min(float(retry_after), 300.0))
+        return delay
+
     def get(self, url: str, params: Optional[dict] = None, *, ok_statuses=(200,),
-            attempts_5xx: Optional[int] = None) -> HttpResponse:
+            attempts_5xx: Optional[int] = None, local_5xx: bool = False) -> HttpResponse:
         """GET with limits. Returns the response for an `ok_statuses` or 404 status. `attempts_5xx` caps the
-        back-offs after a 5xx for this call (default: all of them)."""
+        back-offs after a 5xx for this call (default: all of them).
+
+        `local_5xx` (M10A4, `sec-header-skip-v1`) is for a caller that skips this URL after `ServerErrorStop` and
+        asks for it again later: a back-off after a 5xx delays only the caller (the same thing here; not in
+        `ParallelVendorHttp`); a `Retry-After` on the last 5xx is waited out before giving up; and this URL's 403s
+        are carried to its next call, so 3 refusals of one URL stop the run as they do within one call."""
         limit_5xx = len(self._delays) if attempts_5xx is None else max(0, min(attempts_5xx, len(self._delays)))
         attempt = 0
+        own_refusals = self._carried_403.pop(url, 0)
         while True:
             self.budget.charge()  # raises BudgetExceeded before any request over the cap
             self.limiter.acquire()
@@ -143,21 +157,25 @@ class VendorHttp:
                 return resp
             if status == 403:
                 self._consecutive_403 += 1
-                if self._consecutive_403 >= self.max_consecutive_refusals:
-                    raise VendorStop(self.vendor, f"{self._consecutive_403} consecutive HTTP 403 refusals")
+                own_refusals += 1                   # above the shared count only when carried from an earlier call
+                refusals = max(self._consecutive_403, own_refusals)
+                if refusals >= self.max_consecutive_refusals:
+                    raise VendorStop(self.vendor, f"{refusals} consecutive HTTP 403 refusals")
             elif status == 429 or status >= 500:
                 pass
             else:
                 raise VendorStop(self.vendor, f"unexpected HTTP status {status}")
+            retry_after = resp.headers.get("retry-after")
             if status >= 500 and attempt >= limit_5xx:
+                if local_5xx:
+                    if own_refusals:
+                        self._carried_403[url] = own_refusals
+                    if retry_after:
+                        self._sleep(self._delay(attempt, retry_after))
                 raise ServerErrorStop(self.vendor, f"HTTP {status} persisted after {attempt} back-offs", status)
             if attempt >= len(self._delays):
                 raise VendorStop(self.vendor, f"HTTP {status} persisted after {attempt} back-offs")
-            retry_after = resp.headers.get("retry-after")
-            delay = self._delays[attempt]
-            if retry_after and retry_after.isdigit():
-                delay = max(delay, min(float(retry_after), 300.0))
-            self._sleep(delay)
+            self._sleep(self._delay(attempt, retry_after))
             attempt += 1
 
 

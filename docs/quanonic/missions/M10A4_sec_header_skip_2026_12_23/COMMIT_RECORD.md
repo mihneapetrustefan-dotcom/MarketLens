@@ -1,0 +1,9 @@
+# M10A4: commit record
+
+Branch `quanonic-m10a4-sec-header-skip`, created from `origin/main` `87d55cc` with `git switch --no-track -c`, carrying the 3 uncommitted M10A3 record files. No upstream until the push.
+
+Before every commit: the noreply check (config, author, committer; by pattern, never printed), the exposure scan (`precommit_scan_m10a.py --cached`), the return/price pattern check (`return_price_check_m10a3.py --cached`, matches classified by hand). After it: 0 CR bytes in the commit object, `post_commit_check.sh`.
+
+| # | Commit | Message | Files | Pre-commit scan | Return/price check | Noreply (config / author / committer) |
+|---|---|---|---|---|---|---|
+| 1 | `eead894` | `M10A3: post-push records` | 3 (the M10A3 `CHECKPOINT.md`, `COMMIT_RECORD.md`, `OWNER_QUESTIONS.md`) | 29 added lines, 0 hits | 29 added lines, 2 matches: a session share of the owner card and an exit code, not research figures | PASS / PASS / PASS; 0 CR bytes |

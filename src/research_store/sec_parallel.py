@@ -13,7 +13,8 @@ module lets a step keep up to N requests in flight (N = 2..6) while everything t
   process-global SEC limiter (`rate_limit.sec_limiter`, the sliding window of the serial path) grants it. Retries
   and back-off re-sends pass the same gate.
 * **Global pauses.** A 403, 429, 5xx or network-error back-off pauses EVERY worker for the same delays as the
-  serial path (2, 4, 8, 16, 32 s; `Retry-After` honoured up to 300 s).
+  serial path (2, 4, 8, 16, 32 s; `Retry-After` honoured up to 300 s). One exception (M10A4, `sec-header-skip-v1`):
+  a call made with `local_5xx` waits after a 5xx without `Retry-After` in its own worker only, holding no slot.
 * **Global error state** (`ParallelVendorHttp`). The same thresholds and the same messages as `http.VendorHttp`.
   "3 consecutive HTTP 403 refusals" is counted over all workers in completion order; an answer resets the count
   only when its request started after the latest refusal arrived (so a response already in flight cannot hide a
@@ -33,6 +34,7 @@ calls the fetch inline, in the serial order, right before the step writes the un
 from __future__ import annotations
 
 import collections
+import itertools
 import queue
 import threading
 import time
@@ -54,6 +56,9 @@ WINDOW_SECONDS = 1.0
 #: units fetched ahead of the writer, per worker (bounds memory and the requests discarded on a stop)
 LOOKAHEAD_PER_WORKER = 4
 DOCUMENT_LOOKAHEAD_PER_WORKER = 2     # steps that hand whole documents to the writer (review R3)
+#: 8-K headers (small parsed objects): enough for the other workers to stay busy at the full rate while one header
+#: goes through its short back-off (M10A4: 2 + 4 s and three answers), because results are handed over in order
+HEADER_LOOKAHEAD_PER_WORKER = 16
 #: after a stop or Ctrl+C, the longest wait for requests already in flight (their results are discarded)
 DRAIN_SECONDS = 5.0
 #: every wait in the main thread is a poll of this length, so Ctrl+C is raised at once (also on Windows)
@@ -107,6 +112,7 @@ class FetchGate:
         self._seq = 0
         self.max_in_flight = 0
         self.pauses = 0
+        self.local_waits = 0
         self.starts = [] if record_starts else None
 
     @property
@@ -197,20 +203,32 @@ class FetchGate:
             self._pausers += 1
             self.pauses += 1
         try:
-            if self._sleep is not None:
-                self._sleep(delay)
-            else:
-                deadline = self._clock() + delay
-                while not self._abort.is_set():
-                    left = deadline - self._clock()
-                    if left <= 0:
-                        break
-                    self._abort.wait(min(left, POLL_SECONDS))
+            self._delay(delay)
         finally:
             with self._cond:
                 self._pausers -= 1
                 self._cond.notify_all()
         self._check()
+
+    def wait_locally(self, delay: float) -> None:
+        """A back-off of the calling worker only: the others go on starting requests (M10A4, `sec-header-skip-v1`).
+        The caller holds no slot here, and its next request passes `start()` like any other."""
+        with self._cond:
+            self.local_waits += 1
+        self._delay(delay)
+        self._check()
+
+    def _delay(self, delay: float) -> None:
+        """Wait `delay` seconds, or until the run is stopping."""
+        if self._sleep is not None:
+            self._sleep(delay)
+            return
+        deadline = self._clock() + delay
+        while not self._abort.is_set():
+            left = deadline - self._clock()
+            if left <= 0:
+                break
+            self._abort.wait(min(left, POLL_SECONDS))
 
     def abort(self, reason: Optional[BaseException] = None) -> None:
         """Nothing new starts from now on. `reason`, the stop that caused it, is recorded first (only the first one
@@ -259,10 +277,13 @@ class ParallelVendorHttp(VendorHttp):
         return stop
 
     def get(self, url: str, params: Optional[dict] = None, *, ok_statuses=(200,),
-            attempts_5xx: Optional[int] = None):
+            attempts_5xx: Optional[int] = None, local_5xx: bool = False):
         limit_5xx = len(self._delays) if attempts_5xx is None else max(0, min(attempts_5xx, len(self._delays)))
         attempt = 0
-        own_refusals = 0          # this call's 403s in a row: the serial count when one URL is refused (review R2)
+        # this call's 403s in a row: the serial count when one URL is refused (review R2), with those carried from an
+        # earlier `local_5xx` call of the same URL (M10A4)
+        with self._lock:
+            own_refusals = self._carried_403.pop(url, 0)
         while True:
             seq = self.gate.start()
             try:
@@ -302,16 +323,22 @@ class ParallelVendorHttp(VendorHttp):
                 pass
             else:
                 raise self._stop(VendorStop(self.vendor, f"unexpected HTTP status {status}"))
+            retry_after = resp.headers.get("retry-after")
             if status >= 500 and attempt >= limit_5xx:
+                if local_5xx:
+                    if own_refusals:
+                        with self._lock:
+                            self._carried_403[url] = own_refusals
+                    if retry_after:                    # the server asked for a pause: every worker takes it
+                        self.gate.backoff(self._delay(attempt, retry_after))
                 # a step may skip this document (`server-error-skip-v1`): not a stop of the run by itself
                 raise ServerErrorStop(self.vendor, f"HTTP {status} persisted after {attempt} back-offs", status)
             if attempt >= len(self._delays):
                 raise self._stop(VendorStop(self.vendor, f"HTTP {status} persisted after {attempt} back-offs"))
-            retry_after = resp.headers.get("retry-after")
-            delay = self._delays[attempt]
-            if retry_after and retry_after.isdigit():
-                delay = max(delay, min(float(retry_after), 300.0))
-            self.gate.backoff(delay)
+            if local_5xx and status >= 500 and not retry_after:
+                self.gate.wait_locally(self._delay(attempt, None))
+            else:
+                self.gate.backoff(self._delay(attempt, retry_after))
             attempt += 1
 
 
@@ -404,8 +431,11 @@ class ParallelFetcher:
         self.gate = gate
         self.concurrency = gate.concurrency
         self.lookahead = lookahead or LOOKAHEAD_PER_WORKER * self.concurrency
+        self._lookahead_cap = lookahead               # given explicitly: also the cap of a per-call look-ahead
         self.drain_seconds = drain_seconds
-        self._tasks: "queue.Queue" = queue.Queue()
+        # (priority, number, fetch, unit, slot): a single `call` goes before the units queued ahead of the writer
+        self._tasks: "queue.PriorityQueue" = queue.PriorityQueue()
+        self._numbers = itertools.count()
         self._lock = threading.Lock()
         self._busy = 0
         self._primary: Optional[BaseException] = None
@@ -421,12 +451,14 @@ class ParallelFetcher:
                 thread.start()
                 self._threads.append(thread)
 
+    def _put(self, priority: int, fetch=None, unit=None, slot=None) -> None:
+        self._tasks.put((priority, next(self._numbers), fetch, unit, slot))
+
     def _work(self) -> None:
         while True:
-            task = self._tasks.get()
-            if task is None:
+            _priority, _number, fetch, unit, slot = self._tasks.get()
+            if slot is None:
                 return
-            fetch, unit, slot = task
             with self._lock:
                 self._busy += 1
             try:
@@ -466,10 +498,11 @@ class ParallelFetcher:
 
     def call(self, fetch: Callable[[], object]):
         """One request outside a unit list (a quarter's master.idx, a repeated target), made by a worker while this
-        (the writer) thread waits in short polls, so Ctrl+C stays prompt here too. Its error is raised here."""
+        (the writer) thread waits in short polls, so Ctrl+C stays prompt here too. Its error is raised here. Inside
+        an `ordered` run it is the next task a worker takes (before the units queued ahead of the writer)."""
         self._ensure_started()
         slot = _Slot()
-        self._tasks.put((lambda _unit: fetch(), None, slot))
+        self._put(0, lambda _unit: fetch(), None, slot)
         try:
             return self._result(slot)
         except BaseException:
@@ -480,11 +513,12 @@ class ParallelFetcher:
     def ordered(self, units: Iterable[Tuple[object, bool]], fetch: Callable[[object], object], *,
                 lookahead_per_worker: Optional[int] = None) -> _Run:
         """`units` yields (unit, needs_fetch); it is read in the calling (writer) thread, at most `lookahead` fetches
-        ahead of the writer (`lookahead_per_worker` x N for this call, never more than the pool's). Yields (unit,
-        fetched or None) in input order; a unit's fetch error is raised in its turn."""
+        ahead of the writer (`lookahead_per_worker` x N for this call, never more than a look-ahead given to the
+        pool itself). Yields (unit, fetched or None) in input order; a unit's fetch error is raised in its turn."""
         self._ensure_started()
-        limit = self.lookahead if lookahead_per_worker is None else \
-            max(1, min(self.lookahead, lookahead_per_worker * self.concurrency))
+        limit = self.lookahead if lookahead_per_worker is None else max(1, lookahead_per_worker * self.concurrency)
+        if self._lookahead_cap is not None:
+            limit = min(limit, self._lookahead_cap)
         return _Run(self._run(iter(units), fetch, limit))
 
     def _run(self, units, fetch, limit):
@@ -508,7 +542,7 @@ class ParallelFetcher:
                         break
                     if need:
                         slot = _Slot()
-                        self._tasks.put((fetch, unit, slot))
+                        self._put(1, fetch, unit, slot)
                         pending.append((unit, slot))
                         fetching += 1
                     else:
@@ -529,7 +563,10 @@ class ParallelFetcher:
                 self.abort_and_drain()
 
     def abort_and_drain(self) -> None:
-        """Stop the run: nothing new starts, requests in flight get at most `drain_seconds`, the pool closes."""
+        """Stop the run: nothing new starts, requests in flight get at most `drain_seconds`, the pool closes. Once
+        only: a `call` interrupted inside an `ordered` run must not wait for the same requests twice."""
+        if self._closed:
+            return
         self.gate.abort()
         deadline = time.monotonic() + self.drain_seconds
         while time.monotonic() < deadline:
@@ -545,7 +582,7 @@ class ParallelFetcher:
         self._closed = True
         self.gate.abort()
         for _ in self._threads:
-            self._tasks.put(None)
+            self._put(2)                        # after every queued task (each is answered as aborted)
 
 
 def fetcher_of(client) -> object:
@@ -554,6 +591,7 @@ def fetcher_of(client) -> object:
 
 
 __all__ = ["TRANSPORT_ID", "SERIAL_TRANSPORT", "MIN_CONCURRENCY", "MAX_CONCURRENCY", "MIN_START_INTERVAL",
-           "PACING_TOLERANCE", "WINDOW_SECONDS", "LOOKAHEAD_PER_WORKER", "DOCUMENT_LOOKAHEAD_PER_WORKER", "DRAIN_SECONDS", "POLL_SECONDS", "PARALLEL_SOURCES", "check_concurrency",
+           "PACING_TOLERANCE", "WINDOW_SECONDS", "LOOKAHEAD_PER_WORKER", "DOCUMENT_LOOKAHEAD_PER_WORKER",
+           "HEADER_LOOKAHEAD_PER_WORKER", "DRAIN_SECONDS", "POLL_SECONDS", "PARALLEL_SOURCES", "check_concurrency",
            "describe", "FetchGate", "ParallelVendorHttp", "ThreadLocalTransport", "SerialFetcher", "SERIAL_FETCHER",
            "ParallelFetcher", "fetcher_of"]

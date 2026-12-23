@@ -490,13 +490,21 @@ def run_source(args, sample, ctx, writer, run_id, totals) -> None:
     symbols = [e["symbol"] for e in sample if e["symbol"]]
 
     if args.source == "sec":
-        from src.research_store.sec_edgar import ingest_quarter
+        from src.research_store.sec_edgar import SKIP_COUNTS, QuarterRefused, ingest_quarter
         client = _sec_client(ctx, budget)
         cik_filter = _sample_ciks(client, sample, totals) if sample else None
         if sample and not cik_filter:
             raise Refused("no sample entry resolved to a CIK")
         for year, quarter in quarters_between(start, end):
-            counts = ingest_quarter(client, writer, year=year, quarter=quarter, run_id=run_id, cik_filter=cik_filter)
+            progress: dict = {}
+            try:
+                counts = ingest_quarter(client, writer, year=year, quarter=quarter, run_id=run_id,
+                                        cik_filter=cik_filter, progress=progress)
+            except QuarterRefused as exc:
+                raise Refused(str(exc)) from None
+            except BaseException:     # M10A4: a stopped quarter's skipped headers still reach the final line
+                _add(totals, {key: progress[key] for key in SKIP_COUNTS if key in progress})
+                raise
             emit({"source": "sec", "scope": f"{year}Q{quarter}", **counts})
             _add(totals, counts)
     elif args.source == "sec-symbology":

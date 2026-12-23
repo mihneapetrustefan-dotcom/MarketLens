@@ -6283,3 +6283,18 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
   stricter-than-needed edges (a start recorded for a budget refusal, a limiter grant taken again, a microsecond window
   edge); (4) live NOT VERIFIED: the subtype step at N > 1 (rate, document memory) and the console delivery of Ctrl+C
   (Part B used `_thread.interrupt_main()`).
+
+## 2026-12-23 — M10A4: a stuck filing header no longer stops the 8-K step (local work; not pushed, not deployed)
+
+- **Fixed (`sec-header-skip-v1`; design note `docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md` section 8):** one 8-K
+  header answering HTTP 502 or 504 ended the whole market-wide run (exit 5) and held every worker for about a minute. It
+  is now skipped, listed in the checkpoint and asked for again; the quarter stays open while a filing is missing.
+- **Hazard recorded (handled here, still true for any later change of this step):** `writer._amendment_link` depends on
+  the order in which one CIK's filings are written, and `fact_hash` does not cover the link fields. The step orders by
+  the form in the index, the link goes by the form in the header. Any reordering needs a comparison of whole rows
+  (`store_digest`), not of hashes.
+- **Recorded, not changed (out of scope of M10A4):** (1) `sec-cover-v2` and `sec-subtype-docs` write a `done`
+  checkpoint although `failed_5xx` is above 0, and their primary documents still use the long back-off that pauses every
+  worker (owner question Q-M10A4-1). (2) A `master.idx` that answers 404 closes its quarter as `done` with no filing,
+  unless filings are listed as missing. (3) A quarter stopped for another reason (request cap, Ctrl+C, 403) can still be
+  passed over with a later `--from`; only a quarter with missing filings is protected.
