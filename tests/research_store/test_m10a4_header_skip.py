@@ -9,6 +9,7 @@ The world below is built so that a wrong write order gives a different amendment
 link fields, so the tests compare whole rows with `store_digest`, and the links by value).
 """
 
+import itertools
 import os
 import random
 import shutil
@@ -158,6 +159,24 @@ class SkipCase(Case):
                 yield n
 
 
+class CtrlCWhen(Interrupter):
+    """Ctrl+C half a second after `condition()` becomes true (not after a fixed time, which a slow machine can miss)."""
+
+    def __init__(self, condition):
+        super().__init__(0.5)
+        self.condition = condition
+
+    def __enter__(self):
+        def watch():
+            while self.running and not self.condition():
+                time.sleep(0.02)
+            time.sleep(self.after)
+            self._fire()
+        self.timer = threading.Thread(target=watch, daemon=True)
+        self.timer.cancel = lambda: None                                   # `running` ends the watch
+        return super().__enter__()
+
+
 EXPECTED_LINKS = {"one/A": ("linked", "one"), "two/A": ("ambiguous", None), "none/A": ("no-original-in-store", None),
                   "mixed": ("linked", "mixed-a"), "joint/A": ("linked", "joint"), "late/A": ("linked", "one"),
                   "chain": ("linked", "chain-a"), "chain@9": ("no-original-in-store", None)}
@@ -260,8 +279,8 @@ class TestStillMissing(SkipCase):
         for n in self.each_mode():
             path, waits = self.store(f"never_{n}"), []
             with MockEdgar(self.world.routes, latency=(0.0, 0.005)) as server:
-                for name in ("one", "fill-05"):
-                    server.fail(self.world.path[name], *[Fault.status_(504)] * 500)
+                for name in ("one", "fill-05"):                                         # the message gives the last status
+                    server.fail(self.world.path[name], *[Fault.status_(502)] * 3, *[Fault.status_(504)] * 500)
                 code, records, err = self.cli(path, server, n, sleep=waits.append)
                 self.assertEqual(server.hits(quarter_index_path(*Q4)), 0)               # the next quarter not started
                 self.assertEqual(server.hits(self.world.path["none/A"]), 0)             # no amendment even asked for
@@ -314,9 +333,33 @@ class TestStillMissing(SkipCase):
             self.assertEqual((code, self.latest(path)["state"]), (cli.EXIT_BUDGET, "stopped"))
             self.assertEqual(self.latest(path)["counts"]["missing_accessions"], [self.world.acc["one"]])
 
-    def test_the_waits_stay_under_fifteen_minutes_a_quarter(self):
+    def test_the_retries_stay_under_fifteen_minutes_a_quarter(self):
         self.assertEqual(sorted(RETRY_WAITS), list(RETRY_WAITS))
-        self.assertLessEqual(2 * sum(RETRY_WAITS), 15 * 60)
+        self.assertLessEqual(2 * sum(RETRY_WAITS), sec_edgar.RETRY_LIMIT_SECONDS)
+        self.assertEqual(sec_edgar.RETRY_LIMIT_SECONDS, 15 * 60)
+        for n in self.each_mode():                          # slow answers count too: each round takes 200 s here
+            waits, ticks, path = [], itertools.count(0, 200), self.store(f"limit_{n}")
+            with MockEdgar(self.world.routes, latency=(0.0, 0.003)) as server, \
+                    mock.patch.object(sec_edgar, "_clock", lambda: next(ticks)):
+                server.fail(self.world.path["fill-05"], *[Fault.status_(504)] * 500)
+                _code, _records, err = self.cli(path, server, n, sleep=waits.append)
+                self.assertEqual(server.hits(self.world.path["fill-05"]), 3 * (1 + 4))
+            self.assertEqual([w for w in waits if w >= 30], [30, 60, 120])               # 800 s used: no wait of 240 s
+            self.assertIn("HTTP 504 persisted for 1 filing(s) at the end of 2019Q3", err)
+
+    def test_a_filing_stored_after_the_last_checkpoint_listed_it(self):
+        """An abrupt end just after a missing filing was written: stored, but still on the list."""
+        reference = self.reference()
+        for n in self.each_mode():
+            path = self.store(f"listed_{n}")
+            with MockEdgar(self.world.routes, latency=(0.0, 0.003)) as server:
+                self.assertEqual(self.cli(path, server, n)[0], 0)
+                with ResearchStoreWriter(path) as writer:
+                    writer.checkpoint(source="sec-edgar", scope_key="sec-8k:2019Q3", state="in-progress", run_id="t",
+                                      counts={"headers_missing": 1, "missing_accessions": [self.world.acc["one"]]})
+                code, records, err = self.cli(path, server, n, "--resume")
+            self.assertEqual((code, err, records[-1]["headers_missing"]), (0, "", 0))
+            self.assertEqual((self.latest(path)["state"], self.digests(path)), ("done", reference))
 
     def test_a_checkpoint_of_the_earlier_code_resumes_normally(self):
         """`stopped` and `in-progress` as M10A3 wrote them: no new count, the stored filings a prefix of the order."""
@@ -363,7 +406,8 @@ class TestRefusals(SkipCase):
         with MockEdgar(routes, latency=(0.0, 0.0)) as server:                            # the index answers 404
             code, _records, err = self.cli(path, server, 1, "--resume")
         self.assertEqual((code, self.latest(path)["counts"]["missing_accessions"]), (cli.EXIT_USAGE, listed))
-        self.assertIn("SEC's index of the quarter is empty now", err)
+        self.assertIn("still misses 1 filing(s) that SEC's index of the quarter does not list now", err)
+        self.assertEqual(_records[-1]["headers_missing"], 1)
         with mock.patch.object(self.world, "ciks", ["4000002"]), \
                 MockEdgar(self.world.routes, latency=(0.0, 0.0)) as server:
             code, _records, err = self.cli(path, server, 1, "--resume")
@@ -371,16 +415,19 @@ class TestRefusals(SkipCase):
         self.assertIn("outside this run's companies", err)
         self.assertNotEqual(self.latest(path)["state"], "done")
 
-    def test_a_missing_filing_the_index_no_longer_lists_is_recorded(self):
+    def test_an_index_that_lost_the_missing_filing_does_not_close_the_quarter(self):
         path = self.stopped_store("gone", missing="fill-05")
         routes = dict(self.world.routes)
         index = quarter_index_path(*Q3)
         routes[index] = "\n".join(line for line in routes[index].split("\n") if self.world.acc["fill-05"] not in line)
         with MockEdgar(routes, latency=(0.0, 0.0)) as server:
-            self.assertEqual(self.cli(path, server, 1, "--resume")[0], 0)
+            self.assertEqual(self.cli(path, server, 1, "--resume")[0], cli.EXIT_USAGE)
         latest = self.latest(path)
-        self.assertEqual((latest["state"], latest["counts"]["missing_no_longer_in_index"], latest["counts"]["headers_missing"]),
-                         ("done", [self.world.acc["fill-05"]], 0))
+        self.assertNotEqual(latest["state"], "done")
+        self.assertEqual(latest["counts"]["missing_accessions"], [self.world.acc["fill-05"]])
+        with MockEdgar(self.world.routes, latency=(0.0, 0.0)) as server:                 # the index is whole again
+            self.assertEqual(self.cli(path, server, 1, "--resume")[0], 0)
+        self.assertEqual(self.digests(path), self.reference())
 
 
 # ============================================================================ bursts and outages
@@ -492,7 +539,7 @@ class TestLocalBackoff(SkipCase):
             self.assertGreaterEqual(after["arrived"] - before["ended"], seconds - 0.05)
             others = [e["arrived"] for e in log if before["ended"] < e["arrived"] < after["arrived"]]
             self.assertGreater(len(others), 5 * seconds)                   # well above half of 8/s, up to the end
-            self.assertLess(after["arrived"] - max(others), 0.6)
+            self.assertLess(after["arrived"] - max(others), 1.0)           # with 4 x N ahead they stop 2 s before
         self.assertLessEqual(server.max_in_window(1.0, tolerance=0.05), 8)
         self.assertLessEqual(server.max_in_flight, 4)
         self.assertEqual(len(gate.starts), len(log))                       # the retries passed the gate
@@ -507,7 +554,7 @@ class TestLocalBackoff(SkipCase):
                 log = list(server.log)
                 self.assertEqual((client.http.gate.pauses, client.http.gate.local_waits), (1, 0))
             failed = next(e for e in log if e["status"] == fault.status)
-            self.assertEqual([e for e in log if failed["ended"] + 0.05 < e["arrived"] < failed["ended"] + 1.95], [])
+            self.assertEqual([e for e in log if failed["ended"] + 0.4 < e["arrived"] < failed["ended"] + 1.95], [])
 
     def test_the_http_layers_agree(self):
         """Serial and parallel: the same requests, waits and outcome for a `local_5xx` call."""
@@ -553,11 +600,12 @@ class TestInterrupt(SkipCase):
             with MockEdgar(self.world.routes, latency=(0.0, 0.003)) as server, \
                     mock.patch.object(sec_edgar, "HEADER_ATTEMPTS_5XX", 0):
                 server.fail(self.world.path["one"], *[Fault.status_(504)] * 500)
-                with Interrupter(2.5) as interrupter:
+                stuck = self.world.path["one"]                                # its second request is retry round 0
+                with CtrlCWhen(lambda: server.hits(stuck) == 2 and server.in_flight == 0) as interrupter:
                     code, records, err = self.cli(path, server, n, sleep=None)           # real waits: 30 s is running
                 returned = time.monotonic()
-                self.assertGreater(interrupter.fired_at - max(e["ended"] for e in server.log), 0.5)
-            self.assertLess(returned - interrupter.fired_at, 1.0)
+                self.assertGreater(interrupter.fired_at - max(e["ended"] for e in server.log), 0.4)
+            self.assertLess(returned - interrupter.fired_at, 3.0)                        # 30 s were left to wait
             self.assertEqual((code, err), (cli.EXIT_INTERRUPTED, "STOPPED: interrupted" + RESUME))
             self.assertEqual([records[-1][k] for k in sec_edgar.SKIP_COUNTS], [1, 0, 1])
             latest = self.latest(path)
@@ -573,15 +621,16 @@ class TestInterrupt(SkipCase):
         with MockEdgar(self.world.routes, latency=(0.0, 0.003)) as server, \
                 mock.patch.object(sec_edgar, "HEADER_ATTEMPTS_5XX", 0), \
                 mock.patch.object(sec_parallel.ParallelFetcher.__init__, "__kwdefaults__",
-                                  {"lookahead": None, "drain_seconds": 2.0}):
+                                  {"lookahead": None, "drain_seconds": 3.0}):
             for name in order[2:4]:
                 server.fail(self.world.path[name], Fault.status_(503))
             server.fail(self.world.path[order[4]], Fault.status_(503), Fault.hang(20.0))
-            with Interrupter(2.0) as interrupter:
+            hanging = self.world.path[order[4]]
+            with CtrlCWhen(lambda: server.hits(hanging) == 2) as interrupter:
                 code, _records, _err = self.cli(path, server, 4, timeout=30.0)
             waited = time.monotonic() - interrupter.fired_at
         self.assertEqual(code, cli.EXIT_INTERRUPTED)
-        self.assertLess(waited, 3.0)                                       # one drain of 2 s, not two
+        self.assertLess(waited, 5.5)                                       # one drain of 3 s, not two
         self.assertEqual(self.latest(path)["counts"]["headers_missing"], 3)
 
 

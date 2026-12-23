@@ -5,8 +5,8 @@ Resume with: `Resume Mission M10A4 from CHECKPOINT.md under exactly the same rul
 | Item | State |
 |---|---|
 | Branch | `quanonic-m10a4-sec-header-skip`, from `origin/main` `87d55cc` (`git switch --no-track -c`; no upstream until the push) |
-| Current step | 5 (live check), after the code commit |
-| Live budget used | SEC 0 of 1,500 |
+| Current step | 6 and 7 at the same time: CI parity on `717c2e3` (`_m10a4_ci_parity\run_1`, log `run_1_run.log`, ends with `exit N`) and the independent review |
+| Live budget used | SEC 1,500 of 1,500 (nothing left: no further live request) |
 | Helpers (outside the repository) | `_m10a4_helpers\` (`sgrep.sh`: the §2.2 search wrapper; `subset.sh`: the research tests in 4 shards; `live_run.py`: the 1,500-request live runner; `post_commit_check.sh`; commit messages); `_m10a_helpers\` and `_m10a3_helpers\` reused unchanged |
 
 ## Steps
@@ -16,7 +16,10 @@ Resume with: `Resume Mission M10A4 from CHECKPOINT.md under exactly the same rul
 | 1 start | DONE | no `research_backfill` or `backfill_auto` process; `git status --porcelain` listed only the three M10A3 record files; the local `main` was at `ad7e422` (0 commits ahead of `origin/main`); branch created from `origin/main` carrying the files unchanged; commit `eead894` `M10A3: post-push records` (29 added lines, 0 exposure hits, noreply PASS, 0 CR bytes) |
 | 2 baseline | DONE | `origin/main` `87d55cc` = the PR #10 merge `ad7e422` + 19 bot commits, which change only `data/archives/articles_2026-10.jsonl.gz` and `docs/index.html` (§2.8 paths). No baseline run: M10A3 parity on `a15c3dc` (7,783 ran, only the accepted non-ok) and the green `test` check of PR #10 |
 | 3 implement | DONE | `sec-header-skip-v1`; the prompt's reading of the code confirmed on all three points, and the §4 suspicion too (`OWNER_QUESTIONS.md` Q-M10A4-1) |
-| 4 offline tests | DONE | `tests/research_store/test_m10a4_header_skip.py`; `evidence/OFFLINE_TESTS.md` |
+| 4 offline tests | DONE | `tests/research_store/test_m10a4_header_skip.py`; `evidence/OFFLINE_TESTS.md`; code commit `717c2e3` |
+| 5 live check | DONE | 1,500 requests, all 2xx, 7.6/s and 7.2/s; **no 5xx, so the rule was not exercised live**; `evidence/LIVE_CHECK.md` |
+| 6 CI parity | RUNNING | merged tree `4bc1505` (`origin/main` still `87d55cc`); run it again if the review changes code |
+| 7 independent review | RUNNING | separate read-only agent on `717c2e3` |
 
 ## Decisions taken inside the scope
 

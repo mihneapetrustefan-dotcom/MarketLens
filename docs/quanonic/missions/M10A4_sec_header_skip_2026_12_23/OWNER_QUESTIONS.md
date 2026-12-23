@@ -29,19 +29,25 @@ The agent makes no owner decisions. None of these questions blocks the mission.
 
 ## Q-M10A4-2: the outage stop and the owner's helper script
 
-The prompt keeps today's outage message (§3.4), and the helper recognises a temporary error by
-`sec-edgar: HTTP 5\d\d persisted` (§3.2). The outage message reads
-`sec-edgar: 3 documents in a row failed with HTTP 503 (an outage?)`, so the helper does not treat it as temporary.
-The same was true before this mission.
+The helper recognises a temporary error by `sec-edgar: HTTP 5\d\d persisted` (§3.2). The outage message asked for in §3.4
+is `sec-edgar: 3 documents in a row failed with HTTP 503 (an outage?)`, which does not match.
+
+**This is new for the 8-K step** (found by the independent review; an earlier version of this page said the opposite).
+Until now the step had no "in a row" rule: an outage ended as `HTTP 503 persisted after 5 back-offs`, which the helper
+recognised. With this branch and the helper as it is, an outage in the 8-K step is no longer taken as temporary, so
+the helper would not resume by itself.
 
 **Recommendation:** let the helper also accept `documents in a row failed with HTTP 5\d\d`, with a longer wait before the
-resume (for example 15 minutes). The script is outside the repository, so nothing was changed.
+resume (for example 15 minutes), before the next owner run with this code. The alternative is a different outage
+message in the 8-K step, which would change §3.4. The script is outside the repository and was not read or changed.
 
 ## Q-M10A4-3: the chosen values
 
 | Value | Chosen | Why |
 |---|---|---|
 | Back-offs for one header | 2 (2 s, 4 s): 3 requests | short hiccups pass; a stuck header is left after about 6 s instead of 62 s |
-| Waits before the retry rounds | 0, 30, 60, 120, 240 s | 7.5 minutes for each of the two phases, so at most 15 minutes a quarter |
+| Waits before the retry rounds | 0, 30, 60, 120, 240 s, in each of the two phases | 7.5 minutes a phase when SEC answers fast |
+| Limit of a quarter's retry rounds | 15 minutes by the clock, requests included | §3.2; without it, slow 504 answers or many stuck filings would pass 15 minutes |
 | Headers fetched ahead | 16 x N (was 4 x N) | results are written in order, so with 4 x N the other workers would run dry within about 2 s of a 6 s back-off |
-| A later `--from` while an earlier quarter lists missing filings | refused (exit 2) | §3.1: a later amendment can link back to the missing filing. The owner's command starts at 2016-01-01, so it never meets this |
+| A later `--from` while an earlier quarter lists missing filings | refused (exit 2) | §3.1: a later amendment can link back to the missing filing. The owner's command starts at 2016-01-01, so it never meets this. A quarter stopped for another reason, with no filing listed, can still be passed over, as before |
+| A listed missing filing that SEC's index does not contain on the resume | refused (exit 2), the quarter stays open | D2. If SEC ever withdraws such a filing for good, the backfill stays blocked at that quarter until the architect decides |

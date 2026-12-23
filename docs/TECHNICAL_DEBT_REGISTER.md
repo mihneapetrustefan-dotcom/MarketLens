@@ -6298,3 +6298,9 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
   worker (owner question Q-M10A4-1). (2) A `master.idx` that answers 404 closes its quarter as `done` with no filing,
   unless filings are listed as missing. (3) A quarter stopped for another reason (request cap, Ctrl+C, 403) can still be
   passed over with a later `--from`; only a quarter with missing filings is protected.
+- **After the independent review of M10A4 (same day; fixed before the push, with tests):** a quarter with a listed missing
+  filing is no longer closed when SEC's index stops listing it (it is refused, exit 2); the quarter's retry rounds have
+  a 15-minute limit by the clock. **Recorded, not changed:** (4) an outage in the 8-K step now ends with the "documents
+  in a row" message, which the owner's helper script does not recognise as temporary (Q-M10A4-2). (5) If the index drops
+  an original that is not listed as missing, an amendment of it stored in that run keeps `unresolved:no-original-in-store`
+  even when the original comes back (also true of the code before M10A4).

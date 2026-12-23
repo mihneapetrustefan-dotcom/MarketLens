@@ -17,7 +17,7 @@ No old → new version mapping: no stored output changes meaning.
 
 | Path | Change | Reason |
 |---|---|---|
-| `src/research_store/sec_edgar.py` | MODIFIED | `ingest_quarter` works in two phases with retry rounds (`_QuarterIngest`); the per-company write order; the outage check; the new counts and the missing list; `QuarterRefused`; `SecEdgarClient.wait` |
+| `src/research_store/sec_edgar.py` | MODIFIED | `ingest_quarter` works in two phases with retry rounds (`_QuarterIngest`); the per-company write order; the outage check; the 15-minute limit; the new counts and the missing list; `QuarterRefused`; `SecEdgarClient.wait` |
 | `src/research_store/http.py` | MODIFIED | `get(local_5xx=True)`: a last `Retry-After` is waited out before giving up, and the URL's 403s are carried to its next call. Without the option nothing changes |
 | `src/research_store/sec_parallel.py` | MODIFIED | the same option; `FetchGate.wait_locally`; `HEADER_LOOKAHEAD_PER_WORKER` = 16; a single `call` goes before the queued units; the drain after a stop runs once |
 | `scripts/research_backfill.py` | MODIFIED | `QuarterRefused` becomes a refusal (exit 2); the three header counts of a stopped quarter reach the final line |

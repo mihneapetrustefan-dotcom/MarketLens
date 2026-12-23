@@ -348,10 +348,13 @@ class SecEdgarClient:
 HEADER_SKIP_RULE = "sec-header-skip-v1"
 #: back-offs (2 s, 4 s) before a header is skipped for now: 3 requests; they delay only the worker that holds it
 HEADER_ATTEMPTS_5XX = 2
-#: seconds waited before each retry round at the end of a phase: 7.5 minutes a phase, 15 minutes a quarter at most
+#: seconds waited before each retry round at the end of a phase
 RETRY_WAITS = (0, 30, 60, 120, 240)
+#: the retry rounds of one quarter, waits and requests together: no wait starts that would pass this many seconds
+RETRY_LIMIT_SECONDS = 900
 SKIP_COUNTS = ("headers_skipped", "headers_recovered", "headers_missing")
 
+_clock = time.monotonic
 _QUARTER_SCOPE = re.compile(r"sec-8k:(\d{4})Q([1-4])")
 
 
@@ -391,7 +394,7 @@ class _QuarterIngest:
         self.skipped = set()              # given up at least once in this run
         self.missing = set()              # header still unanswered (from this run, or listed by an earlier one)
         self.held = set()                 # answered, waiting for an earlier filing of the same company
-        self.gone = set()                 # listed as missing by an earlier run, no longer in SEC's index
+        self.retrying = 0.0               # seconds spent in retry rounds so far (both phases)
         self.last_stop: Optional[ServerErrorStop] = None
 
     # -------------------------------------------------------------- records
@@ -402,8 +405,6 @@ class _QuarterIngest:
             counts.update(missing_accessions=sorted(self.missing), skip_rule=HEADER_SKIP_RULE)
         if self.held:
             counts["filings_held"] = len(self.held)
-        if self.gone:
-            counts["missing_no_longer_in_index"] = sorted(self.gone)
         self.writer.checkpoint(source="sec-edgar", scope_key=self.scope, state=state, run_id=self.run_id,
                                cursor=cursor, counts=counts)
         self.unsaved = 0
@@ -521,9 +522,13 @@ class _QuarterIngest:
         for wait in RETRY_WAITS:
             if not still_open:
                 return
+            if wait and self.retrying + wait > RETRY_LIMIT_SECONDS:
+                break
             self.save("in-progress")                       # nothing written may hang on a long wait
+            started = _clock()
             self.client.wait(wait)
             still_open = self.run_pass(still_open, first=False)
+            self.retrying += _clock() - started
         if still_open:
             failed = sum(1 for filing in still_open if filing.held is None)
             stop = self.last_stop
@@ -582,11 +587,10 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
     run.set_missing(_listed_missing(latest))
     run.save("in-progress")
     entries = run.fetcher.call(lambda: client.quarter_index(year, quarter))
-    if run.missing and not entries:                       # an index that answers 404 must not close the gap
-        raise QuarterRefused(f"{run.name} still misses {len(run.missing)} filing(s), and SEC's index of the quarter is "
-                             f"empty now; try again later")
-    run.gone = run.missing - {e.accession for e in entries}
-    run.set_missing(run.missing - run.gone)               # SEC no longer lists them: a new run would not see them
+    unlisted = run.missing - {e.accession for e in entries}
+    if unlisted:                                          # an index that answers 404 or lost rows must not close the gap
+        raise QuarterRefused(f"{run.name} still misses {len(unlisted)} filing(s) that SEC's index of the quarter does "
+                             f"not list now; try again later")
     if cik_filter is not None:
         wanted = {norm_cik(c) for c in cik_filter}
         entries = [e for e in entries if e.cik in wanted]

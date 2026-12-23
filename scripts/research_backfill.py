@@ -500,10 +500,10 @@ def run_source(args, sample, ctx, writer, run_id, totals) -> None:
             try:
                 counts = ingest_quarter(client, writer, year=year, quarter=quarter, run_id=run_id,
                                         cik_filter=cik_filter, progress=progress)
-            except QuarterRefused as exc:
-                raise Refused(str(exc)) from None
-            except BaseException:     # M10A4: a stopped quarter's skipped headers still reach the final line
+            except BaseException as exc:     # M10A4: a stopped quarter's skipped headers still reach the final line
                 _add(totals, {key: progress[key] for key in SKIP_COUNTS if key in progress})
+                if isinstance(exc, QuarterRefused):
+                    raise Refused(str(exc)) from None
                 raise
             emit({"source": "sec", "scope": f"{year}Q{quarter}", **counts})
             _add(totals, counts)

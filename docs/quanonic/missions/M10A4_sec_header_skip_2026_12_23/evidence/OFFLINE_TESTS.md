@@ -6,10 +6,10 @@ Evidence tags: TESTED (run here on 2026-12-23), FIXTURE (synthetic mock EDGAR, i
 
 | Run | Result |
 |---|---|
-| Research subset (`tests/research_store` and the 5 research guard modules of `tests/safety`), 4 shards in parallel | 487 passed, 883 subtests, 0 failed, 0 skipped (M10A3 result: 460 passed; the 27 new tests are the difference) |
-| `test_m10a4_header_skip.py` alone | 27 passed, 120 subtests |
+| Research subset (`tests/research_store` and the 5 research guard modules of `tests/safety`), 4 shards in parallel | after the review fixes: 488 passed, 887 subtests, 0 failed, 0 skipped (before them, on `717c2e3`: 487 and 883; M10A3 result: 460 passed; the 28 new tests are the difference) |
+| `test_m10a4_header_skip.py` alone | 28 passed, 124 subtests |
 | N = 1 replay of 14 scenarios, `origin/main` code against this branch | 13 identical (requests, exit codes, messages, records, rows, checkpoints) once the three new counts, all 0, are left out. The 14th is a header answering 503 six times: before, exit 5; now it is skipped, recovered, and the run ends with exit 0, as intended |
-| 17 deliberately broken copies of the code | all 17 make at least one test fail; the unbroken copy passes |
+| 21 deliberately broken copies of the code (after the review fixes) | all 21 make at least one test fail; the unbroken copy passes |
 
 ## Where each case of the prompt (§6.4) is tested, at N = 1 and N = 4
 
@@ -23,7 +23,9 @@ Evidence tags: TESTED (run here on 2026-12-23), FIXTURE (synthetic mock EDGAR, i
 | Ctrl+C during a retry wait | `test_ctrl_c_ends_a_retry_wait_at_once_and_the_run_resumes` (returns in under 1 s) |
 | The other workers keep working; the limits hold | `test_the_other_workers_keep_working_and_the_limits_hold` (N = 4, real back-offs) |
 | No 5xx: nothing changes | the replay above, `test_the_world_has_every_kind_of_link`, and the unchanged M10A3 equality tests |
-| Stops and resumes in the middle of failures | `test_stops_and_resumes_in_the_middle_of_failures_…` (12 random histories), `test_a_checkpoint_of_the_earlier_code_resumes_normally` |
+| Stops and resumes in the middle of failures | `test_stops_and_resumes_in_the_middle_of_failures_…` (12 random histories), `test_a_checkpoint_of_the_earlier_code_resumes_normally`, `test_a_filing_stored_after_the_last_checkpoint_listed_it` |
+| A quarter is never passed over or closed on a gap | `TestRefusals` (3 tests) |
+| The 15-minute limit | `test_the_retries_stay_under_fifteen_minutes_a_quarter` |
 
 "Identical rows" means equal `store_digest` digests (`canonical-rows-v1`): whole rows, link fields included. `fact_hash`
 does not cover the link fields and was not used as proof.

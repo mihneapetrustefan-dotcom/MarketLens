@@ -153,7 +153,7 @@ and 2026-12-23), and each of its back-offs paused every worker.
 |---|---|
 | One header | 2 back-offs (2 s, 4 s), so 3 requests. They delay only the worker that holds the header; every request still passes the gate and the budget. A 5xx with `Retry-After`, a 429, a 403 and a network error pause everyone, as before. |
 | Still 5xx | The filing is skipped for now and listed as missing. The run goes on. |
-| End of a phase | Up to 5 retry rounds over the missing filings, after 0, 30, 60, 120 and 240 s: at most 7.5 minutes of waiting a phase, 15 a quarter (a `Retry-After` that SEC sends comes on top). Ctrl+C ends a wait at once. |
+| End of a phase | Up to 5 retry rounds over the missing filings, after waits of 0, 30, 60, 120 and 240 s. No wait starts that would take the quarter's retry rounds past 15 minutes, their requests and back-offs included; a round that has started is finished. Ctrl+C ends a wait at once. |
 | Still missing | The run stops: `sec-edgar: HTTP 504 persisted for 2 filing(s) at the end of 2016Q1`, exit 5, resumable. The quarter is not `done` and the next one does not start. |
 | Three in a row | Three filings in a row, in input order, that fail are an outage. The third is first tried once more with the full back-off (2 to 32 s, pausing everyone). If it answers, the count starts again; if not, the run stops with `3 documents in a row failed with HTTP 503 (an outage?)`, exit 5. A filing already stored breaks a row. |
 
@@ -168,8 +168,8 @@ Three rules keep the order:
    are fetched but held back, and written in input order once it answers. Links read only the rows of the same CIK, so
    nothing else depends on the order.
 3. *One quarter after the other.* A quarter does not start while an earlier one lists a missing filing, also when a
-   later `--from` is given (exit 2, with the reason). A quarter that lists missing filings is not closed by an empty
-   index or by a `--sample` that leaves their companies out (exit 2).
+   later `--from` is given (exit 2, with the reason). A quarter that lists missing filings is not closed by an index
+   that does not contain them now, or by a `--sample` that leaves their companies out (exit 2).
 
 **403 stays as strict.** The 403s of a header are carried from one try to the next, so three refusals of one URL stop
 the run even when 5xx answers and other filings come in between.
@@ -177,12 +177,16 @@ the run even when 5xx answers and other filings come in between.
 **Records.** The quarter's counts and the final line carry `headers_skipped` (filings skipped at least once in this
 run), `headers_recovered` (listed as missing, by this run or an earlier one, then answered) and `headers_missing`. A
 checkpoint with missing filings also has `missing_accessions`, `skip_rule` and, when there are any, `filings_held`
-(rule 2; they are fetched again on a resume). A filing listed as missing that SEC's index no longer contains is
-recorded as `missing_no_longer_in_index`. All of it is in the existing `counts` text: no schema change.
+(rule 2; they are fetched again on a resume). All of it is in the existing `counts` text: no schema change.
 
 **Look-ahead.** Results are handed over in input order, so one header in back-off holds back the writer. The 8-K step
 therefore fetches up to 16 x N headers ahead (4 x N before): the other workers stay busy through its 6 seconds. The
-cost is at most 16 x N requests made again after a stop.
+cost is at most 16 x N requests made again after a stop, besides those of the filings held back.
+
+**`Retry-After`.** SEC is always given the pause it asks for (at most 300 s each time), also after the last try of a
+header, so such answers can make a stop slow. With `Retry-After: 300` on every answer at N = 1, one stuck header stops
+the run after about 30 minutes, and a real outage after 70 (25 before M10A4). The four stopped runs do not show whether
+SEC sent this header.
 
 **Without any 5xx** the N = 1 request sequence and the stored rows at every N are unchanged. At N > 1 the workers
 finish the originals before the first amendment is requested (a pause of about one request a quarter).
