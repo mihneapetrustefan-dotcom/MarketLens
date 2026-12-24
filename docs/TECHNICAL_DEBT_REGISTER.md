@@ -6283,3 +6283,30 @@ Every engine number of the sample is `SAMPLE: NOT EVIDENCE` and stays local.
   stricter-than-needed edges (a start recorded for a budget refusal, a limiter grant taken again, a microsecond window
   edge); (4) live NOT VERIFIED: the subtype step at N > 1 (rate, document memory) and the console delivery of Ctrl+C
   (Part B used `_thread.interrupt_main()`).
+
+## 2026-12-23 — M10A4: a stuck filing header no longer stops the 8-K step (local work; not pushed, not deployed)
+
+- **Fixed (`sec-header-skip-v1`; design note `docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md` section 8):** one 8-K
+  header answering HTTP 502 or 504 ended the whole market-wide run (exit 5) and held every worker for about a minute. It
+  is now skipped, listed in the checkpoint and asked for again; the quarter stays open while a filing is missing.
+- **Hazard recorded (handled here, still true for any later change of this step):** `writer._amendment_link` depends on
+  the order in which one CIK's filings are written, and `fact_hash` does not cover the link fields. The step orders by
+  the form in the index, the link goes by the form in the header. Any reordering needs a comparison of whole rows
+  (`store_digest`), not of hashes.
+- **Recorded, not changed (out of scope of M10A4):** (1) `sec-cover-v2` and `sec-subtype-docs` write a `done`
+  checkpoint although `failed_5xx` is above 0, and their primary documents still use the long back-off that pauses every
+  worker (owner question Q-M10A4-1). (2) A `master.idx` that answers 404 closes its quarter as `done` with no filing,
+  unless filings are listed as missing. (3) A quarter stopped for another reason (request cap, Ctrl+C, 403) can still be
+  passed over with a later `--from`; only a quarter with missing filings is protected.
+- **After the independent review of M10A4 (same day; fixed before the push, with tests):** a quarter with a listed missing
+  filing is no longer closed when SEC's index stops listing it (it is refused, exit 2); the quarter's retry rounds have
+  a 15-minute limit by the clock. **Recorded, not changed:** (4) an outage in the 8-K step now ends with the "documents
+  in a row" message, which the owner's helper script does not recognise as temporary (Q-M10A4-2). (5) If the index drops
+  an original that is not listed as missing, an amendment of it stored in that run keeps `unresolved:no-original-in-store`
+  even when the original comes back (also true of the code before M10A4).
+- **Correction to (4), same day:** the owner's helper script was read afterwards; it already accepts the "documents in a
+  row" message as temporary. Nothing to do.
+- **Test that depends on the clock (found in the M10A4 full suite, 2026-12-23; not changed, out of scope):**
+  `tests/scripts/test_td35_scope_c_fusion_gate.py`, `test_older_superseded_run_does_not_block_a_confirmed_latest_run`, failed
+  once because its two populate runs had the same `started_at`. Very likely the coarse Windows clock (steps of up to
+  15.6 ms, runs 16 to 45 ms apart). The gate's refusal is correct. The test should give the runs distinct start times.

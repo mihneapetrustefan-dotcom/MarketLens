@@ -29,11 +29,12 @@ test uses recorded or synthetic fixtures in the documented formats.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional
 
 from src.research_store import local_secrets, sec_parallel
-from src.research_store.http import HttpResponse, VendorHttp
+from src.research_store.http import HttpResponse, ServerErrorStop, ServerFailureCounter, VendorHttp
 from src.research_store.rate_limit import RequestBudget, sec_limiter
 from src.research_store.sec_items import EARNINGS_CODE, MAP_VERSION, map_items
 from src.research_store.timeutil import (classify_session_timing, now_utc, parse_sec_acceptance, parse_utc,
@@ -281,6 +282,7 @@ class SecEdgarClient:
                     "Accept-Encoding": "gzip, deflate"}
 
         self.concurrency = sec_parallel.check_concurrency(concurrency)
+        self._sleep = sleep                        # injected by tests; None = a real wait
         if concurrency == 1:
             kwargs = {"sleep": sleep} if sleep else {}
             self.http = VendorHttp("sec-edgar", transport=transport, limiter=limiter or sec_limiter(),
@@ -298,8 +300,22 @@ class SecEdgarClient:
     def close(self) -> None:
         self.fetcher.close()
 
-    def _get(self, url: str, *, attempts_5xx: Optional[int] = None) -> HttpResponse:
-        return self.http.get(url, attempts_5xx=attempts_5xx)
+    def wait(self, seconds: float) -> None:
+        """A wait of the calling (writer) thread between requests, in short polls: Ctrl+C ends it at once."""
+        if seconds <= 0:
+            return
+        if self._sleep is not None:
+            self._sleep(seconds)
+            return
+        deadline = time.monotonic() + seconds
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(left, sec_parallel.POLL_SECONDS))
+
+    def _get(self, url: str, *, attempts_5xx: Optional[int] = None, local_5xx: bool = False) -> HttpResponse:
+        return self.http.get(url, attempts_5xx=attempts_5xx, local_5xx=local_5xx)
 
     def quarter_index(self, year: int, quarter: int, forms: Iterable[str] = FORMS) -> List[IndexEntry]:
         resp = self._get(SEC_WWW + quarter_index_path(year, quarter))
@@ -307,8 +323,9 @@ class SecEdgarClient:
             return []
         return parse_master_index(resp.text(), forms)
 
-    def filing_header(self, cik: str, accession: str) -> Optional[FilingHeader]:
-        resp = self._get(SEC_WWW + header_path(cik, accession))
+    def filing_header(self, cik: str, accession: str, *, attempts_5xx: Optional[int] = None,
+                      local_5xx: bool = False) -> Optional[FilingHeader]:
+        resp = self._get(SEC_WWW + header_path(cik, accession), attempts_5xx=attempts_5xx, local_5xx=local_5xx)
         if resp.status == 404:
             return None
         return parse_header(resp.text(), accession)
@@ -327,9 +344,217 @@ class SecEdgarClient:
 
 
 # ---------------------------------------------------------------------------- ingestion
+#: M10A4: the rule for a filing header that keeps answering 5xx (docs/quanonic/research/SEC_FETCH_PARALLEL_V1.md, 8)
+HEADER_SKIP_RULE = "sec-header-skip-v1"
+#: back-offs (2 s, 4 s) before a header is skipped for now: 3 requests; they delay only the worker that holds it
+HEADER_ATTEMPTS_5XX = 2
+#: seconds waited before each retry round at the end of a phase
+RETRY_WAITS = (0, 30, 60, 120, 240)
+#: the retry rounds of one quarter, waits and requests together: no wait starts that would pass this many seconds
+RETRY_LIMIT_SECONDS = 900
+SKIP_COUNTS = ("headers_skipped", "headers_recovered", "headers_missing")
+
+_clock = time.monotonic
+_QUARTER_SCOPE = re.compile(r"sec-8k:(\d{4})Q([1-4])")
+
+
+class QuarterRefused(ValueError):
+    """This quarter must not run now: a filing listed as missing would be passed over."""
+
+
+class _HeaderFailed:
+    """What a fetch returns for a header given up with 5xx: a value, so it does not stop the other workers."""
+    __slots__ = ("stop",)
+
+    def __init__(self, stop: ServerErrorStop):
+        self.stop = stop
+
+
+class _Filing:
+    """One accession of the quarter with its index rows (one per co-registrant)."""
+    __slots__ = ("accession", "group", "ciks", "held")
+
+    def __init__(self, accession: str, group: List[IndexEntry]):
+        self.accession, self.group = accession, group
+        self.ciks = frozenset(entry.cik for entry in group)
+        self.held = None                  # (header, fetch time): answered, but not written yet (see `run_pass`)
+
+
+class _QuarterIngest:
+    """The passes over one quarter's filings (`sec-header-skip-v1`). Everything here runs in the writer thread
+    except `fetch`."""
+
+    def __init__(self, client: SecEdgarClient, writer, *, year: int, quarter: int, run_id: str, counts: dict,
+                 fetched_at: Optional[str], checkpoint_every: int):
+        self.client, self.writer, self.run_id, self.counts = client, writer, run_id, counts
+        self.fetcher = sec_parallel.fetcher_of(client)
+        self.name, self.scope = f"{year}Q{quarter}", f"sec-8k:{year}Q{quarter}"
+        self.fetched_at, self.checkpoint_every = fetched_at, checkpoint_every
+        self.unsaved = 0                  # filings written since the last checkpoint
+        self.skipped = set()              # given up at least once in this run
+        self.missing = set()              # header still unanswered (from this run, or listed by an earlier one)
+        self.held = set()                 # answered, waiting for an earlier filing of the same company
+        self.retrying = 0.0               # seconds spent in retry rounds so far (both phases)
+        self.last_stop: Optional[ServerErrorStop] = None
+
+    # -------------------------------------------------------------- records
+    def save(self, state: str, cursor: Optional[str] = None) -> None:
+        """A checkpoint (it commits the filings written so far). The accessions still missing are listed in it."""
+        counts = dict(self.counts)
+        if self.missing:
+            counts.update(missing_accessions=sorted(self.missing), skip_rule=HEADER_SKIP_RULE)
+        if self.held:
+            counts["filings_held"] = len(self.held)
+        self.writer.checkpoint(source="sec-edgar", scope_key=self.scope, state=state, run_id=self.run_id,
+                               cursor=cursor, counts=counts)
+        self.unsaved = 0
+
+    def set_missing(self, accessions: Iterable[str]) -> None:
+        self.missing = set(accessions)
+        self.counts["headers_missing"] = len(self.missing)
+
+    def _skip(self, filing: _Filing) -> None:
+        self.skipped.add(filing.accession)
+        self.counts["headers_skipped"] = len(self.skipped)
+        self.set_missing(self.missing | {filing.accession})
+
+    def _answered(self, filing: _Filing) -> None:
+        if filing.accession in self.missing:
+            self.counts["headers_recovered"] += 1
+            self.set_missing(self.missing - {filing.accession})
+
+    # -------------------------------------------------------------- one filing
+    def fetch(self, filing: _Filing, *, full: bool = False):
+        """The header, None (404), or `_HeaderFailed`. `full`: every back-off, each pausing the whole run."""
+        limits = {} if full else {"attempts_5xx": HEADER_ATTEMPTS_5XX, "local_5xx": True}
+        try:
+            return self.client.filing_header(filing.group[0].cik, filing.accession, **limits)
+        except ServerErrorStop as stop:
+            return _HeaderFailed(stop)
+
+    def write(self, filing: _Filing, header: Optional[FilingHeader], stamp: str) -> None:
+        counts, writer, accession = self.counts, self.writer, filing.accession
+        if header is None:
+            counts["header_missing"] += 1
+            return
+        counts["headers_fetched"] += 1
+        if header.form not in FORMS:
+            counts["form_mismatch"] += 1
+            return
+        # the unit's counts join the step's counts only once the unit is written (M10A3 review R5: a unit rolled
+        # back by an error is not counted in the `stopped` checkpoint)
+        unit_counts = {"filings_written": 0, "earnings_events": 0, "unmapped_items": 0, "items_written": 0}
+        with writer.unit():
+            for entry in filing.group:
+                if writer.add_filing_8k(accession=accession, cik=entry.cik, form=header.form,
+                                        filed_date=header.filed_date, acceptance_datetime=header.acceptance_utc,
+                                        fetched_at=stamp, company_name=entry.company,
+                                        period_of_report=header.period_of_report, run_id=self.run_id):
+                    unit_counts["filings_written"] += 1
+                event = earnings_event(header, entry.cik)
+                if event and writer.add_earnings_event(fetched_at=stamp, run_id=self.run_id, **event):
+                    unit_counts["earnings_events"] += 1
+            items = header.items
+            unit_counts["unmapped_items"] += sum(1 for _c, t in items if t == "unmapped")
+            unit_counts["items_written"] += writer.add_filing_items(
+                accession=accession, items=items, map_version=MAP_VERSION,
+                acceptance_datetime=header.acceptance_utc, fetched_at=stamp, run_id=self.run_id)
+        for key, value in unit_counts.items():
+            counts[key] += value
+        self.unsaved += 1
+        if self.unsaved >= self.checkpoint_every:
+            self.save("in-progress", cursor=accession)
+
+    # -------------------------------------------------------------- passes
+    def run_pass(self, filings: Iterable[_Filing], *, first: bool) -> List[_Filing]:
+        """
+        One pass over `filings` in input order. Returns those still open, in input order: the skipped ones, and the
+        ones held behind them.
+
+        Held: an amendment is linked by reading the originals already stored for its CIK, so the filings of one
+        company are written in input order, whatever failed between them. (The phases order them by the form in the
+        index; the link goes by the form in the header, and the two can differ.) A filing whose company has an
+        earlier one open is therefore kept, not written, until that one is answered.
+
+        The outage rule applies to the `first` pass only: filings left open are never three in a row in input order,
+        because the third would have stopped the run.
+        """
+        failures = ServerFailureCounter()
+        still_open: List[_Filing] = []
+        blocked = set()
+        units = ((f, f.held is None and not self.writer.has_filing(f.accession)) for f in filings)
+        with self.fetcher.ordered(units, self.fetch,
+                                  lookahead_per_worker=sec_parallel.HEADER_LOOKAHEAD_PER_WORKER) as fetched:
+            for filing, value in fetched:
+                if filing.held is None and self.writer.has_filing(filing.accession):
+                    self.counts["already_stored"] += 1
+                    if filing.accession in self.missing:            # stored just before an abrupt end
+                        self.set_missing(self.missing - {filing.accession})
+                    failures.ok()
+                    continue
+                if isinstance(value, _HeaderFailed):
+                    self._skip(filing)
+                    if first and failures.consecutive + 1 >= failures.limit:      # an outage, or a few bad seconds?
+                        value = self.fetcher.call(lambda: self.fetch(filing, full=True))
+                if isinstance(value, _HeaderFailed):
+                    self.last_stop = value.stop
+                    if first:
+                        failures.failed(value.stop)                               # raises at the limit
+                    still_open.append(filing)
+                    blocked |= filing.ciks
+                    continue
+                failures.ok()
+                header, stamp = filing.held or (value, self.fetched_at or now_utc())
+                self._answered(filing)
+                if header is not None and header.form in FORMS and filing.ciks & blocked:
+                    filing.held = (header, stamp)
+                    self.held.add(filing.accession)
+                    still_open.append(filing)
+                    blocked |= filing.ciks
+                    continue
+                self.held.discard(filing.accession)
+                self.write(filing, header, stamp)
+        return still_open
+
+    def run_phase(self, filings: List[_Filing]) -> None:
+        """Every filing of the phase stored or answered, or `ServerErrorStop`."""
+        still_open = self.run_pass(filings, first=True)
+        for wait in RETRY_WAITS:
+            if not still_open:
+                return
+            if wait and self.retrying + wait > RETRY_LIMIT_SECONDS:
+                break
+            self.save("in-progress")                       # nothing written may hang on a long wait
+            started = _clock()
+            self.client.wait(wait)
+            still_open = self.run_pass(still_open, first=False)
+            self.retrying += _clock() - started
+        if still_open:
+            failed = sum(1 for filing in still_open if filing.held is None)
+            stop = self.last_stop
+            raise ServerErrorStop(stop.vendor, f"HTTP {stop.status} persisted for {failed} filing(s) at the end of "
+                                               f"{self.name}", stop.status)
+
+
+def _listed_missing(checkpoint: Optional[dict]) -> List[str]:
+    return list(((checkpoint or {}).get("counts") or {}).get("missing_accessions") or [])
+
+
+def _refuse_after_a_missing_filing(writer, year: int, quarter: int) -> None:
+    """A later amendment can link back to a filing an earlier quarter still misses, so that quarter goes first."""
+    for scope in writer.unfinished_scopes("sec-edgar"):
+        match = _QUARTER_SCOPE.fullmatch(scope["scope_key"])
+        if not match or (int(match[1]), int(match[2])) >= (year, quarter):
+            continue
+        missing = _listed_missing(writer.latest_checkpoint("sec-edgar", scope["scope_key"]))
+        if missing:
+            raise QuarterRefused(f"{match[1]}Q{match[2]} still misses {len(missing)} filing(s) that answered HTTP "
+                                 f"5xx; run it before {year}Q{quarter} (start --from at or before it)")
+
+
 def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, run_id: str,
                    cik_filter: Optional[set] = None, fetched_at: Optional[str] = None,
-                   checkpoint_every: int = 200) -> dict:
+                   checkpoint_every: int = 200, progress: Optional[dict] = None) -> dict:
     """
     One quarter into the store, resumably. Originals are processed before amendments
     (so an 8-K/A can link to an original already stored), then by filing date.
@@ -340,17 +565,32 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
     writes, the amendment links (which read the filings already stored), the counts and the checkpoints are the
     serial ones; each accession is written whole (`writer.unit`), so its `rs_filings_8k` row (the "done" mark a
     resumed run reads) never exists without its items.
+
+    M10A4 (`sec-header-skip-v1`): a header that keeps answering 5xx is skipped, listed in the checkpoint and asked
+    for again at the end of its phase. The amendments start only when every original is stored or answered, and the
+    quarter is `done` only when nothing is missing; otherwise `ServerErrorStop` (resumable). Three filings in a row
+    that fail, the last also with the full back-off, are an outage and stop the run at once. The stored rows are
+    those of a run without errors. `progress`, when given, is the dict the counts are kept in, for a caller that
+    reports them after a stop.
     """
-    scope = f"sec-8k:{year}Q{quarter}"
-    counts = {"index_rows": 0, "accessions": 0, "already_stored": 0, "headers_fetched": 0,
-              "header_missing": 0, "header_unparseable": 0, "filings_written": 0, "items_written": 0,
-              "earnings_events": 0, "unmapped_items": 0, "form_mismatch": 0}
-    latest = writer.latest_checkpoint("sec-edgar", scope)
+    counts = progress if progress is not None else {}
+    counts.update({"index_rows": 0, "accessions": 0, "already_stored": 0, "headers_fetched": 0,
+                   "header_missing": 0, "header_unparseable": 0, "filings_written": 0, "items_written": 0,
+                   "earnings_events": 0, "unmapped_items": 0, "form_mismatch": 0,
+                   **{key: 0 for key in SKIP_COUNTS}})
+    run = _QuarterIngest(client, writer, year=year, quarter=quarter, run_id=run_id, counts=counts,
+                         fetched_at=fetched_at, checkpoint_every=checkpoint_every)
+    latest = writer.latest_checkpoint("sec-edgar", run.scope)
     if latest and latest["state"] == "done":
         return {"skipped": "quarter already done", **counts}
-    writer.checkpoint(source="sec-edgar", scope_key=scope, state="in-progress", run_id=run_id,
-                      cursor=None, counts=counts)
-    entries = sec_parallel.fetcher_of(client).call(lambda: client.quarter_index(year, quarter))
+    _refuse_after_a_missing_filing(writer, year, quarter)
+    run.set_missing(_listed_missing(latest))
+    run.save("in-progress")
+    entries = run.fetcher.call(lambda: client.quarter_index(year, quarter))
+    unlisted = run.missing - {e.accession for e in entries}
+    if unlisted:                                          # an index that answers 404 or lost rows must not close the gap
+        raise QuarterRefused(f"{run.name} still misses {len(unlisted)} filing(s) that SEC's index of the quarter does "
+                             f"not list now; try again later")
     if cik_filter is not None:
         wanted = {norm_cik(c) for c in cik_filter}
         entries = [e for e in entries if e.cik in wanted]
@@ -358,57 +598,26 @@ def ingest_quarter(client: SecEdgarClient, writer, *, year: int, quarter: int, r
     groups: Dict[str, List[IndexEntry]] = {}
     for entry in entries:
         groups.setdefault(entry.accession, []).append(entry)
+    if run.missing - set(groups):
+        raise QuarterRefused(f"{run.name} still misses {len(run.missing - set(groups))} filing(s) outside this run's "
+                             f"companies; resume it with the companies it was started with")
     order = sorted(groups.items(), key=lambda kv: (kv[1][0].form != "8-K", kv[1][0].date_filed, kv[0]))
     counts["accessions"] = len(order)
-    done_since_checkpoint = 0
-    units = ((unit, not writer.has_filing(unit[0])) for unit in order)       # read in this (the writer) thread
+    originals = [_Filing(accession, group) for accession, group in order if group[0].form == "8-K"]
+    amendments = [_Filing(accession, group) for accession, group in order if group[0].form != "8-K"]
     try:
-        with sec_parallel.fetcher_of(client).ordered(
-                units, lambda unit: client.filing_header(unit[1][0].cik, unit[0])) as fetched:
-            for (accession, group), header in fetched:
-                if writer.has_filing(accession):
-                    counts["already_stored"] += 1
-                    continue
-                stamp = fetched_at or now_utc()
-                if header is None:
-                    counts["header_missing"] += 1
-                    continue
-                counts["headers_fetched"] += 1
-                if header.form not in FORMS:
-                    counts["form_mismatch"] += 1
-                    continue
-                # the unit's counts join the step's counts only once the unit is written (review R5: a unit rolled
-                # back by an error is not counted in the `stopped` checkpoint)
-                unit_counts = {"filings_written": 0, "earnings_events": 0, "unmapped_items": 0, "items_written": 0}
-                with writer.unit():
-                    for entry in group:
-                        if writer.add_filing_8k(accession=accession, cik=entry.cik, form=header.form,
-                                                filed_date=header.filed_date,
-                                                acceptance_datetime=header.acceptance_utc, fetched_at=stamp,
-                                                company_name=entry.company,
-                                                period_of_report=header.period_of_report, run_id=run_id):
-                            unit_counts["filings_written"] += 1
-                        event = earnings_event(header, entry.cik)
-                        if event and writer.add_earnings_event(fetched_at=stamp, run_id=run_id, **event):
-                            unit_counts["earnings_events"] += 1
-                    items = header.items
-                    unit_counts["unmapped_items"] += sum(1 for _c, t in items if t == "unmapped")
-                    unit_counts["items_written"] += writer.add_filing_items(
-                        accession=accession, items=items, map_version=MAP_VERSION,
-                        acceptance_datetime=header.acceptance_utc, fetched_at=stamp, run_id=run_id)
-                for key, value in unit_counts.items():
-                    counts[key] += value
-                done_since_checkpoint += 1
-                if done_since_checkpoint >= checkpoint_every:
-                    writer.checkpoint(source="sec-edgar", scope_key=scope, state="in-progress", run_id=run_id,
-                                      cursor=accession, counts=counts)
-                    done_since_checkpoint = 0
+        run.run_phase(originals)
+        run.run_phase(amendments)
+        if run.missing or run.held:                       # cannot happen; a quarter is never `done` on a gap
+            raise RuntimeError("the quarter still has a missing filing")
     except Exception:
-        writer.checkpoint(source="sec-edgar", scope_key=scope, state="stopped", run_id=run_id,
-                          cursor=None, counts=counts)
+        run.save("stopped")
         raise
-    writer.checkpoint(source="sec-edgar", scope_key=scope, state="done", run_id=run_id, cursor=None,
-                      counts=counts)
+    except KeyboardInterrupt:
+        if run.missing:                                   # no error seen: no extra checkpoint, as before
+            run.save("in-progress")
+        raise
+    run.save("done")
     return counts
 
 
@@ -436,4 +645,5 @@ def ingest_symbology(client: SecEdgarClient, writer, *, ciks: Iterable[str], run
 __all__ = ["SecEdgarClient", "IndexEntry", "FilingHeader", "parse_master_index", "parse_header",
            "parse_submissions", "parse_company_tickers_exchange", "quarter_index_path", "header_path",
            "ingest_quarter", "ingest_symbology", "earnings_event", "norm_cik", "SecFormatError",
-           "EARNINGS_RULE"]
+           "EARNINGS_RULE", "HEADER_SKIP_RULE", "HEADER_ATTEMPTS_5XX", "RETRY_WAITS", "SKIP_COUNTS",
+           "QuarterRefused"]

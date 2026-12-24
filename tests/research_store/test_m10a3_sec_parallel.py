@@ -663,7 +663,8 @@ class TestRateAndErrors(Case):
             self.assertLessEqual(server.max_in_window(1.0, tolerance=0.05), 8)   # as the server saw them
             self.assertLessEqual(server.max_in_flight, 6)
             self.assertEqual(len(starts), len(server.log))                # retries passed the same gate
-            self.assertGreaterEqual(client.http.gate.pauses, 4)
+            self.assertEqual(client.http.gate.pauses, 3)                  # the two 429s and the reset
+            self.assertEqual(client.http.gate.local_waits, 2)             # M10A4: a header's 503s pause its worker only
 
     def compare_cli(self, routes, faults=None, rule=None, n=3, argv_extra=()):
         """The same fault world through N=1 and N=n: (code, stderr, final record) of each."""

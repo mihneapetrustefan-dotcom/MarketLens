@@ -29,3 +29,11 @@ plan lowers N and measures again, prompt §8.3). The owner confirms the value in
 **Decision (G1, 2026-12-20):** option A, as recommended. Part B measures N = 4 live; the pre-push summary recommends
 N = 4 unless a stop condition of the G1 addendum holds (rate at N = 4 below 5/s; any 403; any 429 at N = 4, then N = 3
 is measured too; a 5xx share at N = 4 clearly above the serial run's), in which case the agent stops and reports.
+
+**Final value (push approval, 2026-12-20):** N = 4 confirmed for the owner's commands ("Final N = 4 confirmed for the
+owner's commands"), with `APPROVE M10A3 PUSH`. The code default stays 1.
+
+## R4 (independent review): `--to 2026-11-30` in the 8-K command — DECIDED
+
+**Decision (owner, push approval, 2026-12-20):** keep `--to 2026-11-30` in the 8-K command ("R4: keep `--to
+2026-11-30` in the 8-K command (owner decision of 2026-12-17)"). No change to the runbook or the card.

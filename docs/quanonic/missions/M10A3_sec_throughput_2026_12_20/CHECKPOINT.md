@@ -7,9 +7,9 @@ Resume phrase: `Resume Mission M10A3 Part B from CHECKPOINT.md under exactly the
 | Branch | `quanonic-m10a3-sec-throughput` (from `origin/main` `0a9bc7e`; tracks `origin/main`; pushes are explicit) |
 | Current part / WP | **Part B** (approved 2026-12-20 with the G1 addendum in `MISSION_PROMPT.md`): live runs done (equality PASS, interrupt PASS, rate measured; no stop condition); §8.6 done up to the pre-push STOP |
 | Last completed step | Part A close: subset 454 passed; code commit `c1d755c`; CI parity run 1 (3 order-dependent M10A3 Ctrl+C tests) → test fix `1e1d6e4`; CI parity run 2: only the accepted non-ok; `PART_A_REPORT.md`; the records commit |
-| Next step | STOP: wait for `APPROVE M10A3 PUSH` (with the owner's N). Then the push, `gh pr create`, the owner-card update (§8.5), the PR number and CI status; the push rows of `COMMIT_RECORD.md` stay uncommitted for the next mission's A0 |
+| Next step | none in M10A3: PR #10 is open for review and merge by the owner (never merged by the agent). The next mission's A0 commits these post-push records |
 | Live budget used | SEC **4,352 of 5,000, final** (ledger: `_m10a3_helpers\partB\budget_m10a3.json`, outside the repository); no Alpaca; no further live call planned |
-| Uncommitted paths | none after the Part B close-out records commit (later: the push rows) |
+| Uncommitted paths | the post-push records: `COMMIT_RECORD.md` (row 7, the final scan, the push and PR), `OWNER_QUESTIONS.md` (final N, R4), this file |
 | Protected files | the 5 protected untracked files stay untracked and excluded locally; metadata baseline in `BASELINE_HASHES.md` |
 | Helpers (outside the repository) | `$env:USERPROFILE\Documents\marketlens\_m10a3_helpers\` (return/price check, commit messages, the baseline JSON); the M10A helpers in `_m10a_helpers\` reused unchanged (`ci_parity_m10a.py`, `precommit_scan_m10a.py`, `baseline_m10a.py`); CI-parity workspaces in `_m10a3_ci_parity\` |
 
@@ -45,7 +45,9 @@ Resume phrase: `Resume Mission M10A3 Part B from CHECKPOINT.md under exactly the
 | Tests after the fixes | DONE | research subset 460 passed, 763 subtests; the M10A3 module with a leaked SIGINT handler 38 ran, 0 failures; N = 1 replay 14/14 identical; CI parity on `a15c3dc` (`evidence/B_CI_PARITY.md`) |
 | §8.6.3 full-range scan | DONE | commit by commit over `origin/main..HEAD` (`evidence/B_PRE_PUSH_SUMMARY.md`) |
 | §8.6.4–5 records | DONE | `00_MISSION_REPORT.md`, `POSTFLIGHT_HASHES.md` (15/15 protected entries identical to A0; all research stores unchanged since the live runs), `evidence/B_PRE_PUSH_SUMMARY.md`, `COMMIT_RECORD.md`, `CHANGE_MANIFEST.md` |
-| §8.6.6 STOP | WAITING | `APPROVE M10A3 PUSH` |
+| §8.6.6 STOP | DONE | `APPROVE M10A3 PUSH` received 2026-12-20: final N = 4; R4 kept (`--to 2026-11-30`) |
+| Push and PR | DONE | `origin/main` unchanged (`0a9bc7e`, no §2.8 case); `git push -u` at `7088ca3`; PR #10 (base `main`); CI `test` pending at creation; auto-fix and auto-merge off |
+| §8.5 owner card | DONE | `SESIUNEA_1_BACKFILL.md` (outside the repository): the top mark; `--sec-concurrency 4` in the overview table and at D8, R2 and Part F; the 8-K time 27 h 50 min at the measured 7.6/s (≈ 5 sessions; session-1 share ≈ 137,000, ≈ 18 %); 34 of 34 PowerShell blocks parse with 0 errors |
 
 Process note (2026-12-20): one content search over `tests/` was not scoped to exclude `tests/adaptive/` and the
 `*t7*`/`*v4_*` modules (§2.2); it listed file names only, none of those files was opened, and later searches were

@@ -8,7 +8,8 @@ new sample stores only (Part B: `evidence/B_RATE.md`, `B_EQUALITY.md`, `B_INTERR
 G1 decided option A (`OWNER_QUESTIONS.md` Q-M10A3-1): the code default stays `--sec-concurrency 1` (the serial
 path, unchanged) and the owner's commands pass `--sec-concurrency 4`; the owner confirms N at the push approval.
 **Not deployed**: the research store is local only and nothing is scheduled. Part B's independent review changed
-four behaviours (marked "review R…" below; `evidence/independent_review.md`).
+four behaviours (marked "review R…" below; `evidence/independent_review.md`). Mission M10A4 (2026-12-23) added the
+rule of section 8 for the 8-K step (`sec-header-skip-v1`); sections 3 and 6 name what it changed.
 
 ## 1. Why
 
@@ -45,7 +46,8 @@ error (review R5).
  units in the serial order  --(unit, need)-->  queue --> fetch(unit): request(s) + parse, NO store access
  (needs-fetch decided here,                              every request: FetchGate.start() ... finish()
   at most 4*N fetches ahead;
-  2*N for subtype documents)
+  2*N for subtype documents,
+  16*N for 8-K headers)
  results taken back IN INPUT ORDER  <--slot--  value | error | aborted
  write unit (savepoint), count, checkpoint
 ```
@@ -58,7 +60,7 @@ error (review R5).
   serial path's window, kept as a process-wide backstop). Starts are decided one at a time under a lock. Retries and
   back-off re-sends pass the same gate. Every wait is a poll of at most 0.2 s.
 * **Global pauses.** A back-off (403, 429, 5xx, network error) pauses EVERY worker for the serial delay; an
-  in-flight request may still finish, but none starts.
+  in-flight request may still finish, but none starts. Exception: the short back-off of an 8-K header (section 8).
 * **`ParallelVendorHttp`** (a `VendorHttp`): the same thresholds and messages. The 403 count is shared and counted
   in completion order; an answer resets it only if its request started after the latest refusal arrived (a
   response already in flight cannot hide a refusal), so the rule is at least as strict as serial. A single call
@@ -120,7 +122,7 @@ version, table or schema changes; `writer.unit()` is a savepoint only.
 ## 6. Known limitations
 
 * On a stop, the written prefix can be shorter than serial's (units fetched ahead are discarded): at most
-  `4 x N` fetches (`2 x N` for subtype documents), made again on `--resume`. The request counters (`http_*`) can miss responses abandoned in
+  `4 x N` fetches (`2 x N` for subtype documents, `16 x N` for 8-K headers), made again on `--resume`. The request counters (`http_*`) can miss responses abandoned in
   flight; `requests_used` (the budget) counts every request started.
 * If two different errors happen at once, which one is reported is not deterministic: both stop the run, and the
   message and exit code are those of the error reported (e.g. 5 for a vendor stop, 1 for an unexpected error), so
@@ -137,3 +139,54 @@ version, table or schema changes; `writer.unit()` is a savepoint only.
 `sec-fetch-parallel-v1` names the transport (how requests are made), not a fact version: the stored facts, their
 hashes and every fact version stay the same (prompt D5: the data already in the main store stays valid; no
 re-fetch). A change of the stored meaning would need a new fact version beside the old one.
+
+## 8. `sec-header-skip-v1`: a filing header that keeps answering 5xx (M10A4)
+
+**Status.** Implemented and tested offline (`tests/research_store/test_m10a4_header_skip.py`). Local only: nothing is
+scheduled. It applies to the 8-K step (`--source sec`) at every `--sec-concurrency`, 1 included. Code:
+`sec_edgar._QuarterIngest`; the constants are in `sec_edgar.py`.
+
+**Why.** One header answering 502 or 504 through all five back-offs ended the whole run (four owner runs, 2026-12-21
+and 2026-12-23), and each of its back-offs paused every worker.
+
+| Step | Rule |
+|---|---|
+| One header | 2 back-offs (2 s, 4 s), so 3 requests. They delay only the worker that holds the header; every request still passes the gate and the budget. A 5xx with `Retry-After`, a 429, a 403 and a network error pause everyone, as before. |
+| Still 5xx | The filing is skipped for now and listed as missing. The run goes on. |
+| End of a phase | Up to 5 retry rounds over the missing filings, after waits of 0, 30, 60, 120 and 240 s. No wait starts that would take the quarter's retry rounds past 15 minutes, their requests and back-offs included; a round that has started is finished. Ctrl+C ends a wait at once. |
+| Still missing | The run stops: `sec-edgar: HTTP 504 persisted for 2 filing(s) at the end of 2016Q1`, exit 5, resumable. The quarter is not `done` and the next one does not start. |
+| Three in a row | Three filings in a row, in input order, that fail are an outage. The third is first tried once more with the full back-off (2 to 32 s, pausing everyone). If it answers, the count starts again; if not, the run stops with `3 documents in a row failed with HTTP 503 (an outage?)`, exit 5. A filing already stored breaks a row. |
+
+**The stored rows are those of a run without errors.** An 8-K/A is linked by looking at the originals already stored
+for its CIK and period, and `fact_hash` does not cover the link, so a wrong write order would stay in the store unseen.
+Three rules keep the order:
+
+1. *Two phases.* The filings indexed as `8-K` go first. No filing indexed as `8-K/A` is even requested until every
+   original of the quarter is stored or answered (404, or a header of another form).
+2. *One company, one order.* The phases go by the form in the index, the link by the form in the header, and the two
+   can differ. So while a filing of a company is missing, the later filings of that company (and of any co-registrant)
+   are fetched but held back, and written in input order once it answers. Links read only the rows of the same CIK, so
+   nothing else depends on the order.
+3. *One quarter after the other.* A quarter does not start while an earlier one lists a missing filing, also when a
+   later `--from` is given (exit 2, with the reason). A quarter that lists missing filings is not closed by an index
+   that does not contain them now, or by a `--sample` that leaves their companies out (exit 2).
+
+**403 stays as strict.** The 403s of a header are carried from one try to the next, so three refusals of one URL stop
+the run even when 5xx answers and other filings come in between.
+
+**Records.** The quarter's counts and the final line carry `headers_skipped` (filings skipped at least once in this
+run), `headers_recovered` (listed as missing, by this run or an earlier one, then answered) and `headers_missing`. A
+checkpoint with missing filings also has `missing_accessions`, `skip_rule` and, when there are any, `filings_held`
+(rule 2; they are fetched again on a resume). All of it is in the existing `counts` text: no schema change.
+
+**Look-ahead.** Results are handed over in input order, so one header in back-off holds back the writer. The 8-K step
+therefore fetches up to 16 x N headers ahead (4 x N before): the other workers stay busy through its 6 seconds. The
+cost is at most 16 x N requests made again after a stop, besides those of the filings held back.
+
+**`Retry-After`.** SEC is always given the pause it asks for (at most 300 s each time), also after the last try of a
+header, so such answers can make a stop slow. With `Retry-After: 300` on every answer at N = 1, one stuck header stops
+the run after about 30 minutes, and a real outage after 70 (25 before M10A4). The four stopped runs do not show whether
+SEC sent this header.
+
+**Without any 5xx** the N = 1 request sequence and the stored rows at every N are unchanged. At N > 1 the workers
+finish the originals before the first amendment is requested (a pause of about one request a quarter).
